@@ -252,7 +252,7 @@ export default function RequesterRequests({
         </tbody>
       </table>
       <p className="print-register-note">
-        {printRows.length.toLocaleString('en-US')} matching record(s) · {appliedFilters} · Supervisor approval alone does not forward a request to Procurement.
+        {printRows.length.toLocaleString('en-US')} matching record(s) · {appliedFilters} · Supervisor approval sends a request to Procurement.
       </p>
     </section>
 

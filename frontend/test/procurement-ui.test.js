@@ -10,6 +10,7 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
   assert.match(workflow, /Create RFQ/);
   assert.match(workflow, /<RFQForm/);
+  assert.match(workflow, /department=\{request\.department \|\| ''\}/);
   assert.doesNotMatch(workflow, /<RfqsPage/);
   assert.doesNotMatch(workflow, /<PurchaseOrdersPage/);
   assert.doesNotMatch(workflow, /role="tablist"/);
@@ -136,7 +137,7 @@ test('purchase order supplier action emails the saved signed PO directly', () =>
 test('supplier pricing request blocks a past submission deadline before sending', () => {
   const modal = source('../src/components/portals/SupplierSelectionModal.jsx');
 
-  assert.match(modal, /const TODAY = new Date\(\)\.toISOString\(\)\.slice\(0, 10\)/);
+  assert.match(modal, /const TODAY = toDateInputValue\(\)/);
   assert.match(modal, /deadline && deadline < TODAY/);
   assert.match(modal, /min=\{TODAY\}/);
 });
@@ -196,6 +197,9 @@ test('RFQ form has only start/deadline dates and a searchable multi-supplier dro
   assert.match(rfqs, /Start date/);
   assert.match(rfqs, /End date \(deadline\)/);
   assert.match(rfqs, /type="datetime-local" step="60"/);
+  assert.match(rfqs, /Department \(Procurement only\)/);
+  assert.match(rfqs, /rfqDepartment = department/);
+  assert.match(rfqs, /Suppliers will not see the department on the RFQ form/);
   assert.match(rfqs, /Search suppliers by name or email/);
   assert.match(rfqs, /supplier\$\{selected\.length === 1 \? '' : 's'\} selected/);
   assert.match(rfqs, /No suppliers found/);
@@ -448,6 +452,16 @@ test('Supervisor approval provides a signature uploader and Approved by field be
   assert.match(official, /requisition\.supervisorSignature/);
 });
 
+test('Supervisor approval visibly sends the complete request to Procurement', () => {
+  const approvals = source('../src/components/portals/SupervisorApprovals.jsx');
+  const detail = source('../src/components/portals/RequestDetail.jsx');
+  const received = source('../src/components/portals/ReceivedRequests.jsx');
+  assert.match(approvals, /Approving a request sends the complete request to Procurement immediately/);
+  assert.match(approvals, /Approve & send/);
+  assert.match(detail, /Approve & send to Procurement/);
+  assert.match(received, /Supervisor approval sends a request to Procurement/);
+});
+
 test('Requester register hides current status and procurement status columns', () => {
   const requests = source('../src/components/portals/RequesterRequests.jsx');
 
@@ -490,8 +504,9 @@ test('received-request and RFQ registers keep their tools without top summary ca
   assert.doesNotMatch(received, /Received requests register/);
   assert.doesNotMatch(received, /title="Requests register"/);
   assert.doesNotMatch(received, /Only complete requests explicitly forwarded/);
-  assert.match(received, /grid grid-cols-3 gap-3/);
-  assert.match(received, /col-span-2 w-full min-w-0/);
+  assert.match(received, /grid grid-cols-1 gap-3 md:grid-cols-3/);
+  assert.match(received, /className="field mt-0"/);
+  assert.match(received, /w-full min-w-0 md:col-span-2/);
   assert.match(received, /<DateRangeFilter\s+fromToOnly/);
   assert.match(received, /label="Search request"/);
   assert.match(received, /placeholder="Search request"/);
@@ -575,6 +590,18 @@ test('supplier page uses the requisition form presentation', () => {
   assert.doesNotMatch(supplierPage, /Priority/);
   assert.doesNotMatch(supplierPage, /Required by/);
   assert.doesNotMatch(supplierPage, /Estimated total/);
+  assert.doesNotMatch(supplierPage, /Est\. unit/);
+  assert.doesNotMatch(supplierPage, /estimatedUnitCost/);
+  assert.doesNotMatch(supplierPage, /\bdepartment\b/i);
+  assert.match(supplierPage, /rfq\.supplierDisplayReference/);
+  assert.doesNotMatch(supplierPage, /rfq\.requisitionDisplayReference/);
+  assert.match(supplierPage, /\['Item', 'Qty', 'Unit', 'Your unit price \(RWF\)', 'Your total'\]/);
+
+  assert.match(supplierPage, /<header className="no-print border-b bg-white">/);
+  assert.match(supplierPage, /hidePrintHeader/);
+  const printToolbar = source('../src/components/ui/PublicPrintToolbar.jsx');
+  assert.match(printToolbar, /hidePrintHeader = false/);
+  assert.match(printToolbar, /\{!hidePrintHeader && <PrintHeader/);
 });
 
 test('public response forms show a single submitted response instead of an editable form', () => {
@@ -586,7 +613,9 @@ test('public response forms show a single submitted response instead of an edita
   assert.match(supplierPage, /Response submitted\{rfq\.quotation\.submittedAt/);
   assert.match(supplierPage, /Only one response is accepted for each form/);
 
-  assert.match(requestPage, /const responded = Boolean\(request\?\.responded\)/);
+  assert.match(requestPage, /<span className="block text-black">Department<\/span>/);
+  assert.match(requestPage, /\{request\.department \|\| '—'\}/);
+  assert.match(requestPage, /const responded = submitted \|\| Boolean\(request\?\.responded\)/);
   assert.match(requestPage, /\{responded \? 'Your response' : 'Add your comment'\}/);
   assert.match(requestPage, /Response submitted/);
   assert.match(requestPage, /Only one response is accepted for each form/);
@@ -620,7 +649,7 @@ test('forwarded request can send requested items to another user', () => {
   assert.match(documentView, /const \[sendOpen, setSendOpen\] = useState\(false\)/);
   assert.match(documentView, /function openSendModal\(\)/);
   assert.match(documentView, /function sendToAnotherUser\(event\)/);
-  assert.match(documentView, /<Send size=\{14\} \/>Send to another user/);
+  assert.match(documentView, /<Send size=\{14\} \/>Send to another user \(Peticash\)/);
   assert.match(documentView, /<Modal title="Send requested items to another user"/);
   assert.match(documentView, /portalApi\.sendRequisitionEmail\(id, \{/);
   assert.match(documentView, /to: recipientEmail/);
@@ -643,6 +672,33 @@ test('forwarded request can send requested items to another user', () => {
 
   assert.match(documentView, /<Link2 size=\{14\} \/>Response links/);
   assert.match(app, /sendRequisitionEmail: \(id, payload\) => api\(`\/email\/requisitions\/\$\{id\}\/send`, \{ method: 'POST', body: JSON\.stringify\(payload\) \}\)/);
+});
+
+test('completed requests disable procurement processing and sending to another user', () => {
+  const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
+
+  assert.match(documentView, /import \{ normalizeStatus \} from '\.\.\/\.\.\/utils\/status\.js'/);
+  assert.match(documentView, /const requestCompleted = normalizeStatus\(request\?\.status\) === 'Completed'/);
+  assert.match(documentView, /function continueProcessing\(\) \{\s*if \(requestCompleted\) return;/);
+  assert.match(documentView, /function openSendModal\(\) \{\s*if \(requestCompleted\) return;/);
+  assert.match(documentView, /async function sendToAnotherUser\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);
+  assert.match(documentView, /disabled=\{busy \|\| requestCompleted\}[\s\S]*?<Send size=\{14\} \/>Send to another user \(Peticash\)/);
+  assert.match(documentView, /disabled=\{requestCompleted\}[\s\S]*?<FileCheck2 size=\{14\} \/>Continue Procurement Processing/);
+  assert.equal(documentView.split("title={requestCompleted ? 'This request is completed.' : undefined}").length - 1, 2);
+});
+
+test('requested items show unit cost and total without duplicate action buttons below them', () => {
+  const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
+
+  assert.match(documentView, /'Item #', 'Item description', 'Quantity', 'Unit of measure', 'Unit cost', 'Total', 'Remarks'/);
+  assert.match(documentView, /currency\(item\.estimatedUnitCost\)/);
+  assert.match(documentView, /currency\(item\.lineTotal \?\? \(Number\(item\.quantity\) \|\| 0\) \* \(Number\(item\.estimatedUnitCost\) \|\| 0\)\)/);
+  assert.match(documentView, /Grand total/);
+  assert.match(documentView, /currency\(sendTotal\)/);
+
+  const occurrences = (label) => documentView.split(label).length - 1;
+  assert.equal(occurrences('Back to Received Requests'), 2, 'only the error and header links should remain');
+  assert.equal(occurrences('Continue Procurement Processing'), 1, 'only the header button should remain');
 });
 
 test('page containers fill the available width and stay left aligned everywhere', () => {
@@ -725,7 +781,7 @@ test('Create RFQ includes the Procurement signature in the supplier email and fo
   assert.match(supplierForm, /rfq\.senderSignature/);
 });
 
-test('Email Inbox refreshes incoming mail automatically', () => {
+test('Email Inbox refreshes incoming mail and keeps Procurement notifications visible', () => {
   const inbox = source('../src/pages/EmailInboxPage.jsx');
   const server = source('../../backend/src/server.js');
   // The backend owns mailbox syncing. The page reads the stored messages so a
@@ -737,4 +793,8 @@ test('Email Inbox refreshes incoming mail automatically', () => {
   assert.match(inbox, /window\.setInterval\(\(\) => \{ void loadInbox\(\); \}, 30000\)/);
   assert.match(inbox, /window\.clearInterval\(interval\)/);
   assert.match(inbox, /Showing the most recently synced messages/);
+  assert.doesNotMatch(inbox, /if \(!currentStatus\.connected\) \{[\s\S]*?setMessages\(\[\]\)/);
+  assert.match(inbox, /Internal Procurement notifications are readable even when Gmail is/);
+  assert.match(inbox, /Recent mail and Procurement notifications/);
+  assert.match(inbox, /message\.kind === 'notification' \? 'Notification' : 'Email'/);
 });

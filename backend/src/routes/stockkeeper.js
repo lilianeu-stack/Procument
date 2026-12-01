@@ -179,7 +179,12 @@ const DELIVERY_SELECT = `
       d.inventory_item_id AS inventoryItemId, d.inventory_movement_id AS inventoryMovementId,
       d.created_at AS createdAt, d.updated_at AS updatedAt,
       i.name AS stockItemName, i.quantity AS stockBalance,
-      m.reference_no AS movementReference
+      m.reference_no AS movementReference,
+      (SELECT GROUP_CONCAT(DISTINCT gr.reference ORDER BY gr.reference SEPARATOR ', ')
+         FROM goods_receipt_items gri
+         JOIN goods_receipts gr ON gr.id = gri.goods_receipt_id
+        WHERE gr.purchase_order_id = d.purchase_order_id
+          AND gri.item_id = d.inventory_item_id) AS grnReferences
     FROM purchase_order_delivery_items d
     LEFT JOIN items i ON i.id = d.inventory_item_id
     LEFT JOIN inventory_movements m ON m.id = d.inventory_movement_id`;

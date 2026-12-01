@@ -8,6 +8,7 @@ import UserAvatar from '../ui/UserAvatar.jsx';
 import { api } from '../../services/api.js';
 import { dateTimeLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
+import { limitPhoneInput, phoneInputProps } from '../../utils/phone.js';
 import {
   KeyValue, PageHeader, PortalBadge, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
@@ -334,8 +335,9 @@ export default function PortalProfile({ user, summary, portal, onUpdated, inModa
               </label>
               <label className="block">
                 <span className="text-[10px] font-bold uppercase tracking-wide text-black">Phone number</span>
-                <input value={details.phone} onChange={(event) => setDetails((current) => ({ ...current, phone: event.target.value }))}
-                  maxLength={50} placeholder="—" className="field" />
+                <input {...phoneInputProps} value={details.phone}
+                  onChange={(event) => setDetails((current) => ({ ...current, phone: limitPhoneInput(event.target.value) }))}
+                  placeholder="—" className="field" />
               </label>
               <div className="flex justify-end gap-2 border-t border-subtle pt-4">
                 <button type="button" onClick={() => {

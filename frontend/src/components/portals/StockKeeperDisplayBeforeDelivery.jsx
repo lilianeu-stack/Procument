@@ -3,7 +3,7 @@ import { CheckCircle2, PackageCheck, XCircle } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
 import {
-  EmptyState, ErrorState, FilterBar, FilterField, LoadingState, PageHeader,
+  EmptyState, ErrorState, FilterBar, FilterField, LoadingState,
   Pagination, PortalBadge, SearchField, TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 
@@ -90,12 +90,6 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
   const counts = response?.counts || { all: 0, Pending: 0, Accepted: 0, Rejected: 0 };
 
   return <div className="space-y-5">
-    <PageHeader
-      eyebrow="Storekeeper pre-delivery queue"
-      title="Display before delivery"
-      description="Items from purchase orders that have been sent to a supplier. Accept an item to add it to stock, or reject it so it never enters the inventory."
-    />
-
     {notice && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</div>}
     <ErrorState message={error} onRetry={() => void load()} />
 
@@ -141,11 +135,12 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
       </FilterBar>
 
       {loading && !response ? <LoadingState label="Loading purchase order items…" /> : deliveries.length ? <>
-        <TableScroll minWidth={1080} label="Purchase order items awaiting delivery review">
+        <TableScroll minWidth={1200} label="Purchase order items awaiting delivery review">
           <table className="w-full border-collapse text-left text-xs text-black">
             <thead className="border-b border-subtle bg-white text-[10px] font-extrabold uppercase tracking-[.08em]">
               <tr>
                 <th className="px-4 py-3">Purchase order</th>
+                <th className="px-4 py-3">GRN</th>
                 <th className="px-4 py-3">Item</th>
                 <th className="px-4 py-3">Quantity / Unit price</th>
                 <th className="px-4 py-3">Supplier &amp; department</th>
@@ -159,6 +154,12 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
                 <td className="px-4 py-3">
                   <div className="font-bold">{row.poReference}</div>
                   <div className="mt-0.5 text-[10px] text-black">Queued {dateTimeLabel(row.createdAt)}</div>
+                </td>
+                <td className="px-4 py-3">
+                  {row.grnReferences
+                    ? <div className="font-bold">{row.grnReferences}</div>
+                    : <div className="text-[10px] text-black">—</div>}
+                  {row.grnReferences && <div className="mt-0.5 text-[10px] text-black">GRN recorded</div>}
                 </td>
                 <td className="px-4 py-3">
                   <div className="font-bold">{row.itemName}</div>

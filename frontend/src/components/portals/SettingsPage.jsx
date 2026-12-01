@@ -4,6 +4,7 @@ import {
   Globe2, Languages, LayoutDashboard, LockKeyhole, Mail, PackageCheck,
   Search, Save, ShieldCheck, SlidersHorizontal, Users
 } from 'lucide-react';
+import { limitPhoneInput, phoneInputProps } from '../../utils/phone.js';
 
 const CATEGORIES = [
   { id: 'general', label: 'General', icon: LayoutDashboard, keys: ['system_name','organization_name','table_page_size','timezone','date_format','time_format','week_start'] },
@@ -86,12 +87,20 @@ function Field({ name, value, onChange }) {
     </select>
   </label>;
   const number = typeof value === 'number';
+  const isPhone = name === 'organization_phone';
   const textArea = name === 'organization_address' || name === 'document_footer';
-  const common = { value: value ?? '', onChange: (event) => onChange(name, number ? Number(event.target.value) : event.target.value), className: textArea ? 'field mt-3 min-h-20 py-2' : 'field mt-3' };
+  const common = {
+    value: value ?? '',
+    onChange: (event) => {
+      const next = event.target.value;
+      onChange(name, isPhone ? limitPhoneInput(next) : (number ? Number(next) : next));
+    },
+    className: textArea ? 'field mt-3 min-h-20 py-2' : 'field mt-3'
+  };
   return <label className="block rounded-xl border border-brand bg-white p-4 transition-colors hover:border-black/20">
     <span className="block text-xs font-bold text-black">{label}</span>
     {description && <span className="mt-1 block text-[11px] leading-4 text-black">{description}</span>}
-    {textArea ? <textarea {...common} /> : <input type={number ? 'number' : 'text'} {...common} readOnly={name === 'organization_logo'} />}
+    {textArea ? <textarea {...common} /> : <input {...(isPhone ? phoneInputProps : { type: number ? 'number' : 'text' })} {...common} readOnly={name === 'organization_logo'} />}
   </label>;
 }
 

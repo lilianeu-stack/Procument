@@ -73,7 +73,7 @@ export default function SupplierRfqPage({ token }) {
   const responded = Boolean(rfq?.quotation);
 
   return <div className="min-h-screen bg-canvas">
-    <header className="border-b bg-white">
+    <header className="no-print border-b bg-white">
       <div className="flex w-full max-w-none items-center justify-between px-4 py-4">
         <BrandLogo />
         <span className="rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-black">Requisition response portal</span>
@@ -88,15 +88,16 @@ export default function SupplierRfqPage({ token }) {
       {!loading && rfq && <form onSubmit={submit} className="space-y-5">
         <PublicPrintToolbar
           title="Supplier quotation form"
-          reference={`${rfq.requisitionDisplayReference || rfq.requisitionReference} · RFQ ${rfq.reference}`}
+          reference={`${rfq.supplierDisplayReference || rfq.requisitionReference} · RFQ ${rfq.reference}`}
           label="Print quotation form"
           note="Print the signed-link RFQ and your submitted prices for your records."
+          hidePrintHeader
         />
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-widest text-black">Requested items form</p>
-              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">{rfq.requisitionDisplayReference || rfq.requisitionReference}</h1>
+              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">{rfq.supplierDisplayReference || rfq.requisitionReference}</h1>
               <p className="mt-1 text-sm text-black">RFQ {rfq.reference} · {rfq.title || 'Procurement request'}</p>
             </div>
             <div className="rounded-lg bg-slate-50 px-4 py-3 text-right text-xs">
@@ -121,15 +122,14 @@ export default function SupplierRfqPage({ token }) {
             <FileText size={16} className="text-black" />
             <h2 className="text-sm font-extrabold">Requested items · enter your prices</h2>
           </div>
-          {rfq.items.length ? <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Item', 'Qty', 'Unit', 'Est. unit', 'Your unit price (RWF)', 'Your total'].map((cell) => <th key={cell} className="px-4 py-3">{cell}</th>)}</tr></thead>
+          {rfq.items.length ? <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-xs">
+            <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Item', 'Qty', 'Unit', 'Your unit price (RWF)', 'Your total'].map((cell) => <th key={cell} className="px-4 py-3">{cell}</th>)}</tr></thead>
             <tbody className="divide-y">{rfq.items.map((item) => {
               const price = Number(form.prices[item.requisitionItemId]) || 0;
               return <tr key={item.requisitionItemId}>
                 <td className="px-4 py-3 font-bold">{item.itemName}</td>
                 <td className="px-4 py-3">{item.quantity}</td>
                 <td className="px-4 py-3">{item.unit}</td>
-                <td className="px-4 py-3">{currency(item.estimatedUnitCost)}</td>
                 <td className="px-4 py-3">{responded ? <strong>{currency(price)}</strong> : <input required type="number" min="0.01" step="0.01" value={form.prices[item.requisitionItemId] || ''} onChange={(event) => setPrice(item.requisitionItemId, event.target.value)} className="field w-32" placeholder="0.00" />}</td>
                 <td className="px-4 py-3 font-bold">{currency((Number(item.quantity) || 0) * price)}</td>
               </tr>;

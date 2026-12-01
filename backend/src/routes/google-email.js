@@ -126,9 +126,9 @@ router.post('/email/google/disconnect', allowRoles(...managers), async (_req, re
   }
 });
 
-router.get('/email/inbox/messages', allowRoles(...managers), async (_req, res, next) => {
+router.get('/email/inbox/messages', allowRoles(...managers), async (req, res, next) => {
   try {
-    const messages = await listInboxMessages();
+    const messages = await listInboxMessages(req.user.id);
     return res.json({ messages });
   } catch (error) {
     return next(error);
@@ -137,8 +137,8 @@ router.get('/email/inbox/messages', allowRoles(...managers), async (_req, res, n
 
 router.get('/email/inbox/messages/:id', allowRoles(...managers), async (req, res, next) => {
   try {
-    const message = await getInboxMessage(req.params.id);
-    if (!message) return res.status(404).json({ message: 'Email not found. Sync the inbox and try again.' });
+    const message = await getInboxMessage(req.params.id, req.user.id);
+    if (!message) return res.status(404).json({ message: 'Email or notification not found. Sync the inbox and try again.' });
     return res.json({ message });
   } catch (error) {
     return next(error);

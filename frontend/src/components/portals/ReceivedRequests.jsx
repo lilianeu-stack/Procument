@@ -185,16 +185,16 @@ export default function ReceivedRequests({
         </tbody>
       </table>
       <p className="mt-3 text-[9pt]">
-        {printRows.length.toLocaleString('en-US')} {scopeLabel} · Generated {dateTimeLabel(generatedAt)} · Supervisor approval alone never forwards a request to Procurement.
+        {printRows.length.toLocaleString('en-US')} {scopeLabel} · Generated {dateTimeLabel(generatedAt)} · Supervisor approval sends a request to Procurement.
       </p>
     </section>
 
     <PageCard className="no-print">
       <div className="border-b border-subtle bg-white px-4 py-4 sm:px-5">
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <FilterField label="Search request" className="w-full min-w-0">
             <input value={filters.reference} onChange={(event) => updateFilter('reference', event.target.value)}
-              placeholder="Search request" aria-label="Search request" className="field" />
+              placeholder="Search request" aria-label="Search request" className="field mt-0" />
           </FilterField>
           <DateRangeFilter
             fromToOnly
@@ -202,7 +202,7 @@ export default function ReceivedRequests({
             fields={report.fields}
             onChange={onDateFilterChange}
             label="Date"
-            className="col-span-2 w-full min-w-0"
+            className="w-full min-w-0 md:col-span-2"
           />
         </div>
         <div className="mt-3 flex justify-end gap-2">
@@ -313,7 +313,7 @@ export default function ReceivedRequests({
         <RefreshCw size={13} aria-hidden="true" />
         <span>Refreshed <time dateTime={lastRefreshedAt}>{dateTimeLabel(lastRefreshedAt)}</time></span>
       </span>
-      <span>Supervisor approval alone never forwards a request to Procurement.</span>
+      <span>Supervisor approval sends a request to Procurement.</span>
     </footer>
   </>;
 }

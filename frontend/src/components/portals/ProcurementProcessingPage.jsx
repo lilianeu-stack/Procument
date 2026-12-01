@@ -118,6 +118,7 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
     {createOpen && request && <RFQForm
       suppliers={data.suppliers || []}
       initialRequisitionId={requestId}
+      department={request.department || ''}
       onClose={() => setCreateOpen(false)}
       onSubmit={createRfq}
     />}

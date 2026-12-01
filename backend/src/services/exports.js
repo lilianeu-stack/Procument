@@ -1558,7 +1558,7 @@ function normalizeExportStatuses(value) {
     const status = part.trim();
     if (!status) return [];
     const lower = status.toLowerCase();
-    if (['approved group', 'approved-group', 'approved forwarded', 'approved or forwarded'].includes(lower)) {
+    if (['approved', 'approved group', 'approved-group', 'approved forwarded', 'approved or forwarded'].includes(lower)) {
       return APPROVED_EXPORT_STATUSES;
     }
     return [hasOwn(EXPORT_STATUS_ALIASES, lower) ? EXPORT_STATUS_ALIASES[lower] : status];

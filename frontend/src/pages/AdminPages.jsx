@@ -10,6 +10,7 @@ import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel } from '../utils/format.js';
 import { csvRowsToUsers, downloadCsv, parseCsv } from '../utils/csv.js';
 import { departmentDependencyText, requiresDepartmentReassignment } from '../utils/deletePolicy.js';
+import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 
 const ROLES = ['supervisor', 'requestor', 'approver', 'procurement', 'committee', 'storekeeper', 'finance', 'admin'];
 const ROLE_LABELS = {
@@ -76,7 +77,7 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
         <label className="block text-xs font-bold">Work email<input required type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} className="field" /></label>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} className="field" /></label>
+        <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
         <label className="block text-xs font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })} className="field">{ROLES.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}</select></label>
       </div>
       <label className="block text-xs font-bold">Subdepartment<select required={['supervisor', 'requestor', 'storekeeper'].includes(form.role)} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })} className="field"><option value="">Select a subdepartment…</option>{Object.entries(departments.reduce((groups, department) => {

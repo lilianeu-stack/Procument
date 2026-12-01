@@ -10,6 +10,7 @@ import SendForApprovalModal from '../components/portals/SendForApprovalModal.jsx
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import SignatureUpload from '../components/ui/SignatureUpload.jsx';
 import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
+import { toDateInputValue } from '../utils/dates.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import {
   PURCHASE_ORDER_TYPES, calculatePurchaseTotals,
@@ -29,6 +30,7 @@ const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center g
 const rowPrimaryActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-reference px-2.5 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 
 const emptyLine = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit', unitPrice: '' });
+const TODAY = toDateInputValue();
 
 function normalizeDetail(response) {
   return response?.purchaseOrder || response?.order || response || {};
@@ -297,6 +299,7 @@ export function OrderForm({
   function validationProblem() {
     if (!form.selection) return 'Choose an awarded RFQ or Procurement recommendation.';
     if (!form.deliveryDate) return 'Choose the expected delivery date.';
+    if (form.deliveryDate < TODAY) return 'The delivery date cannot be in the past.';
     if (!preparedSignature) return 'Upload the Prepared by signature image.';
     if (!approvedSignature) return 'Upload the Approved by signature image.';
     return validateLines(lines);
@@ -351,7 +354,11 @@ export function OrderForm({
             <input readOnly value={dateLabel(new Date().toISOString())} className="field bg-white text-black" />
           </label>
           <label className="block text-xs font-bold">Date of Delivery *
-            <input required type="date" value={form.deliveryDate} onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })} className="field" />
+            <input required type="date" min={TODAY} value={form.deliveryDate} onChange={(event) => {
+              const value = event.target.value;
+              if (value && value < TODAY) return;
+              setForm({ ...form, deliveryDate: value });
+            }} className="field" />
           </label>
         </div>
       </section>
@@ -433,6 +440,7 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
 
   async function startSend() {
     if (!form.deliveryDate) { setError('Choose the delivery date.'); return; }
+    if (form.deliveryDate < TODAY) { setError('The delivery date cannot be in the past.'); return; }
     const problem = validateLines(lines);
     if (problem) { setError(problem); return; }
     setError('');
@@ -474,7 +482,11 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
             <input readOnly value={dateLabel(order.createdAt || order.date)} className="field bg-white text-black" />
           </label>
           <label className="block text-xs font-bold">Date of Delivery *
-            <input required type="date" value={form.deliveryDate} onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })} className="field" />
+            <input required type="date" min={TODAY} value={form.deliveryDate} onChange={(event) => {
+              const value = event.target.value;
+              if (value && value < TODAY) return;
+              setForm({ ...form, deliveryDate: value });
+            }} className="field" />
           </label>
         </div>
         <p className="mt-2 text-[10px] text-black">VAT is fixed at {vatRate}% by the configured business settings and cannot be edited here.</p>

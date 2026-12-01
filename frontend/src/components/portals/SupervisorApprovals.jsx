@@ -164,7 +164,7 @@ export default function SupervisorApprovals({ portalApi, query = {}, navigate, i
     <PageHeader
       eyebrow="Your Department review queue"
       title="Incoming requests"
-      description="Review and decide on requests submitted by Requesters in your Department. Approval does not send a request to Procurement — use Forward to Procurement after approving."
+      description="Review and decide on requests submitted by Requesters in your Department. Approving a request sends the complete request to Procurement immediately."
       actions={<div className="flex flex-wrap items-center gap-2">
         <select
           value={reportFilter.status}
@@ -206,7 +206,7 @@ export default function SupervisorApprovals({ portalApi, query = {}, navigate, i
                     {DECISION_BUTTONS.map(({ value, icon: Icon, className }) => <button key={value} type="button"
                       onClick={() => choose(request.id, value)} title={value}
                       className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold ${className}`}>
-                      <Icon size={12} />{value === 'Request Information' ? 'Info' : value === 'Approve' ? 'Approve' : 'Reject'}
+                      <Icon size={12} />{value === 'Request Information' ? 'Info' : value === 'Approve' ? 'Approve & send' : 'Reject'}
                     </button>)}
                     <button type="button" onClick={() => navigate(PAGE, { ...query, request: request.id })} title="View full request" className="ml-1 text-black hover:text-black"><Eye size={14} /></button>
                   </div>

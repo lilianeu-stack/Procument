@@ -9,7 +9,7 @@ import { getSettings } from '../services/settings.js';
 import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-config.js';
 import { businessDate } from '../utils/dates.js';
 import { roundMoney } from '../utils/money.js';
-import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
 import {
   createSupplierPricingToken, hashSupplierPricingToken,
   isValidSupplierPricingTokenFormat
@@ -188,7 +188,7 @@ function requestView(row) {
     rfqReference: row.rfqReference,
     requisitionId: row.requisitionId,
     requisitionReference: row.requisitionReference,
-    requisitionDisplayReference: requisitionDisplayReference(row),
+    requisitionDisplayReference: supplierRequisitionDisplayReference(row),
     currency: row.currency,
     submissionDeadline: row.submissionDeadline,
     message: row.message,

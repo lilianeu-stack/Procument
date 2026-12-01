@@ -7,7 +7,7 @@ import { findSentToken } from '../services/google-email.js';
 import { markRfqLinkOpened } from '../services/rfq-email.js';
 import { normalizeEmail, validEmail } from '../utils/email-config.js';
 import { extractRfqIdentity, hashRfqToken, parseRfqToken } from '../utils/rfq-link.js';
-import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
 
 const router = Router();
 const OPEN_STATUSES = ['Sent', 'Evaluating'];
@@ -131,7 +131,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
         senderName: rfq.senderName || '',
         senderSignature: rfq.senderSignature || null,
         requisitionReference: rfq.requisitionReference,
-        requisitionDisplayReference: requisitionDisplayReference(rfq),
+        supplierDisplayReference: supplierRequisitionDisplayReference(rfq),
         title: rfq.title,
         priority: rfq.priority,
         requiredBy: rfq.requiredBy,

@@ -31,6 +31,7 @@ const createdSupplierIds = [];
 const createdPricingRequestIds = [];
 const createdPricingResponseIds = [];
 const createdGmailMessageIds = [];
+const createdNotificationIds = [];
 
 function tokenFor(user) {
   return jwt.sign({ id: user.id }, process.env.JWT_SECRET);
@@ -302,6 +303,10 @@ after(async () => {
     const placeholders = createdGmailMessageIds.map(() => '?').join(',');
     await pool.execute(`DELETE FROM requisition_email_comments WHERE gmail_message_id IN (${placeholders})`, createdGmailMessageIds);
     await pool.execute(`DELETE FROM google_email_messages WHERE gmail_message_id IN (${placeholders})`, createdGmailMessageIds);
+  }
+  if (createdNotificationIds.length) {
+    const placeholders = createdNotificationIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM notifications WHERE id IN (${placeholders})`, createdNotificationIds);
   }
   if (createdSupplierIds.length) {
     await pool.execute(`DELETE FROM suppliers WHERE id IN (${createdSupplierIds.map(() => '?').join(',')})`, createdSupplierIds);
@@ -947,10 +952,7 @@ test('requisition location and item remarks persist through portal and Procureme
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve' }
   });
   assert.equal(decided.response.status, 200, decided.data.message);
-  const forwarded = await request(`/portal/supervisor/requisitions/${id}/forward`, {
-    method: 'POST', user: users.supervisorA, body: {}
-  });
-  assert.equal(forwarded.response.status, 200, forwarded.data.message);
+  assert.ok(decided.data.forwardedAt, 'approval must stamp the Procurement hand-off');
 
   const receivedList = await request('/procurement/received-requests?limit=100', { user: users.procurement });
   assert.equal(receivedList.response.status, 200, receivedList.data.message);
@@ -1056,7 +1058,7 @@ test('draft requests can be corrected in place without changing workflow history
   assert.match(afterSubmit.data.message, /draft/i);
 });
 
-test('supervisor approval never forwards; explicit forward is the only route into Procurement', async () => {
+test('supervisor approval forwards the request to Procurement in one action', async () => {
   const attachmentData = Buffer.from('Forwarded supporting document').toString('base64');
   const created = await submitRequest(users.requesterA, 'FORWARD', {
     attachments: [{ fileName: 'forwarded.txt', mimeType: 'text/plain', data: attachmentData }]
@@ -1076,41 +1078,25 @@ test('supervisor approval never forwards; explicit forward is the only route int
     body: { decision: 'Approve', signature: approvalSignature }
   });
   assert.equal(decided.response.status, 200, decided.data.message);
-  assert.equal(decided.data.status, 'Approved by Supervisor');
-
-  // Approved is NOT the same as forwarded.
-  const beforeForward = await request('/procurement/received-requests', { user: users.procurement });
-  assert.equal(beforeForward.response.status, 200, beforeForward.data.message);
-  assert.ok(!beforeForward.data.requisitions.some((row) => row.id === id));
-  const detailBefore = await request(`/procurement/received-requests/${id}`, { user: users.procurement });
-  assert.equal(detailBefore.response.status, 404);
+  assert.equal(decided.data.status, 'Forwarded to Procurement');
+  assert.ok(decided.data.forwardedAt, 'approval must stamp the Procurement hand-off');
 
   const [suppliers] = await pool.execute("SELECT id FROM suppliers WHERE status = 'Active' ORDER BY id LIMIT 2");
   assert.equal(suppliers.length, 2);
-  const earlyRfq = await request('/rfqs', {
-    method: 'POST', user: users.procurement,
-    body: { requisitionId: id, supplierIds: suppliers.map((row) => row.id) }
-  });
-  assert.equal(earlyRfq.response.status, 409);
 
   const approverDetail = await request(`/portal/requester/requisitions/${id}`, { user: users.requesterA });
-  assert.equal(approverDetail.data.requisition.status, 'Approved by Supervisor');
+  assert.equal(approverDetail.data.requisition.status, 'Forwarded to Procurement');
   assert.ok(approverDetail.data.requisition.activity.some((entry) => entry.action === 'approved_by_supervisor'));
-  assert.ok(!approverDetail.data.requisition.activity.some((entry) => entry.action === 'forwarded_to_procurement'));
+  assert.ok(approverDetail.data.requisition.activity.some((entry) => entry.action === 'forwarded_to_procurement'));
 
-  // A Supervisor from a different Department cannot forward this request.
+  // A Supervisor from a different Department cannot touch this request.
   const wrongDepartment = await request(`/portal/supervisor/requisitions/${id}/forward`, {
     method: 'POST', user: users.supervisorB, body: {}
   });
   assert.equal(wrongDepartment.response.status, 404);
 
-  const forwarded = await request(`/portal/supervisor/requisitions/${id}/forward`, {
-    method: 'POST', user: users.supervisorA, body: {}
-  });
-  assert.equal(forwarded.response.status, 200, forwarded.data.message);
-  assert.equal(forwarded.data.status, 'Forwarded to Procurement');
-  assert.ok(forwarded.data.forwardedAt);
-
+  // The legacy endpoint is now single-use only for records that were already
+  // forwarded, so a second forward attempt must still be rejected.
   const duplicate = await request(`/portal/supervisor/requisitions/${id}/forward`, {
     method: 'POST', user: users.supervisorA, body: {}
   });
@@ -1152,6 +1138,9 @@ test('supervisor approval never forwards; explicit forward is the only route int
 
   const requesterNotice = await request('/notifications', { user: users.requesterA });
   assert.ok(requesterNotice.data.notifications.some((notice) => notice.title === 'Request forwarded to Procurement'));
+  const procurementNotice = await request('/notifications', { user: users.procurement });
+  assert.ok(procurementNotice.data.notifications.some((notice) =>
+    notice.title === 'Department request forwarded to Procurement' && notice.link.includes(`request=${id}`)));
 
   const adminQueue = await request('/requisitions', { user: admin });
   const queued = adminQueue.data.requisitions.find((entry) => entry.id === id);
@@ -1350,7 +1339,7 @@ test('supervisor decision filters and activity include status transitions', asyn
   });
   assert.equal(decided.response.status, 200);
 
-  const filtered = await request('/portal/supervisor/requisitions?hasDecision=1&status=Approved%20by%20Supervisor', {
+  const filtered = await request('/portal/supervisor/requisitions?hasDecision=1&status=Forwarded%20to%20Procurement', {
     user: users.supervisorA
   });
   assert.equal(filtered.response.status, 200);
@@ -1358,7 +1347,7 @@ test('supervisor decision filters and activity include status transitions', asyn
   for (const item of filtered.data.requisitions) {
     assert.ok(item.supervisorDecision);
     assert.ok(item.supervisorDecisionAt);
-    assert.equal(item.status, 'Approved by Supervisor');
+    assert.equal(item.status, 'Forwarded to Procurement');
   }
 
   const detail = await request(`/portal/requester/requisitions/${created.data.id}`, { user: users.requesterA });
@@ -1474,9 +1463,6 @@ test('received requests support real statistics, search, filters, sorting, pagin
   assert.equal(fresh.response.status, 201, fresh.data.message);
   await request(`/portal/supervisor/requisitions/${fresh.data.id}/decision`, {
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve' }
-  });
-  await request(`/portal/supervisor/requisitions/${fresh.data.id}/forward`, {
-    method: 'POST', user: users.supervisorA, body: {}
   });
   const [[freshReferenceRow]] = await pool.execute('SELECT reference FROM requisitions WHERE id = ?', [fresh.data.id]);
   const reference = freshReferenceRow.reference;
@@ -1692,6 +1678,48 @@ test('Email Inbox sidebar count follows unread email messages and stays role sco
   );
   assert.equal(afterRequester['Email Inbox'], undefined, 'Requesters must not receive the Email Inbox count');
   assert.equal(afterStockkeeper['Email Inbox'], undefined, 'Stock Keepers must not receive the Email Inbox count');
+});
+
+test('Email Inbox lists and opens Procurement notifications alongside Gmail messages', async () => {
+  const stamp = Date.now();
+  const link = `#/admin/RFQs?rfq=${createdRfqIds[0] || 1}`;
+  const [directResult] = await pool.execute(
+    `INSERT INTO notifications (user_id, title, body, link, category)
+     VALUES (?, ?, ?, ?, 'email')`,
+    [users.procurement.id, `QA procurement notice ${stamp}`, 'A supplier submitted a quotation for review.', link]
+  );
+  const [broadcastResult] = await pool.execute(
+    `INSERT INTO notifications (user_id, title, body, link, category)
+     VALUES (NULL, ?, ?, ?, 'general')`,
+    [`QA procurement broadcast ${stamp}`, 'A purchase order was approved.', '/purchase-orders']
+  );
+  const directId = Number(directResult.insertId);
+  const broadcastId = Number(broadcastResult.insertId);
+  createdNotificationIds.push(directId, broadcastId);
+
+  const procurementList = await request('/email/inbox/messages', { user: users.procurement });
+  assert.equal(procurementList.response.status, 200, procurementList.data.message);
+  const direct = procurementList.data.messages.find((item) => item.id === `notification:${directId}`);
+  const broadcast = procurementList.data.messages.find((item) => item.id === `notification:${broadcastId}`);
+  assert.ok(direct, 'a notice addressed to Procurement must appear in the inbox');
+  assert.equal(direct.kind, 'notification');
+  assert.equal(direct.subject, `QA procurement notice ${stamp}`);
+  assert.equal(direct.unread, true);
+  assert.ok(broadcast, 'a broadcast notice must appear in the inbox');
+
+  const detail = await request(`/email/inbox/messages/${encodeURIComponent(direct.id)}`, { user: users.procurement });
+  assert.equal(detail.response.status, 200, detail.data.message);
+  assert.equal(detail.data.message.notificationId, directId);
+  assert.match(detail.data.message.body, /supplier submitted a quotation/);
+  assert.equal(detail.data.message.link, link);
+
+  const adminList = await request('/email/inbox/messages', { user: admin });
+  assert.equal(adminList.response.status, 200, adminList.data.message);
+  assert.ok(adminList.data.messages.some((item) => item.id === `notification:${broadcastId}`));
+  assert.ok(!adminList.data.messages.some((item) => item.id === `notification:${directId}`), 'a procurement-only notice must stay scoped to its recipient');
+
+  const unauthorized = await request('/email/inbox/messages', { user: users.requesterB });
+  assert.equal(unauthorized.response.status, 403, 'inbox notices must stay inside the Procurement administrator portal');
 });
 
 test('sidebar badges follow real send, stepwise read, reappear, refresh, and independent recipients', async () => {
@@ -2089,10 +2117,7 @@ async function createAwardedPurchaseOrder(suffix, options = {}) {
     method: 'POST', user: supervisor, body: { decision: 'Approve' }
   });
   assert.equal(approvedRequest.response.status, 200, approvedRequest.data.message);
-  const forwarded = await request(`/portal/supervisor/requisitions/${requisition.data.id}/forward`, {
-    method: 'POST', user: supervisor, body: {}
-  });
-  assert.equal(forwarded.response.status, 200, forwarded.data.message);
+  assert.ok(approvedRequest.data.forwardedAt);
 
   const supplierName = `QA PO Document Supplier ${stamp}`;
   const supplierEmail = `qa.po.doc.supplier.${stamp}@example.test`;
@@ -2272,10 +2297,7 @@ test('purchase orders stay linked to their original department request', async (
     method: 'POST', user: supervisor, body: { decision: 'Approve' }
   });
   assert.equal(approved.response.status, 200, approved.data.message);
-  const forwarded = await request(`/portal/supervisor/requisitions/${requisitionId}/forward`, {
-    method: 'POST', user: supervisor, body: {}
-  });
-  assert.equal(forwarded.response.status, 200, forwarded.data.message);
+  assert.ok(approved.data.forwardedAt);
 
   const supplierName = `QA PO Supplier ${stamp}`;
   const supplierResponse = await request('/suppliers', {
@@ -2588,10 +2610,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       method: 'POST', user: emailSupervisor, body: { decision: 'Approve' }
     });
     assert.equal(approved.response.status, 200, approved.data.message);
-    const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/forward`, {
-      method: 'POST', user: emailSupervisor, body: {}
-    });
-    assert.equal(forwarded.response.status, 200, forwarded.data.message);
+    assert.ok(approved.data.forwardedAt);
     return created.data;
   }
 
@@ -4030,6 +4049,18 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     assert.match(grn.data.message, /email was not delivered/i);
     createdGoodsReceiptIds.push(Number(grn.data.id));
 
+    const storekeeperQueue = await request(
+      `/portal/stockkeeper/deliveries?search=${encodeURIComponent(context.purchaseOrder.reference)}`,
+      { user: users.stockkeeper }
+    );
+    assert.equal(storekeeperQueue.response.status, 200, storekeeperQueue.data.message);
+    const documentedLine = storekeeperQueue.data.deliveries.find((row) => Number(row.id) === acceptId);
+    assert.equal(documentedLine?.grnReferences, grn.data.reference, 'the Storekeeper queue must expose the GRN reference');
+    const storekeeperNotices = await request('/notifications', { user: users.stockkeeper });
+    assert.ok(storekeeperNotices.data.notifications.some((notice) =>
+      notice.title === 'Good Received Note recorded — delivery review required' &&
+      notice.body.includes(grn.data.reference)), 'the Storekeeper must be told which GRN lines need review');
+
     const [[stockAfter]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [acceptedItemId]);
     const [[movementsAfter]] = await pool.execute(
       'SELECT COUNT(*) AS total FROM inventory_movements WHERE item_id = ?', [acceptedItemId]
@@ -4410,7 +4441,7 @@ test('RFQ register statistics, filters, details, draft lifecycle and supplier li
   assert.equal(publicRfq.data.rfq.terms, 'Quotations must remain valid for 60 days.');
   assert.equal(publicRfq.data.rfq.items.length, 1);
   assert.equal(publicRfq.data.rfq.senderName, users.procurement.name);
-  assert.match(publicRfq.data.rfq.senderSignature, /^data:image\/png;base64,/);
+  assert.match(publicRfq.data.rfq.senderSignature, /^data:image\/(?:png|webp);base64,/);
   const foreignToken = createRfqToken(draft.data.id, otherSupplierId);
   const foreignLink = await request(`/supplier/rfq/${encodeURIComponent(foreignToken)}`);
   assert.equal(foreignLink.response.status, 404, 'a supplier must not open another supplier link');
@@ -4486,4 +4517,24 @@ test('the backend syncs the procurement mailbox without manual action', () => {
   assert.match(serverSource, /setInterval\(\(\) => \{ void runInboxSync\(\); \}, intervalMs\)/);
   assert.match(serverSource, /void runInboxSync\(\);/);
   assert.match(serverSource, /clearInterval\(inboxSyncTimer\)/);
+});
+
+test('inbox sync ignores messages received before the cleanup cutoff', () => {
+  const source = readFileSync(new URL('../src/services/google-email.js', import.meta.url), 'utf8');
+  assert.match(source, /email_inbox_cutoff/);
+  assert.match(source, /async function inboxCutoffTime\(\)/);
+  assert.match(source, /function inboxMessageTime\(value\)/);
+  assert.match(source, /inboxMessageTime\(message\.receivedAt\) >= cutoff/);
+  assert.match(source, /ingestRequisitionComments\(fresh\)/);
+});
+
+test('both response paths close the requisition after the recipient responds', () => {
+  const emailSource = readFileSync(new URL('../src/services/google-email.js', import.meta.url), 'utf8');
+  assert.match(emailSource, /closeRequisitionAfterExternalResponse/);
+  assert.match(emailSource, /closeRequisitionAfterExternalResponse\(connection, thread\.requisitionId, \{/);
+  assert.match(emailSource, /source: 'email_reply'/);
+
+  const formSource = readFileSync(new URL('../src/routes/request-response.js', import.meta.url), 'utf8');
+  assert.match(formSource, /closeRequisitionAfterExternalResponse\(connection, thread\.requisitionId, \{/);
+  assert.match(formSource, /source: 'response_form'/);
 });

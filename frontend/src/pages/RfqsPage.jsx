@@ -83,7 +83,7 @@ function SupplierMultiSelect({ suppliers, selectedIds, onChange }) {
   </div>;
 }
 
-export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionId, onClose, onSubmit }) {
+export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionId, department, onClose, onSubmit }) {
   const [form, setForm] = useState({
     requisitionId: initialRequisitionId ? String(initialRequisitionId) : '',
     startDate: '',
@@ -133,6 +133,10 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
   }
 
   const eligibleRequests = requisitions.filter((request) => ['Forwarded to Procurement', 'Under Procurement Review'].includes(request.status));
+  const selectedRequisitionId = Number(initialRequisitionId || form.requisitionId);
+  const rfqDepartment = department
+    || requisitions.find((request) => Number(request.id) === selectedRequisitionId)?.department
+    || '';
   const nowDateTime = toDateTimeInputValue();
 
   return <Modal title="Create request for quotation" size="md" onClose={onClose}><form onSubmit={submit} className="space-y-3">
@@ -142,6 +146,11 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-xs font-bold text-black">Start date<input required type="datetime-local" step="60" value={form.startDate} min={nowDateTime} onChange={(event) => setForm({ ...form, startDate: event.target.value })} className="field" /></label>
         <label className="block text-xs font-bold text-black">End date (deadline)<input required type="datetime-local" step="60" value={form.dueDate} min={form.startDate || nowDateTime} onChange={(event) => setForm({ ...form, dueDate: event.target.value })} className="field" /></label>
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:col-span-2">
+          <span className="block text-[10px] font-extrabold uppercase tracking-[.12em] text-black">Department (Procurement only)</span>
+          <strong className="mt-1 block text-xs font-bold">{rfqDepartment || '—'}</strong>
+          <p className="mt-1 text-[10px] leading-4 text-black">Visible to Procurement in the system. Suppliers will not see the department on the RFQ form.</p>
+        </div>
       </div>
     </fieldset>
     <SupplierMultiSelect suppliers={suppliers} selectedIds={supplierIds} onChange={setSupplierIds} />

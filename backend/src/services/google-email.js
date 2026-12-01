@@ -2,6 +2,7 @@ import { createDecipheriv, createCipheriv, createHash, randomBytes } from 'node:
 import pool from '../config/db.js';
 import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-config.js';
 import { createNotification } from '../lib/events.js';
+import { closeRequisitionAfterExternalResponse } from '../lib/requisition-closure.js';
 import { log } from '../lib/logger.js';
 import { extractReplyComment, findRequisitionReplyTag } from '../utils/email-reply.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -17,6 +18,7 @@ const GOOGLE_SCOPES = [
 ];
 const MESSAGE_LIMIT = 25;
 const BODY_LIMIT = 60000;
+const NOTIFICATION_INBOX_PREFIX = 'notification:';
 
 function env(name) {
   return String(process.env[name] || '').trim();
@@ -579,6 +581,10 @@ async function ingestRequisitionComments(messages) {
             gmailMessageId: message.id
           })]
         );
+        await closeRequisitionAfterExternalResponse(connection, thread.requisitionId, {
+          source: 'email_reply',
+          recipientEmail: message.from
+        });
 
         const [managers] = await connection.execute(
           "SELECT id FROM users WHERE active = TRUE AND role IN ('admin', 'procurement')"
@@ -610,8 +616,30 @@ async function ingestRequisitionComments(messages) {
   return received;
 }
 
+async function inboxCutoffTime() {
+  const [[row]] = await pool.execute(
+    "SELECT setting_value FROM application_settings WHERE setting_key = 'email_inbox_cutoff' LIMIT 1"
+  );
+  if (!row) return 0;
+  let value = row.setting_value;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return 0; }
+  }
+  const raw = value && typeof value === 'object' ? value.after : value;
+  const time = Date.parse(raw);
+  return Number.isFinite(time) ? time : 0;
+}
+
+function inboxMessageTime(value) {
+  if (!value) return 0;
+  const text = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value}Z` : value;
+  const time = Date.parse(text);
+  return Number.isFinite(time) ? time : 0;
+}
+
 export async function syncGoogleInbox() {
   const token = await accessToken();
+  const cutoff = await inboxCutoffTime();
   const listed = await gmailRequest(`/messages?q=in%3Ainbox&maxResults=${MESSAGE_LIMIT}`, token);
   const messages = listed.messages || [];
   const parsed = [];
@@ -624,7 +652,11 @@ export async function syncGoogleInbox() {
     parsed.push(...batch);
   }
 
-  for (const message of parsed) {
+  const fresh = cutoff
+    ? parsed.filter((message) => inboxMessageTime(message.receivedAt) >= cutoff)
+    : parsed;
+
+  for (const message of fresh) {
     await pool.execute(
       `INSERT INTO google_email_messages
          (gmail_message_id, thread_id, sender, recipient, subject, snippet, body_text, labels, unread, received_at)
@@ -642,7 +674,7 @@ export async function syncGoogleInbox() {
     );
   }
 
-  const commentsReceived = await ingestRequisitionComments(parsed);
+  const commentsReceived = await ingestRequisitionComments(fresh);
 
   await pool.execute(
     `DELETE FROM google_email_messages
@@ -654,10 +686,48 @@ export async function syncGoogleInbox() {
      )`
   );
 
-  return { synced: parsed.length, commentsReceived };
+  return { synced: fresh.length, commentsReceived };
 }
 
-export async function listInboxMessages() {
+function inboxTimestamp(value) {
+  const timestamp = new Date(value).getTime();
+  return Number.isNaN(timestamp) ? 0 : timestamp;
+}
+
+function notificationInboxItem(row) {
+  return {
+    id: `${NOTIFICATION_INBOX_PREFIX}${row.id}`,
+    notificationId: Number(row.id),
+    kind: 'notification',
+    typeLabel: 'Notification',
+    sender: 'Procurement system',
+    recipient: row.recipient || 'Procurement team',
+    subject: row.title,
+    snippet: row.body,
+    body: row.body,
+    link: row.link,
+    category: row.category,
+    unread: !row.isRead,
+    receivedAt: row.createdAt
+  };
+}
+
+async function listProcurementNotifications(userId) {
+  const [rows] = await pool.execute(
+    `SELECT n.id, n.title, n.body, n.link, n.category,
+        n.is_read AS isRead, n.created_at AS createdAt,
+        COALESCE(u.name, 'Procurement team') AS recipient
+     FROM notifications n
+     LEFT JOIN users u ON u.id = n.user_id
+     WHERE n.user_id = ? OR n.user_id IS NULL
+     ORDER BY n.created_at DESC, n.id DESC
+     LIMIT 100`,
+    [userId]
+  );
+  return rows.map(notificationInboxItem);
+}
+
+export async function listInboxMessages(userId) {
   const [rows] = await pool.execute(
     `SELECT g.gmail_message_id AS id, g.sender, g.recipient, g.subject, g.snippet,
        g.unread, g.received_at AS receivedAt,
@@ -670,13 +740,36 @@ export async function listInboxMessages() {
      ORDER BY g.received_at DESC, g.gmail_message_id DESC
      LIMIT 100`
   );
-  return rows.map((row) => ({
+  const emails = rows.map((row) => ({
     ...row,
+    kind: 'email',
+    typeLabel: 'Email',
     requisitionDisplayReference: row.requisitionReference ? requisitionDisplayReference(row) : null
   }));
+  const all = [...emails, ...await listProcurementNotifications(userId)];
+  return all
+    .sort((left, right) => inboxTimestamp(right.receivedAt) - inboxTimestamp(left.receivedAt))
+    .slice(0, 100);
 }
 
-export async function getInboxMessage(id) {
+export async function getInboxMessage(id, userId) {
+  const rawId = String(id || '');
+  if (rawId.startsWith(NOTIFICATION_INBOX_PREFIX)) {
+    const notificationId = Number(rawId.slice(NOTIFICATION_INBOX_PREFIX.length));
+    if (!Number.isSafeInteger(notificationId) || notificationId < 1) return null;
+    const [[row]] = await pool.execute(
+      `SELECT n.id, n.title, n.body, n.link, n.category,
+          n.is_read AS isRead, n.created_at AS createdAt,
+          COALESCE(u.name, 'Procurement team') AS recipient
+       FROM notifications n
+       LEFT JOIN users u ON u.id = n.user_id
+       WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)
+       LIMIT 1`,
+      [notificationId, userId]
+    );
+    return row ? notificationInboxItem(row) : null;
+  }
+
   const [[message]] = await pool.execute(
     `SELECT g.gmail_message_id AS id, g.thread_id AS threadId, g.sender, g.recipient,
        g.subject, g.snippet, g.body_text AS body, g.unread, g.received_at AS receivedAt,
@@ -687,9 +780,11 @@ export async function getInboxMessage(id) {
      LEFT JOIN requisition_email_comments c ON c.gmail_message_id = g.gmail_message_id
      LEFT JOIN requisitions r ON r.id = c.requisition_id
      WHERE g.gmail_message_id = ? LIMIT 1`,
-    [id]
+    [rawId]
   );
   if (message) {
+    message.kind = 'email';
+    message.typeLabel = 'Email';
     message.requisitionDisplayReference = message.requisitionReference
       ? requisitionDisplayReference(message)
       : null;

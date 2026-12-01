@@ -268,8 +268,8 @@ export async function applySchemaMigrations() {
     { table: 'requisitions', column: 'information_response', ddl: 'ALTER TABLE requisitions ADD COLUMN information_response TEXT NULL AFTER supervisor_notes' },
     { table: 'requisitions', column: 'submitted_at', ddl: 'ALTER TABLE requisitions ADD COLUMN submitted_at DATETIME NULL AFTER information_response' },
     { table: 'requisitions', column: 'forwarded_at', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_at DATETIME NULL AFTER submitted_at' },
-    // Authoritative marker that a Department Supervisor explicitly forwarded the
-    // request. A status alone is not enough: approval never forwards a document.
+    // Authoritative marker that the request reached Procurement. A status alone
+    // is not enough: this column is what the received-requests queries trust.
     { table: 'requisitions', column: 'forwarded_by_supervisor', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_by_supervisor INT UNSIGNED NULL AFTER forwarded_at' },
     { table: 'requisition_items', column: 'description', ddl: 'ALTER TABLE requisition_items ADD COLUMN description TEXT NULL AFTER item_name' },
     { table: 'requisition_items', column: 'unit', ddl: "ALTER TABLE requisition_items ADD COLUMN unit VARCHAR(30) NOT NULL DEFAULT 'unit' AFTER quantity" },
@@ -392,6 +392,37 @@ export async function applySchemaMigrations() {
   }
   await pool.query("UPDATE inventory_movements SET direction = 'Out' WHERE movement_type = 'Issue'");
   await pool.query("UPDATE inventory_movements SET reference_no = CONCAT('LEGACY-', id) WHERE reference_no IS NULL");
+
+  // Supervisor approval now hands the request to Procurement in the same
+  // transaction. Recover records approved before that change so they are not
+  // missing from the received queue, while keeping the old activity intact.
+  await pool.query(
+    `INSERT INTO requisition_activity (requisition_id, user_id, action, details, previous_status, new_status)
+     SELECT r.id, r.supervisor_id, 'forwarded_to_procurement',
+            JSON_OBJECT('destination', 'Procurement', 'supervisorId', r.supervisor_id),
+            r.status, 'Forwarded to Procurement'
+       FROM requisitions r
+      WHERE r.forwarded_by_supervisor IS NULL
+        AND r.forwarded_at IS NULL
+        AND r.supervisor_decision = 'Approved'
+        AND r.status = 'Approved by Supervisor'
+        AND r.supervisor_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM requisition_activity a
+           WHERE a.requisition_id = r.id AND a.action = 'forwarded_to_procurement'
+        )`
+  );
+  await pool.query(
+    `UPDATE requisitions
+        SET forwarded_by_supervisor = supervisor_id,
+            forwarded_at = COALESCE(supervisor_decision_at, NOW()),
+            status = 'Forwarded to Procurement'
+      WHERE forwarded_by_supervisor IS NULL
+        AND forwarded_at IS NULL
+        AND supervisor_decision = 'Approved'
+        AND status = 'Approved by Supervisor'
+        AND supervisor_id IS NOT NULL`
+  );
 
   const foreignKeys = [
     { table: 'rfq_committee_reviews', name: 'fk_rfq_committee_review_supplier', ddl: 'ALTER TABLE rfq_committee_reviews ADD CONSTRAINT fk_rfq_committee_review_supplier FOREIGN KEY (recommended_supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL' },

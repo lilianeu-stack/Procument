@@ -168,8 +168,88 @@ function wrapHtml(title, lines, action = null, footer = null, extraHtml = '') {
     </table></body></html>`;
 }
 
+// A dedicated table-based layout for supplier RFQs. The plain-text version is
+// kept for accessibility; this HTML is designed for Gmail, Outlook and phones.
+function rfqEmailHtml({
+  supplierName, requisitionDisplayReference, title, sender, dueDate, requiredBy,
+  items = [], instructions = '', terms = '', notes = '', link = '', signatureHtml = ''
+}) {
+  const detailRow = (label, value) => value
+    ? `<tr><td style="padding:7px 0;color:#64748b;font-size:12px;white-space:nowrap">${escapeHtml(label)}</td><td style="padding:7px 0;font-size:12px;font-weight:bold;color:#172a39">${escapeHtml(value)}</td></tr>`
+    : '';
+  const details = [
+    detailRow('Requisition', requisitionDisplayReference),
+    detailRow('Sent by', sender),
+    detailRow('Quotation deadline', dueDate),
+    detailRow('Required by', requiredBy)
+  ].join('');
+  const itemRows = (Array.isArray(items) ? items : []).map((item, index) => {
+    const name = item.itemName || item.name || 'Requested item';
+    const description = item.description || '—';
+    const quantity = `${item.quantity ?? 0} ${item.unit || 'unit'}`;
+    return `<tr>
+        <td style="padding:12px 14px;border-bottom:1px solid #e6eeec;font-size:12px;color:#172a39"><span style="display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:50%;background:#e7f2f0;color:#123d3a;font-size:10px;font-weight:bold;margin-right:8px">${index + 1}</span><strong>${escapeHtml(name)}</strong></td>
+        <td style="padding:12px 14px;border-bottom:1px solid #e6eeec;font-size:12px;color:#475569">${escapeHtml(description)}</td>
+        <td style="padding:12px 14px;border-bottom:1px solid #e6eeec;font-size:12px;font-weight:bold;color:#172a39;white-space:nowrap">${escapeHtml(quantity)}</td>
+      </tr>`;
+  }).join('');
+  const noteCard = (label, value) => value
+    ? `<div style="margin-top:14px;padding:14px 16px;border-radius:10px;background:#f8fafc;border-left:4px solid #123d3a">
+        <p style="margin:0 0 5px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.1em;color:#123d3a">${escapeHtml(label)}</p>
+        <p style="margin:0;font-size:12px;line-height:1.6;color:#334155">${escapeHtml(value).replace(/\n/g, '<br>')}</p>
+      </div>`
+    : '';
+
+  return `<!doctype html><html><body style="margin:0;background:#eef3f2;padding:24px 12px;font-family:Arial,Helvetica,sans-serif;color:#172a39">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:760px;margin:auto;background:#ffffff;border-radius:14px;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,42,.08)">
+      <tr><td style="background:#123d3a;padding:22px 28px;color:#ffffff">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="font-size:18px;font-weight:bold;letter-spacing:.02em">Hope Haven</td>
+            <td align="right" style="font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.14em">Procurement &amp; Stores</td>
+          </tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:30px 28px 8px">
+        <p style="margin:0 0 8px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.16em;color:#123d3a">Request for Quotation</p>
+        <h1 style="margin:0;font-size:26px;line-height:1.25;color:#0f2e2b">${escapeHtml(requisitionDisplayReference || 'Request for Quotation')}</h1>
+        <p style="margin:10px 0 0;font-size:14px;line-height:1.6;color:#475569">Dear ${escapeHtml(supplierName || 'Supplier')},</p>
+        <p style="margin:12px 0 0;font-size:14px;line-height:1.7;color:#334155">Hope Haven invites you to submit a quotation for this request. Review the requested items below, then use the secure button to open the full request and submit your prices.</p>
+        ${title ? `<p style="margin:14px 0 0;display:inline-block;padding:7px 12px;border-radius:20px;background:#e7f2f0;color:#123d3a;font-size:12px;font-weight:bold">${escapeHtml(title)}</p>` : ''}
+      </td></tr>
+      <tr><td style="padding:18px 28px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e6eeec;border-radius:10px;padding:16px 18px;background:#fbfdfc">
+          <tr><td>${details}</td></tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:4px 28px 18px">
+        <h2 style="margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:#123d3a">Requested items</h2>
+        <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #e6eeec;border-radius:10px;overflow:hidden">
+          <thead><tr style="background:#e7f2f0;color:#123d3a;text-align:left">
+            <th style="padding:11px 14px;font-size:11px;text-transform:uppercase;letter-spacing:.06em">Item</th>
+            <th style="padding:11px 14px;font-size:11px;text-transform:uppercase;letter-spacing:.06em">Description</th>
+            <th style="padding:11px 14px;font-size:11px;text-transform:uppercase;letter-spacing:.06em">Quantity</th>
+          </tr></thead>
+          <tbody>${itemRows || `<tr><td colspan="3" style="padding:14px;color:#64748b">No items recorded.</td></tr>`}</tbody>
+        </table>
+        ${noteCard('Instructions to suppliers', instructions)}
+        ${noteCard('Terms and conditions', terms)}
+        ${noteCard('Additional information', notes)}
+      </td></tr>
+      <tr><td style="padding:8px 28px 26px">
+        <p style="margin:0 0 12px;font-size:13px;font-weight:bold;color:#172a39">Ready to quote?</p>
+        <a href="${escapeHtml(link)}" style="display:inline-block;background:#123d3a;color:#ffffff;padding:14px 24px;border-radius:9px;text-decoration:none;font-size:13px;font-weight:bold;box-shadow:0 6px 14px rgba(18,61,58,.2)">View RFQ &amp; Submit Quotation</a>
+        <p style="margin:14px 0 0;font-size:11px;line-height:1.6;color:#475569">Secure link: <span style="word-break:break-all">${escapeHtml(link)}</span></p>
+        ${signatureHtml}
+      </td></tr>
+      <tr><td style="padding:16px 28px;background:#f8fbfa;border-top:1px solid #e6eeec">
+        <p style="margin:0;font-size:11px;line-height:1.6;color:#64748b">This invitation was sent only to the named supplier contact. The secure link is unique to your organization; please do not forward it.</p>
+      </td></tr>
+    </table></body></html>`;
+}
+
 export function buildRfqEmail({
-  supplierName, reference, requisitionReference, title, dueDate, requiredBy,
+  supplierName, requisitionDisplayReference, title, dueDate, requiredBy,
   items = [], instructions = '', terms = '', notes = '', rawToken,
   senderName = '', senderSignature = ''
 }) {
@@ -181,7 +261,7 @@ export function buildRfqEmail({
   );
   const lines = [
     `Dear ${supplierName || 'Supplier'},`,
-    `Hope Haven invites you to submit a quotation for ${reference}${requisitionReference ? ` (requisition ${requisitionReference})` : ''}.`,
+    `Hope Haven invites you to submit a quotation for requisition ${requisitionDisplayReference || 'your request'}.`,
     sender ? `Sent by: ${sender}` : '',
     title ? `Request: ${title}` : '',
     itemLines.length ? 'Requested items:' : '',
@@ -193,16 +273,18 @@ export function buildRfqEmail({
     notes ? `Additional information: ${notes}` : '',
     'Use the secure link below to view the full request and submit your quotation.'
   ].filter(Boolean);
-  const signatureHtml = (sender || inlineImages.length) ? `<div style="margin:18px 0 0;padding:14px;border:1px solid ${EMAIL_THEME.border};border-radius:8px">
-      <p style="margin:0 0 4px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.06em;color:${EMAIL_THEME.ink}">Sent by</p>
-      <p style="margin:0;font-size:13px;font-weight:bold;color:${EMAIL_THEME.ink}">${escapeHtml(sender || '—')}</p>
-      ${inlineImages.length ? `<img src="cid:${RFQ_SIGNATURE_CID}" alt="Procurement signature" style="display:block;max-width:240px;max-height:80px;margin-top:8px" />` : ''}
+  const signatureHtml = (sender || inlineImages.length) ? `<div style="margin-top:22px;padding:16px 18px;border:1px solid #dbe4e2;border-radius:10px;background:#f8fbfa">
+      <p style="margin:0 0 5px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.1em;color:#123d3a">Sent by</p>
+      <p style="margin:0;font-size:14px;font-weight:bold;color:#172a39">${escapeHtml(sender || '—')}</p>
+      ${inlineImages.length ? `<img src="cid:${RFQ_SIGNATURE_CID}" alt="Procurement signature" style="display:block;max-width:240px;max-height:80px;margin-top:10px" />` : ''}
     </div>` : '';
   return {
-    subject: `Request for Quotation ${reference} · Hope Haven`,
+    subject: `Request for Quotation${requisitionDisplayReference ? ` ${requisitionDisplayReference}` : ''} · Hope Haven`,
     text: `${lines.join('\n\n')}\n\nView RFQ & Submit Quotation:\n${link}\n`,
-    html: wrapHtml(`Request for Quotation ${reference}`, lines,
-      { label: 'View RFQ & Submit Quotation', url: link }, null, signatureHtml),
+    html: rfqEmailHtml({
+      supplierName, requisitionDisplayReference, title, sender, dueDate, requiredBy,
+      items, instructions, terms, notes, link, signatureHtml
+    }),
     inlineImages
   };
 }

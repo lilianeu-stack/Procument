@@ -2279,6 +2279,21 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
       `${grnReference}: ${preparedLines.length} line${preparedLines.length === 1 ? '' : 's'} recorded for ${order.supplierName || 'the supplier'}.`,
       '/goods-receipts'
     );
+    // The GRN is documentation only, but the Storekeeper still owns the
+    // delivery decision. Point them at the exact queue that contains the lines.
+    const [storekeepers] = await connection.execute(
+      "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
+    );
+    for (const storekeeper of storekeepers) {
+      await createNotification(
+        connection,
+        storekeeper.id,
+        'Good Received Note recorded — delivery review required',
+        `${grnReference} documents ${preparedLines.length} line${preparedLines.length === 1 ? '' : 's'} for ${order.reference || order.supplierName || 'a purchase order'}. Review them in Display before delivery.`,
+        '#/stockkeeper/Display%20before%20delivery',
+        'purchase_order_delivery'
+      );
+    }
 
     const body = {
       id: Number(receipt.insertId),

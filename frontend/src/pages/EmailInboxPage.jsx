@@ -30,21 +30,26 @@ export default function EmailInboxPage({ actions, query = {} }) {
   async function loadInbox() {
     setLoading(true);
     setError('');
+    let loadError = '';
     try {
       const currentStatus = await actions.getEmailStatus();
       setStatus(currentStatus);
-      if (!currentStatus.connected) {
-        setMessages([]);
-        setSelected(null);
-        return;
-      }
+    } catch (exception) {
+      setStatus(null);
+      loadError = exception.message || 'Google mailbox status could not be loaded.';
+    }
+    try {
+      // Internal Procurement notifications are readable even when Gmail is
+      // disconnected or the provider is temporarily unavailable.
       const result = await actions.getInboxMessages();
       setMessages(result.messages || []);
     } catch (exception) {
-      setError(exception.message || 'Email inbox could not be loaded.');
-    } finally {
-      setLoading(false);
+      loadError = [loadError, exception.message || 'Email inbox could not be loaded.']
+        .filter(Boolean)
+        .join(' ');
     }
+    setError(loadError);
+    setLoading(false);
   }
 
   useEffect(() => {
@@ -143,7 +148,7 @@ export default function EmailInboxPage({ actions, query = {} }) {
           <p className="mt-1 text-xs text-black">
             {status?.connected
               ? `Connected to ${status.connectedMailbox}${status.connectedAt ? ` · since ${displayDate(status.connectedAt)}` : ''}`
-              : 'Connect the procurement Google mailbox to sync incoming messages.'}
+              : 'Connect the procurement Google mailbox to sync incoming messages. Procurement notifications remain visible here.'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -188,9 +193,9 @@ export default function EmailInboxPage({ actions, query = {} }) {
       </form>
     </Modal>}
 
-    {status?.connected && <div className="grid min-h-[420px] gap-4 xl:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.2fr)]">
+    <div className="grid min-h-[420px] gap-4 xl:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.2fr)]">
       <section className="overflow-hidden rounded-xl border border-slate-100 bg-white">
-        <div className="border-b border-slate-100 px-4 py-3 text-xs font-bold">Recent inbox messages</div>
+        <div className="border-b border-slate-100 px-4 py-3 text-xs font-bold">Recent mail and Procurement notifications</div>
         {loading ? <div role="status" className="p-5 text-xs text-black">Loading inbox…</div>
           : messages.length ? <div className="max-h-[560px] overflow-y-auto divide-y divide-slate-100">
               {messages.map((message) => <button key={message.id} type="button" onClick={() => openMessage(message)}
@@ -200,6 +205,12 @@ export default function EmailInboxPage({ actions, query = {} }) {
                   {message.unread ? <Mail size={13} className="shrink-0 text-black" /> : <MailOpen size={13} className="shrink-0 text-black" />}
                 </span>
                 <span className="mt-1 block truncate text-xs font-bold">{message.subject}</span>
+                <span className="mt-1 inline-flex items-center gap-2">
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-black">
+                    {message.typeLabel || (message.kind === 'notification' ? 'Notification' : 'Email')}
+                  </span>
+                  {message.unread && <span className="text-[10px] font-bold text-black">New</span>}
+                </span>
                 {message.requisitionReference && <span className="mt-1 inline-block rounded bg-brand-light px-2 py-0.5 text-[10px] font-bold text-black">
                   Comment · {message.requisitionDisplayReference || message.requisitionReference}
                 </span>}
@@ -207,16 +218,22 @@ export default function EmailInboxPage({ actions, query = {} }) {
                 <span className="mt-2 block text-[10px] text-black">{displayDate(message.receivedAt)}</span>
               </button>)}
             </div>
-          : <div className="p-5 text-xs text-black">No synced messages yet. Choose “Sync inbox” to fetch recent mail.</div>}
+          : <div className="p-5 text-xs text-black">No messages or notifications yet. Sync the mailbox to fetch recent mail.</div>}
       </section>
 
       <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-5">
         {selected ? selected.loading ? <div className="text-xs text-black">Loading message…</div> : <>
-          <h3 className="break-words text-base font-extrabold">{selected.subject}</h3>
+          <h3 className="break-words text-base font-extrabold">
+            <span className="mr-2 rounded bg-slate-100 px-2 py-0.5 align-middle text-[10px] font-bold">
+              {selected.typeLabel || (selected.kind === 'notification' ? 'Notification' : 'Email')}
+            </span>
+            {selected.subject}
+          </h3>
           <dl className="mt-3 space-y-1 border-b border-slate-100 pb-4 text-xs">
             <div><dt className="inline text-black">From: </dt><dd className="inline break-all">{selected.sender}</dd></div>
             <div><dt className="inline text-black">To: </dt><dd className="inline break-all">{selected.recipient}</dd></div>
             <div><dt className="inline text-black">Received: </dt><dd className="inline">{displayDate(selected.receivedAt)}</dd></div>
+            {selected.link && <div><dt className="inline text-black">Related page: </dt><dd className="inline break-all"><a href={selected.link} className="underline">{selected.link}</a></dd></div>}
           </dl>
           {selected.comment && <div className="mt-4 rounded-lg border border-emerald-100 bg-emerald-50 p-3">
             <div className="text-[11px] font-extrabold text-black">
@@ -225,8 +242,8 @@ export default function EmailInboxPage({ actions, query = {} }) {
             <p className="mt-1 whitespace-pre-wrap text-xs leading-6 text-black">{selected.comment}</p>
           </div>}
           <pre className="mt-4 whitespace-pre-wrap break-words font-sans text-sm leading-6 text-black">{selected.body || selected.snippet || '(No plain-text message body.)'}</pre>
-        </> : <div className="grid h-full min-h-64 place-items-center text-center text-xs text-black">Select an email to read it here.</div>}
+        </> : <div className="grid h-full min-h-64 place-items-center text-center text-xs text-black">Select an email or notification to read it here.</div>}
       </section>
-    </div>}
+    </div>
   </div>;
 }

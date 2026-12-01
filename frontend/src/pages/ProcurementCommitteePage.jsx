@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
+import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 
 function CommitteeMemberForm({ member, onClose, onSubmit }) {
   const [form, setForm] = useState({
@@ -57,8 +58,8 @@ function CommitteeMemberForm({ member, onClose, onSubmit }) {
         </label>
         <label className="block text-xs font-bold">
           Phone number
-          <input required type="tel" maxLength={50} value={form.phone}
-            onChange={(event) => setForm({ ...form, phone: event.target.value })} className="field" />
+          <input required {...phoneInputProps} value={form.phone}
+            onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" />
         </label>
       </div>
       <ErrorMessage>{error}</ErrorMessage>

@@ -6,11 +6,12 @@ import PageCard from '../ui/PageCard.jsx';
 import Modal from '../ui/Modal.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import { downloadBinary, filesToAttachments } from '../../utils/attachments.js';
-import { dateTimeLabel } from '../../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { toDateInputValue } from '../../utils/dates.js';
 import { roleLabel } from '../../utils/access.js';
 import { AttachmentList, AttachmentPicker } from './PortalUi.jsx';
 import {
-  EmptyState, ErrorState, LoadingState, PageHeader, PortalBadge, TableScroll,
+  EmptyState, ErrorState, LoadingState, PortalBadge, TableScroll,
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 
@@ -34,12 +35,14 @@ function transactionKey() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+const TODAY = toDateInputValue();
+
 function OperationForm({ operation, items, issueRequests, selectedItemId, preferredRequestId, onClose, onSubmit }) {
   const [form, setForm] = useState({
     itemId: String(selectedItemId || ''),
     storeRequestId: String(preferredRequestId || ''),
     quantity: '1',
-    date: new Date().toISOString().slice(0, 10),
+    date: TODAY,
     referenceNo: '',
     source: '',
     description: '',
@@ -56,6 +59,7 @@ function OperationForm({ operation, items, issueRequests, selectedItemId, prefer
     String(request.requestId) === form.storeRequestId && String(request.itemId) === form.itemId
   );
   function update(name, value) {
+    if (name === 'date' && value && value < TODAY) return;
     setForm((current) => ({ ...current, [name]: value }));
     setKey(transactionKey());
   }
@@ -65,6 +69,8 @@ function OperationForm({ operation, items, issueRequests, selectedItemId, prefer
     setBusy(true);
     setError('');
     try {
+      if (!form.date) throw new Error('Choose the transaction date.');
+      if (form.date < TODAY) throw new Error('The transaction date cannot be in the past.');
       const payload = {
         itemId: Number(form.itemId),
         quantity: Number(form.quantity),
@@ -170,7 +176,7 @@ function OperationForm({ operation, items, issueRequests, selectedItemId, prefer
             type="number" step="1" value={form.quantity} onChange={(event) => update('quantity', event.target.value)} className="field" />
         </label>
         <label className="block text-xs font-bold">Transaction date
-          <input required type="date" value={form.date} onChange={(event) => update('date', event.target.value)} className="field" />
+          <input required type="date" min={TODAY} value={form.date} onChange={(event) => update('date', event.target.value)} className="field" />
         </label>
       </div>
       <label className="block text-xs font-bold">Reference number <span className="font-normal text-black">(optional; generated if blank)</span>
@@ -203,27 +209,10 @@ function OperationForm({ operation, items, issueRequests, selectedItemId, prefer
   </Modal>;
 }
 
-function BinCardDetails({ card, onDownload, onError, actions, user = {} }) {
+function BinCardDetails({ card, onDownload, onError }) {
   const { item, movements, openingBalance } = card;
-  const [dateFilter, setDateFilter] = useState({});
-  const reportUser = user?.name
-    ? { name: user.name, roleLabel: roleLabel(user.role), department: user.department }
-    : null;
 
   return <>
-    <ReportToolbar
-      report={BIN_CARD_REPORT}
-      dateFilter={dateFilter}
-      onDateFilterChange={setDateFilter}
-      params={{ itemId: item.id }}
-      reference={item.sku}
-      user={reportUser}
-      department={user.department || ''}
-      scope="bin card transactions"
-      printLabel="Print Bin Card"
-    />
-    <PageHeader eyebrow="Stock ledger" title={item.name} description={`${item.sku} · ${item.category} · ${item.department || 'General storage'}`}
-      actions={actions} />
     <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {[
         ['Opening Balance', `${openingBalance} ${item.unit}`],
@@ -235,22 +224,29 @@ function BinCardDetails({ card, onDownload, onError, actions, user = {} }) {
       </div>)}
     </div>
     <PageCard title="Bin Card Transactions" description="Historical transactions are append-only and cannot be silently edited or deleted.">
-      {movements.length ? <TableScroll minWidth={900}>
+      {movements.length ? <TableScroll minWidth={1100}>
         <table className="w-full text-left text-xs">
           <thead className="bg-white text-[10px] uppercase text-black">
-            <tr>{['Date', 'Reference No.', 'Description', 'Stock In', 'Stock Out', 'Balance', 'Updated By', 'Documents'].map((column) =>
+            <tr>{['Date', 'Item', 'UOM', 'Quantity', 'Reference No.', 'Description', 'Balance', 'Updated By', 'Documents'].map((column) =>
               <th key={column} className="whitespace-nowrap px-4 py-3 font-bold">{column}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-subtle">
             {[...movements].reverse().map((movement) => <tr key={movement.id}>
               <td className="whitespace-nowrap px-4 py-3">{dateTimeLabel(movement.movementAt)}</td>
+              <td className="px-4 py-3">
+                <div className="font-bold">{item.name}</div>
+                <div className="mt-0.5 text-[10px] text-black">{item.sku}</div>
+              </td>
+              <td className="px-4 py-3">{item.unit}</td>
+              <td className="whitespace-nowrap px-4 py-3">
+                <div className="font-semibold text-black">{movement.direction === 'In' ? '+' : '-'}{movement.quantity}</div>
+                <div className="mt-0.5 text-[10px] text-black">{movement.direction}</div>
+              </td>
               <td className="px-4 py-3 font-semibold">{movement.referenceNo || movement.source}</td>
               <td className="max-w-64 px-4 py-3">{movement.description || movement.source}
                 {movement.requester && <div className="mt-0.5 text-[10px] text-black">{movement.requester} · {movement.department}</div>}
                 {movement.receivedBy && <div className="mt-0.5 text-[10px] text-black">Received by {movement.receivedBy}</div>}
               </td>
-              <td className="px-4 py-3 font-semibold text-black">{movement.direction === 'In' ? movement.quantity : '—'}</td>
-              <td className="px-4 py-3 font-semibold text-black">{movement.direction === 'Out' ? movement.quantity : '—'}</td>
               <td className="px-4 py-3 font-extrabold">{movement.balance}</td>
               <td className="px-4 py-3">{movement.updatedBy || '—'}</td>
               <td className="px-4 py-3">{movement.attachments?.length ? <AttachmentList
@@ -368,13 +364,11 @@ export default function StockKeeperBinCards({
       <>
         {notice && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</div>}
         <ErrorState message={error} onRetry={() => portalApi.getBinCard(selectedId).then(setCard).catch((exception) => setError(exception.message))} />
-        <BinCardDetails card={card} onDownload={downloadDocument} onError={setError} actions={actions} user={user} />
+        <BinCardDetails card={card} onDownload={downloadDocument} onError={setError} />
       </> : error ? <ErrorState message={error} onRetry={() => portalApi.getBinCard(selectedId).then(setCard).catch((exception) => setError(exception.message))} /> :
       <EmptyState title="Bin Card unavailable" description="The item may have been removed or is no longer available." /> :
       <>
-        <PageHeader eyebrow="Inventory ledger" title="Bin Card"
-          description="Review item balances and append stock-in, authorized stock-out, or traceable adjustment transactions."
-          actions={actions} />
+        {actions}
         <ReportToolbar
           report={ITEMS_REPORT}
           dateFilter={listDateFilter}
@@ -394,19 +388,21 @@ export default function StockKeeperBinCards({
             </label>
             <span className="text-[10px] text-black">Select an item to open its transaction ledger.</span>
           </div>
-          {filteredItems.length ? <TableScroll minWidth={760}>
+          {filteredItems.length ? <TableScroll minWidth={900}>
             <table className="w-full text-left text-xs">
               <thead className="bg-white text-[10px] uppercase text-black"><tr>
-                {['Item', 'Category', 'Location', 'Current Balance', 'Minimum Level', 'Last Updated', 'Status'].map((column) =>
+                {['Date', 'Item', 'UOM', 'Quantity', 'Category', 'Location', 'Minimum Level', 'Status'].map((column) =>
                   <th key={column} className="whitespace-nowrap px-4 py-3 font-bold">{column}</th>)}
               </tr></thead>
               <tbody className="divide-y divide-subtle">
                 {filteredItems.map((item) => <tr key={item.id} className="hover:bg-white">
+                  <td className="whitespace-nowrap px-4 py-3">{dateLabel(item.updatedAt)}</td>
                   <td className="px-4 py-3"><button type="button" onClick={() => { setSelectedId(String(item.id)); navigate('Bin Card', { item: item.id }); }}
                     className="text-left font-bold text-black hover:underline">{item.name}<span className="block text-[10px] font-normal text-black">{item.sku}</span></button></td>
+                  <td className="px-4 py-3">{item.unit}</td>
+                  <td className="px-4 py-3 font-extrabold">{item.balance}</td>
                   <td className="px-4 py-3">{item.category}</td><td className="px-4 py-3">{item.department || 'General storage'}</td>
-                  <td className="px-4 py-3 font-extrabold">{item.balance} {item.unit}</td><td className="px-4 py-3">{item.minimumStock} {item.unit}</td>
-                  <td className="whitespace-nowrap px-4 py-3">{dateTimeLabel(item.updatedAt)}</td>
+                  <td className="px-4 py-3">{item.minimumStock} {item.unit}</td>
                   <td className="px-4 py-3"><PortalBadge tone={item.balance <= item.minimumStock ? 'amber' : 'emerald'}>
                     {item.balance === 0 ? 'Out of stock' : item.balance <= item.minimumStock ? 'Low stock' : 'Available'}
                   </PortalBadge></td>

@@ -23,7 +23,14 @@ function dateParts(value) {
   return parts;
 }
 
-// Display-only requisition reference: HHR/<DD>/<MM>/<YY>/<0001>.
+function departmentSegment(requisition) {
+  const raw = requisition.displayDepartment ?? requisition.departmentName
+    ?? requisition.department ?? requisition.department_name;
+  if (!raw) return '—';
+  return String(raw).trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '') || '—';
+}
+
+// Display-only requisition reference: HHR/<department>/<MM>/<YY>/<0001>.
 // The stored PR-... reference is deliberately untouched so workflow links,
 // exports, audits and email reply tags keep resolving to the same record.
 export function requisitionDisplayReference(requisition = {}) {
@@ -31,13 +38,22 @@ export function requisitionDisplayReference(requisition = {}) {
   const submitted = requisition.displaySubmittedAt || requisition.submittedAt || requisition.submitted_at
     || requisition.displayCreatedAt || requisition.createdAt || requisition.created_at;
   const parts = dateParts(submitted);
-  const day = parts?.day || '—';
+  const department = departmentSegment(requisition);
   const month = parts?.month || '—';
   const year = parts?.year?.slice(-2) || '—';
   const sequence = Number(
     requisition.displayDepartmentSequence ?? requisition.departmentSequence ?? requisition.department_sequence
   ) || 1;
-  return `HHR/${day}/${month}/${year}/${String(sequence).padStart(4, '0')}`;
+  return `HHR/${department}/${month}/${year}/${String(sequence).padStart(4, '0')}`;
+}
+
+// Supplier links must never reveal the department segment. Keep the same
+// month/year/sequence format so the reference still identifies the request.
+export function supplierRequisitionDisplayReference(requisition = {}) {
+  const reference = requisitionDisplayReference(requisition);
+  if (!reference.startsWith('HHR/')) return reference;
+  const parts = reference.split('/');
+  return parts.length >= 5 ? `HHR/${parts.slice(-3).join('/')}` : reference;
 }
 
 // Fields needed to build the display reference from a requisitions row. The
@@ -45,6 +61,7 @@ export function requisitionDisplayReference(requisition = {}) {
 // column already selected by the surrounding query.
 export const REQUISITION_DISPLAY_SQL = `
   r.submitted_at AS displaySubmittedAt, r.created_at AS displayCreatedAt,
+  (SELECT d.name FROM departments d WHERE d.id = r.department_id) AS displayDepartment,
   (SELECT COUNT(*) FROM requisitions rr
      WHERE rr.requester_id = r.requester_id
        AND rr.department_id <=> r.department_id

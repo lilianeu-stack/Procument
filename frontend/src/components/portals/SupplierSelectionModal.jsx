@@ -6,10 +6,11 @@ import Modal from '../ui/Modal.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import { EmptyState, ErrorMessage } from '../ui/PageCard.jsx';
 import { dateLabel } from '../../utils/format.js';
+import { toDateInputValue } from '../../utils/dates.js';
 import { formatRwf } from '../../utils/purchaseCalculations.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = toDateInputValue();
 
 function isInactive(supplier) {
   const status = String(supplier?.status || '').toLowerCase();

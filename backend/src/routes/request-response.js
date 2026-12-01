@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
+import { closeRequisitionAfterExternalResponse } from '../lib/requisition-closure.js';
 import { requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const router = Router();
@@ -138,6 +139,11 @@ router.post('/request-response/:token/comment', async (req, res, next) => {
     );
     await writeAudit(connection, null, 'requisition_response_comment_received', 'requisition', thread.requisitionId, {
       reference: thread.reference, responderName, sender
+    });
+    await closeRequisitionAfterExternalResponse(connection, thread.requisitionId, {
+      source: 'response_form',
+      recipientEmail: thread.recipientEmail,
+      responderName
     });
 
     const [managers] = await connection.execute(

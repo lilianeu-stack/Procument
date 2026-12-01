@@ -569,8 +569,8 @@ router.patch('/requisitions/:id/decision', allowRoles(...approverRoles), async (
 // Requests received from Departments
 //
 // These endpoints are the only way Procurement can read Department requests.
-// Every query is anchored on forwarded_by_supervisor IS NOT NULL, so approvals,
-// drafts, rejections and information-required requests can never leak here,
+// Every query is anchored on forwarded_by_supervisor IS NOT NULL, so drafts,
+// rejections and information-required requests can never leak here,
 // regardless of what the client sends or which URL is called directly.
 // ---------------------------------------------------------------------------
 

@@ -8,6 +8,7 @@ import {
   TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
+import { toDateInputValue } from '../../utils/dates.js';
 import { isDraft } from '../../utils/status.js';
 
 const UNITS = ['unit', 'box', 'kg', 'litre', 'hour', 'day', 'set', 'piece'];
@@ -35,6 +36,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
 
   const draftId = Number(query.request);
   const hasDraftId = Number.isInteger(draftId) && draftId > 0;
+  const today = toDateInputValue();
 
   useEffect(() => {
     let active = true;
@@ -63,11 +65,12 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
         }
         setEditingId(draftId);
         setDepartment(request.department || user.department || '');
+        const requestedDate = request.requiredBy ? toDateInputValue(request.requiredBy) : '';
         setForm({
           title: request.title || '',
           justification: request.justification || '',
           location: request.location || '',
-          requiredBy: request.requiredBy || ''
+          requiredBy: requestedDate >= today ? requestedDate : ''
         });
         setItems((request.items || []).length
           ? request.items.map((item) => ({
@@ -113,6 +116,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     if (!form.title.trim()) return 'A request title is required.';
     if (!form.justification.trim()) return 'A justification is required.';
     if (!form.location.trim()) return 'A location where the items are needed is required.';
+    if (form.requiredBy && form.requiredBy < today) return 'Requested date cannot be in the past.';
     if (!items.length) return 'Add at least one item.';
     for (const [index, item] of items.entries()) {
       if (!item.itemName.trim()) return `Item ${index + 1} needs a name.`;
@@ -232,7 +236,11 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           </label>
           <label className="block text-xs font-bold">
             Requested date
-            <input type="date" value={form.requiredBy} onChange={(event) => setForm({ ...form, requiredBy: event.target.value })} className="field" />
+            <input type="date" min={today} value={form.requiredBy} onChange={(event) => {
+              const value = event.target.value;
+              if (value && value < today) return;
+              setForm({ ...form, requiredBy: value });
+            }} className="field" />
           </label>
           <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black sm:col-span-1">
             <Info size={14} className="mb-1 text-black" />

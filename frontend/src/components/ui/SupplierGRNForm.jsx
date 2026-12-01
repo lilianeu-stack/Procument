@@ -2,6 +2,9 @@ import { useMemo, useState } from 'react';
 import Modal from './Modal.jsx';
 import { ErrorMessage, FormActions } from './PageCard.jsx';
 import SignatureUpload from './SignatureUpload.jsx';
+import { toDateInputValue } from '../../utils/dates.js';
+
+const TODAY = toDateInputValue();
 
 function supplierBlock(supplier) {
   return [supplier?.supplierName, supplier?.supplierContact, supplier?.supplierPhone,
@@ -14,7 +17,7 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
   ), [order]);
 
   const [form, setForm] = useState({
-    grnDate: new Date().toISOString().slice(0, 10),
+    grnDate: TODAY,
     receivedByName: '',
     verifiedByName: '',
     receivedBySignature: null,
@@ -42,6 +45,8 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
     setBusy(true);
     setError('');
     try {
+      if (!form.grnDate) throw new Error('Choose the GRN date.');
+      if (form.grnDate < TODAY) throw new Error('The GRN date cannot be in the past.');
       if (!form.receivedBySignature) throw new Error('Upload the Received by signature image.');
       if (!form.verifiedBySignature) throw new Error('Upload the Verified by signature image.');
       const response = await onSubmit({
@@ -157,7 +162,11 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
         <div className="mt-5 border-t border-subtle pt-4">
           <div className="mb-4 flex justify-end">
             <label className="text-xs font-bold text-black">Date
-              <input required type="date" value={form.grnDate} onChange={(event) => setForm({ ...form, grnDate: event.target.value })} className="field mt-2" />
+              <input required type="date" min={TODAY} value={form.grnDate} onChange={(event) => {
+                const value = event.target.value;
+                if (value && value < TODAY) return;
+                setForm({ ...form, grnDate: value });
+              }} className="field mt-2" />
             </label>
           </div>
           <div className="grid gap-6 sm:grid-cols-2">

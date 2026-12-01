@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
+import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 
 function SupplierForm({ supplier, onClose, onSubmit }) {
   const hasStructuredAddress = Boolean(supplier?.city || supplier?.district || supplier?.sector || supplier?.cell);
@@ -31,7 +32,7 @@ function SupplierForm({ supplier, onClose, onSubmit }) {
     <label className="block text-xs font-bold">Supplier name<input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className="field" /></label>
     <div className="grid grid-cols-2 gap-3">
       <label className="block text-xs font-bold">Email<input type="email" value={form.email} onChange={(event) => updateField('email', event.target.value)} className="field" /></label>
-      <label className="block text-xs font-bold">Phone<input value={form.phone} onChange={(event) => updateField('phone', event.target.value)} className="field" /></label>
+      <label className="block text-xs font-bold">Phone<input {...phoneInputProps} value={form.phone} onChange={(event) => updateField('phone', limitPhoneInput(event.target.value))} className="field" /></label>
     </div>
     <div>
       <p className="text-xs font-bold">Address</p>

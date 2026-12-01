@@ -197,8 +197,9 @@ export default function RequestDetail({
 
     {isSupervisor && status === 'Approved by Supervisor' && requisition.supervisorDecision === 'Approved' && !requisition.forwardedBySupervisor && <DetailSection title="Forward to Procurement">
       <p className="mb-3 text-xs leading-5 text-black">
-        Your approval is recorded. Forwarding is a separate action: it sends the complete original request and every
-        attachment to Procurement, notifies the team and the Requester, and cannot be undone or repeated.
+        This older approval was recorded before approvals began forwarding automatically. Forwarding now sends the
+        complete original request and every attachment to Procurement, notifies the team and the Requester, and cannot
+        be undone or repeated.
       </p>
       <button type="button" disabled={busy} onClick={() => run(
         () => portalApi.forwardRequest(requisition.id),
@@ -218,7 +219,7 @@ export default function RequestDetail({
           ].map(({ value, icon: Icon, className }) => <button key={value} type="button" disabled={busy}
             onClick={() => { setPendingDecision(value); setError(''); }}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold ${pendingDecision === value ? 'ring-2 ring-brand' : ''} ${className}`}>
-            <Icon size={14} />{value}
+            <Icon size={14} />{value === 'Approve' ? 'Approve & send to Procurement' : value}
           </button>)}
         </div>
         {pendingDecision && <label className="block text-xs font-bold">

@@ -5,6 +5,7 @@ import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { api } from '../../services/api.js';
 import { currency, dateTimeLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
+import { clearResponseDraft, readResponseDraft, saveResponseDraft } from '../../utils/responseDraft.js';
 
 export default function RequestResponsePage({ token }) {
   const [request, setRequest] = useState(null);
@@ -13,8 +14,9 @@ export default function RequestResponsePage({ token }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [responderName, setResponderName] = useState('');
-  const [comment, setComment] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+  const [responderName, setResponderName] = useState(() => readResponseDraft(token).responderName);
+  const [comment, setComment] = useState(() => readResponseDraft(token).comment);
 
   const load = useCallback(async () => {
     if (!token) {
@@ -37,6 +39,20 @@ export default function RequestResponsePage({ token }) {
 
   useEffect(() => { load(); }, [load]);
 
+  // Restore what the recipient typed if the page reloads on a weak connection,
+  // and switch to a fresh draft when a different response link is opened.
+  useEffect(() => {
+    const draft = readResponseDraft(token);
+    setResponderName(draft.responderName);
+    setComment(draft.comment);
+    setSubmitted(false);
+  }, [token]);
+
+  useEffect(() => {
+    if (!token || submitted) return;
+    saveResponseDraft(token, { responderName, comment });
+  }, [token, responderName, comment, submitted]);
+
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
@@ -47,9 +63,17 @@ export default function RequestResponsePage({ token }) {
         method: 'POST',
         body: JSON.stringify({ responderName: responderName.trim(), comment: comment.trim() })
       });
+      // Hide the form as soon as the server accepts the response. A failed
+      // refresh must not make it look as if the answer was never submitted.
+      setSubmitted(true);
+      clearResponseDraft(token);
       setNotice(result.message || 'Your comment was sent directly to Procurement.');
-      setComment('');
-      await load();
+      try {
+        await load();
+      } catch {
+        // The response is already saved; only the follow-up refresh failed.
+      }
+      setError('');
     } catch (exception) {
       setError(exception.message || 'Your comment could not be submitted.');
     } finally {
@@ -62,7 +86,7 @@ export default function RequestResponsePage({ token }) {
     (sum, item) => sum + Number(item.lineTotal ?? Number(item.quantity) * Number(item.estimatedUnitCost)),
     0
   );
-  const responded = Boolean(request?.responded);
+  const responded = submitted || Boolean(request?.responded);
   const displayReference = requisitionDisplayReference(request || {});
 
   return <div className="min-h-screen bg-canvas">

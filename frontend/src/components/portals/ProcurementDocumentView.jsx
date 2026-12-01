@@ -12,8 +12,10 @@ import {
 } from './PortalUi.jsx';
 import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
 import { currency, dateTimeLabel } from '../../utils/format.js';
+import { normalizeStatus } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
+import { limitPhoneInput, phoneInputProps } from '../../utils/phone.js';
 
 function hasValue(value) {
   return value !== null && value !== undefined && String(value).trim() !== '';
@@ -54,6 +56,10 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   const [linkError, setLinkError] = useState('');
   const [copiedThreadId, setCopiedThreadId] = useState(null);
 
+  // A completed request is closed. Procurement must not be able to reopen it by
+  // sending a new response form or continuing into the RFQ workflow.
+  const requestCompleted = normalizeStatus(request?.status) === 'Completed';
+
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
@@ -87,10 +93,12 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   }
 
   function continueProcessing() {
+    if (requestCompleted) return;
     navigate(PROCUREMENT_PROCESSING_PAGE, { request: id, tab: 'rfqs' });
   }
 
   function openSendModal() {
+    if (requestCompleted) return;
     setRecipientEmail('');
     setRecipientPhone('');
     setSenderName('');
@@ -142,6 +150,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
 
   async function sendToAnotherUser(event) {
     event.preventDefault();
+    if (requestCompleted) return;
     setBusy(true); setSendError(''); setNotice('');
     try {
       const result = await portalApi.sendRequisitionEmail(id, {
@@ -209,14 +218,18 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
           </button>
           <DownloadButton type="requisition" id={id} format="pdf" label="Download PDF" />
           <PrintButton label="Print Document" />
-          <button type="button" onClick={openSendModal} disabled={busy} className={secondaryButtonClass('disabled:opacity-50')}>
-            <Send size={14} />Send to another user
+          <button type="button" onClick={openSendModal} disabled={busy || requestCompleted}
+            title={requestCompleted ? 'This request is completed.' : undefined}
+            className={secondaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
+            <Send size={14} />Send to another user (Peticash)
           </button>
           <button type="button" onClick={openLinksModal} disabled={busy} className={secondaryButtonClass('disabled:opacity-50')}>
             <Link2 size={14} />Response links
           </button>
         </div>
-        <button type="button" onClick={continueProcessing} className={primaryButtonClass()}>
+        <button type="button" onClick={continueProcessing} disabled={requestCompleted}
+          title={requestCompleted ? 'This request is completed.' : undefined}
+          className={primaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
           <FileCheck2 size={14} />Continue Procurement Processing
         </button>
       </div>
@@ -278,19 +291,19 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         <div className="mt-5 flex items-start gap-2 rounded-lg border border-brand px-3 py-3 text-[11px] leading-5 text-black">
           <FileCheck2 size={15} className="mt-0.5 shrink-0" />
           <span>
-            This request was sent to Procurement by an authorized Department Supervisor after an explicit
-            forwarding decision. Supervisor approval alone never forwards a request.
+            This request was sent to Procurement by an authorized Department Supervisor. An approval sends the
+            complete request and its attachments to Procurement immediately.
           </span>
         </div>
       </Section>
     </div>
 
     <Section title={`Requested items (${items.length})`} icon={FileText}>
-      {items.length ? <TableScroll minWidth={760}>
+      {items.length ? <TableScroll minWidth={900}>
         <table className="w-full text-left text-xs">
           <thead className="text-[10px] uppercase text-black">
             <tr>
-              {['Item #', 'Item description', 'Quantity', 'Unit of measure', 'Remarks'].map((heading) =>
+              {['Item #', 'Item description', 'Quantity', 'Unit of measure', 'Unit cost', 'Total', 'Remarks'].map((heading) =>
                 <th key={heading} className="whitespace-nowrap border-b border-subtle px-3 py-2.5 font-extrabold">{heading}</th>)}
             </tr>
           </thead>
@@ -303,24 +316,28 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
               </td>
               <td className="whitespace-nowrap px-3 py-3">{item.quantity ?? '—'}</td>
               <td className="whitespace-nowrap px-3 py-3">{item.unit || '—'}</td>
+              <td className="whitespace-nowrap px-3 py-3">{currency(item.estimatedUnitCost)}</td>
+              <td className="whitespace-nowrap px-3 py-3 text-right font-bold">
+                {currency(item.lineTotal ?? (Number(item.quantity) || 0) * (Number(item.estimatedUnitCost) || 0))}
+              </td>
               <td className="px-3 py-3 text-black">{hasValue(item.remarks) ? item.remarks : '—'}</td>
             </tr>)}
           </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={5} className="border-t border-subtle px-3 py-3 text-right text-[10px] font-extrabold uppercase tracking-wide text-black">
+                Grand total
+              </td>
+              <td className="whitespace-nowrap border-t border-subtle px-3 py-3 text-right text-sm font-extrabold">{currency(sendTotal)}</td>
+              <td className="border-t border-subtle px-3 py-3" />
+            </tr>
+          </tfoot>
         </table>
       </TableScroll> : <EmptyState
         title="No items recorded"
         description="The original request did not include item lines."
       />}
     </Section>
-
-    <div className="no-print flex flex-wrap justify-end gap-2 pb-4">
-      <button type="button" onClick={back} className={secondaryButtonClass()}>
-        <ArrowLeft size={14} />Back to Received Requests
-      </button>
-      <button type="button" onClick={continueProcessing} className={primaryButtonClass()}>
-        <FileCheck2 size={14} />Continue Procurement Processing
-      </button>
-    </div>
 
     {sendOpen && <Modal title="Send requested items to another user" size="lg" onClose={() => !busy && setSendOpen(false)}>
       <form onSubmit={sendToAnotherUser} className="space-y-5">
@@ -333,7 +350,8 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
           </label>
           <label className="block text-xs font-bold">
             Phone number
-            <input type="tel" value={recipientPhone} onChange={(event) => setRecipientPhone(event.target.value)}
+            <input {...phoneInputProps} value={recipientPhone}
+              onChange={(event) => setRecipientPhone(limitPhoneInput(event.target.value))}
               placeholder="Phone number" className="field" />
           </label>
         </div>

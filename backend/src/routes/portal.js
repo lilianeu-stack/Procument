@@ -68,11 +68,16 @@ function positiveInt(value, fallback) {
   return Number.isInteger(number) && number > 0 ? number : fallback;
 }
 
-function normalizeStatus(value) {
+function normalizeStatuses(value) {
   const raw = text(value, 60);
-  if (!raw) return null;
-  if (STATUS_ALIASES[raw.toLowerCase()] !== undefined) return STATUS_ALIASES[raw.toLowerCase()];
-  return raw;
+  if (!raw) return [];
+  const lower = raw.toLowerCase();
+  if (lower === 'all') return [];
+  if (['approved', 'approved group', 'approved forwarded', 'approved or forwarded'].includes(lower)) {
+    return [REQUISITION_STATUS.APPROVED, REQUISITION_STATUS.FORWARDED];
+  }
+  if (STATUS_ALIASES[lower] !== undefined) return [STATUS_ALIASES[lower]];
+  return [raw];
 }
 
 function parseItems(value) {
@@ -271,8 +276,8 @@ async function loadRequisition(connection, id, req) {
   if (!rows[0]) throw httpError(404, 'Request not found or you do not have access to it.');
   const row = rows[0];
   // Stable 1-based position of this request among the Requester's requests in
-  // the same Department. Used for the HHR/<department>/<date>/<sequence> display
-  // reference without changing the stored reference or any workflow lookups.
+  // the same Department. Used for the HHR/<department>/<MM>/<YY>/<sequence>
+  // display reference without changing the stored reference or any workflow lookups.
   const [sequenceRows] = await connection.execute(
     `SELECT COUNT(*) AS departmentSequence
        FROM requisitions
@@ -531,7 +536,7 @@ function listRequisitions(role) {
       else { where.push('q.departmentId = ?'); params.push(department.id); }
       const statusValues = text(req.query.status, 200)
         .split(',')
-        .map((value) => normalizeStatus(value))
+        .flatMap((value) => normalizeStatuses(value))
         .filter(Boolean);
       if (statusValues.length === 1) {
         where.push('q.status = ?');
@@ -801,29 +806,44 @@ router.post('/supervisor/requisitions/:id/decision', allowRoles('supervisor'), a
         throw httpError(409, 'This request has already been decided and cannot be actioned again.');
       }
       let status;
-      if (decision === 'Approve') status = REQUISITION_STATUS.APPROVED;
+      if (decision === 'Approve') status = REQUISITION_STATUS.FORWARDED;
       else if (decision === 'Reject') status = REQUISITION_STATUS.REJECTED;
       else status = REQUISITION_STATUS.INFORMATION;
 
-      // Approval closes the Supervisor's review. It deliberately does NOT set
-      // any forwarding marker: sending the document to Procurement is a separate
-      // explicit action performed through /forward.
+      // Approval delivers the request to Procurement in the same transaction.
+      // The /forward endpoint stays available for legacy approved records that
+      // were saved before this automatic hand-off was introduced.
+      const forwardedBy = decision === 'Approve' ? req.user.id : null;
+      const forwardedAt = decision === 'Approve' ? new Date() : null;
       await connection.execute(
         `UPDATE requisitions
            SET status = ?, supervisor_id = ?, supervisor_decision = ?, supervisor_decision_at = NOW(),
-             supervisor_signature = ?, supervisor_notes = ?
+             supervisor_signature = ?, supervisor_notes = ?,
+             forwarded_by_supervisor = ?, forwarded_at = ?
          WHERE id = ?`,
-        [status, req.user.id, decisionValue, signature, reason || null, id]
+        [status, req.user.id, decisionValue, signature, reason || null, forwardedBy, forwardedAt, id]
       );
-      await recordActivity(connection, id, req.user.id,
-        decision === 'Approve' ? 'approved_by_supervisor' : decision === 'Reject' ? 'rejected_by_supervisor' : 'information_requested',
-        { decision, reason: reason || null },
-        { previousStatus: requisition.status, newStatus: status });
+      if (decision === 'Approve') {
+        await recordActivity(connection, id, req.user.id, 'approved_by_supervisor',
+          { decision, reason: reason || null },
+          { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.APPROVED });
+        await recordActivity(connection, id, req.user.id, 'forwarded_to_procurement',
+          { destination: 'Procurement', supervisorId: req.user.id, supervisorName: req.user.name, department: department.name },
+          { previousStatus: REQUISITION_STATUS.APPROVED, newStatus: status });
+      } else {
+        await recordActivity(connection, id, req.user.id,
+          decision === 'Reject' ? 'rejected_by_supervisor' : 'information_requested',
+          { decision, reason: reason || null },
+          { previousStatus: requisition.status, newStatus: status });
+      }
 
       const requesterLink = `#/requester/My%20Procurement%20Requests?request=${id}`;
       if (decision === 'Approve') {
-        await createNotification(connection, requisition.requesterId, 'Request approved by Supervisor',
-          `${requisition.displayReference} was approved by ${req.user.name}. Your Supervisor will forward it to Procurement.`, requesterLink);
+        await createNotification(connection, requisition.requesterId, 'Request forwarded to Procurement',
+          `${requisition.displayReference} was approved and forwarded to Procurement by ${req.user.name}.`, requesterLink);
+        await notifyRoles(connection, ['admin', 'procurement'], 'Department request forwarded to Procurement',
+          `${requisition.displayReference} from ${requisition.requesterName} was approved and forwarded by ${req.user.name}.`,
+          `#/admin/Requests%20Received%20from%20Departments?request=${id}`);
       } else if (decision === 'Reject') {
         await createNotification(connection, requisition.requesterId, 'Request rejected by Supervisor',
           `${requisition.displayReference} was rejected. Reason: ${reason}`, requesterLink);
@@ -833,18 +853,22 @@ router.post('/supervisor/requisitions/:id/decision', allowRoles('supervisor'), a
       }
       return {
         body: {
-          message: decision === 'Approve' ? 'Request approved. Forward it to Procurement when ready.'
+          id,
+          reference: requisition.reference,
+          message: decision === 'Approve' ? 'Request approved and forwarded to Procurement.'
             : decision === 'Reject' ? 'Request rejected.' : 'Information request sent to the Requester.',
           status,
-          statusLabel: statusLabel(status)
+          statusLabel: statusLabel(status),
+          forwardedAt: decision === 'Approve' ? forwardedAt.toISOString() : null,
+          forwardedBySupervisor: decision === 'Approve' ? req.user.id : null
         }
       };
     }, res, next);
   } catch (error) { return next(error); }
 });
 
-// Explicit, single-use Supervisor forwarding. Approval never calls this; only
-// a Supervisor who owns the Department and approved the request may forward it.
+// Legacy single-use forwarding. Normal approvals now forward in the decision
+// transaction; this endpoint still clears approved-but-unforwarded records.
 router.post('/supervisor/requisitions/:id/forward', allowRoles('supervisor'), async (req, res, next) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
