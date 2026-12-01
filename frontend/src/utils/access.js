@@ -25,11 +25,16 @@ export const SUPPLIER_PRICING_PAGES = ['Quote'];
 export const PROFILE_PAGE = 'Profile';
 export const STOCKKEEPER_PAGES = [
   'Dashboard',
-  'List of Requesters',
-  'Notification',
+  'Requests from Supervisors',
+  'Stock Overview',
+  'Stock In',
+  'Stock Out',
   'Display before delivery',
   'Bin Card',
-  'Profile'
+  'Inventory Reports',
+  'Messages',
+  'Notifications',
+  PROFILE_PAGE
 ];
 
 export const SUPERVISOR_PAGES = [
@@ -89,6 +94,8 @@ export const PROCUREMENT_PAGES = [
   PROCUREMENT_COMMITTEE_PAGE,
   'RFQs',
   'Email Inbox',
+  'Messages',
+  'Notifications',
   PURCHASE_ORDERS_PAGE,
   'Goods receipts',
   'Invoices',
@@ -104,6 +111,10 @@ const PAGE_ALIASES = {
   'Department Procurement Requests': 'Procurement Requests',
   [SUPERVISOR_INCOMING_PAGE]: 'Approvals',
   'Supervisor Incoming Requests': 'Approvals',
+  // Older Stock Keeper links keep working but open the redesigned pages.
+  'Requests to Issue': 'Requests from Supervisors',
+  'List of Requesters': 'Requests from Supervisors',
+  'Notification': 'Notifications',
   // Existing bookmarks/links continue to open the unified Profile page.
   'My Profile': PROFILE_PAGE
 };
@@ -118,6 +129,7 @@ const restrictedPages = {
   [RECEIVED_REQUESTS_PAGE]: ['admin', 'procurement'],
   [PROCUREMENT_PROCESSING_PAGE]: ['admin', 'procurement'],
   'Email Inbox': ['admin', 'procurement'],
+  Messages: ['admin', 'procurement'],
   [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
