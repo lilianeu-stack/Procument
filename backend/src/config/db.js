@@ -252,6 +252,8 @@ export async function applySchemaMigrations() {
       recipient_email VARCHAR(190) NOT NULL,
       recipient_phone VARCHAR(50) NULL,
       message TEXT NULL,
+      sender_name VARCHAR(150) NULL,
+      sender_signature MEDIUMTEXT NULL,
       created_by INT UNSIGNED NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       response_submitted_at DATETIME NULL,
@@ -273,12 +275,13 @@ export async function applySchemaMigrations() {
     { table: 'requisitions', column: 'supervisor_id', ddl: 'ALTER TABLE requisitions ADD COLUMN supervisor_id INT UNSIGNED NULL AFTER reviewed_at' },
     { table: 'requisitions', column: 'supervisor_decision', ddl: "ALTER TABLE requisitions ADD COLUMN supervisor_decision ENUM('Approved','Rejected','Information Required') NULL AFTER supervisor_id" },
     { table: 'requisitions', column: 'supervisor_decision_at', ddl: 'ALTER TABLE requisitions ADD COLUMN supervisor_decision_at DATETIME NULL AFTER supervisor_decision' },
+    { table: 'requisitions', column: 'supervisor_signature', ddl: 'ALTER TABLE requisitions ADD COLUMN supervisor_signature MEDIUMTEXT NULL AFTER supervisor_decision_at' },
     { table: 'requisitions', column: 'supervisor_notes', ddl: 'ALTER TABLE requisitions ADD COLUMN supervisor_notes TEXT NULL AFTER supervisor_decision_at' },
     { table: 'requisitions', column: 'information_response', ddl: 'ALTER TABLE requisitions ADD COLUMN information_response TEXT NULL AFTER supervisor_notes' },
     { table: 'requisitions', column: 'submitted_at', ddl: 'ALTER TABLE requisitions ADD COLUMN submitted_at DATETIME NULL AFTER information_response' },
     { table: 'requisitions', column: 'forwarded_at', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_at DATETIME NULL AFTER submitted_at' },
-    // Authoritative marker that a Department Supervisor explicitly forwarded the
-    // request. A status alone is not enough: approval never forwards a document.
+    // Authoritative marker that the request reached Procurement. A status alone
+    // is not enough: this column is what the received-requests queries trust.
     { table: 'requisitions', column: 'forwarded_by_supervisor', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_by_supervisor INT UNSIGNED NULL AFTER forwarded_at' },
     // Supervisor routing decision metadata. The destination is independent of
     // the legacy approval decision; `Split` records a controlled partial issue.
@@ -367,6 +370,10 @@ export async function applySchemaMigrations() {
     { table: 'inventory_movements', column: 'goods_receipt_id', ddl: 'ALTER TABLE inventory_movements ADD COLUMN goods_receipt_id INT UNSIGNED NULL AFTER purchase_order_id' },
     { table: 'rfqs', column: 'issued_at', ddl: 'ALTER TABLE rfqs ADD COLUMN issued_at DATETIME NULL AFTER selected_quotation_id' },
     { table: 'rfqs', column: 'message', ddl: 'ALTER TABLE rfqs ADD COLUMN message TEXT NULL AFTER issued_at' },
+    // The sign-off travels with the RFQ email and the public supplier form.
+    // Keeping it on the RFQ means resends and retries use the same signature.
+    { table: 'rfqs', column: 'sender_name', ddl: 'ALTER TABLE rfqs ADD COLUMN sender_name VARCHAR(150) NULL AFTER message' },
+    { table: 'rfqs', column: 'sender_signature', ddl: 'ALTER TABLE rfqs ADD COLUMN sender_signature MEDIUMTEXT NULL AFTER sender_name' },
     { table: 'rfqs', column: 'instructions', ddl: 'ALTER TABLE rfqs ADD COLUMN instructions TEXT NULL AFTER due_date' },
     { table: 'rfqs', column: 'terms', ddl: 'ALTER TABLE rfqs ADD COLUMN terms TEXT NULL AFTER instructions' },
     // Prevents duplicate RFQs when the administrator double-clicks Send RFQ or
@@ -380,6 +387,10 @@ export async function applySchemaMigrations() {
     // link can be resent safely with the current public application address.
     { table: 'requisition_email_threads', column: 'recipient_phone', ddl: 'ALTER TABLE requisition_email_threads ADD COLUMN recipient_phone VARCHAR(50) NULL AFTER recipient_email' },
     { table: 'requisition_email_threads', column: 'message', ddl: 'ALTER TABLE requisition_email_threads ADD COLUMN message TEXT NULL AFTER recipient_phone' },
+    // The sender name and signature travel with the sent document and are kept
+    // on the thread so resends and old response links show the same sign-off.
+    { table: 'requisition_email_threads', column: 'sender_name', ddl: 'ALTER TABLE requisition_email_threads ADD COLUMN sender_name VARCHAR(150) NULL AFTER message' },
+    { table: 'requisition_email_threads', column: 'sender_signature', ddl: 'ALTER TABLE requisition_email_threads ADD COLUMN sender_signature MEDIUMTEXT NULL AFTER sender_name' },
     { table: 'requisition_email_threads', column: 'response_submitted_at', ddl: 'ALTER TABLE requisition_email_threads ADD COLUMN response_submitted_at DATETIME NULL AFTER created_at' },
     { table: 'purchase_orders', column: 'approved_at', ddl: 'ALTER TABLE purchase_orders ADD COLUMN approved_at DATETIME NULL AFTER reviewed_by' },
     { table: 'purchase_orders', column: 'updated_at', ddl: 'ALTER TABLE purchase_orders ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at' },
@@ -478,6 +489,37 @@ export async function applySchemaMigrations() {
 
   await pool.query("UPDATE inventory_movements SET direction = 'Out' WHERE movement_type = 'Issue'");
   await pool.query("UPDATE inventory_movements SET reference_no = CONCAT('LEGACY-', id) WHERE reference_no IS NULL");
+
+  // Supervisor approval now hands the request to Procurement in the same
+  // transaction. Recover records approved before that change so they are not
+  // missing from the received queue, while keeping the old activity intact.
+  await pool.query(
+    `INSERT INTO requisition_activity (requisition_id, user_id, action, details, previous_status, new_status)
+     SELECT r.id, r.supervisor_id, 'forwarded_to_procurement',
+            JSON_OBJECT('destination', 'Procurement', 'supervisorId', r.supervisor_id),
+            r.status, 'Forwarded to Procurement'
+       FROM requisitions r
+      WHERE r.forwarded_by_supervisor IS NULL
+        AND r.forwarded_at IS NULL
+        AND r.supervisor_decision = 'Approved'
+        AND r.status = 'Approved by Supervisor'
+        AND r.supervisor_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM requisition_activity a
+           WHERE a.requisition_id = r.id AND a.action = 'forwarded_to_procurement'
+        )`
+  );
+  await pool.query(
+    `UPDATE requisitions
+        SET forwarded_by_supervisor = supervisor_id,
+            forwarded_at = COALESCE(supervisor_decision_at, NOW()),
+            status = 'Forwarded to Procurement'
+      WHERE forwarded_by_supervisor IS NULL
+        AND forwarded_at IS NULL
+        AND supervisor_decision = 'Approved'
+        AND status = 'Approved by Supervisor'
+        AND supervisor_id IS NOT NULL`
+  );
 
   const foreignKeys = [
     { table: 'rfq_committee_reviews', name: 'fk_rfq_committee_review_supplier', ddl: 'ALTER TABLE rfq_committee_reviews ADD CONSTRAINT fk_rfq_committee_review_supplier FOREIGN KEY (recommended_supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL' },
@@ -739,6 +781,18 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_rfq_email_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id),
       INDEX idx_rfq_email_status (rfq_id, status)
     )`,
+    // Signed RFQ links are stored by hash so a later JWT_SECRET rotation cannot
+    // invalidate links already delivered to suppliers. A token is only recorded
+    // after it is generated by this server or verified against sent mail.
+    `CREATE TABLE IF NOT EXISTS rfq_link_tokens (
+      token_hash CHAR(64) NOT NULL PRIMARY KEY,
+      rfq_id INT UNSIGNED NOT NULL,
+      supplier_id INT UNSIGNED NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_rfq_link_token_rfq FOREIGN KEY (rfq_id) REFERENCES rfqs(id) ON DELETE CASCADE,
+      CONSTRAINT fk_rfq_link_token_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id),
+      INDEX idx_rfq_link_token_pair (rfq_id, supplier_id)
+    )`,
     `CREATE TABLE IF NOT EXISTS rfq_committee_reviews (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       rfq_id INT UNSIGNED NOT NULL,
@@ -865,6 +919,8 @@ export async function applySchemaMigrations() {
       recipient_email VARCHAR(190) NOT NULL,
       recipient_phone VARCHAR(50) NULL,
       message TEXT NULL,
+      sender_name VARCHAR(150) NULL,
+      sender_signature MEDIUMTEXT NULL,
       created_by INT UNSIGNED NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       response_submitted_at DATETIME NULL,

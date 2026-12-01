@@ -10,6 +10,8 @@ import SendForApprovalModal from '../components/portals/SendForApprovalModal.jsx
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import SignatureUpload from '../components/ui/SignatureUpload.jsx';
 import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
+import { toDateInputValue } from '../utils/dates.js';
+import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import {
   PURCHASE_ORDER_TYPES, calculatePurchaseTotals,
   canEditPurchaseOrder, configuredVatRate, formatRwf
@@ -28,6 +30,7 @@ const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center g
 const rowPrimaryActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-reference px-2.5 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 
 const emptyLine = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit', unitPrice: '' });
+const TODAY = toDateInputValue();
 
 function normalizeDetail(response) {
   return response?.purchaseOrder || response?.order || response || {};
@@ -296,6 +299,7 @@ export function OrderForm({
   function validationProblem() {
     if (!form.selection) return 'Choose an awarded RFQ or Procurement recommendation.';
     if (!form.deliveryDate) return 'Choose the expected delivery date.';
+    if (form.deliveryDate < TODAY) return 'The delivery date cannot be in the past.';
     if (!preparedSignature) return 'Upload the Prepared by signature image.';
     if (!approvedSignature) return 'Upload the Approved by signature image.';
     return validateLines(lines);
@@ -350,7 +354,11 @@ export function OrderForm({
             <input readOnly value={dateLabel(new Date().toISOString())} className="field bg-white text-black" />
           </label>
           <label className="block text-xs font-bold">Date of Delivery *
-            <input required type="date" value={form.deliveryDate} onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })} className="field" />
+            <input required type="date" min={TODAY} value={form.deliveryDate} onChange={(event) => {
+              const value = event.target.value;
+              if (value && value < TODAY) return;
+              setForm({ ...form, deliveryDate: value });
+            }} className="field" />
           </label>
         </div>
       </section>
@@ -432,6 +440,7 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
 
   async function startSend() {
     if (!form.deliveryDate) { setError('Choose the delivery date.'); return; }
+    if (form.deliveryDate < TODAY) { setError('The delivery date cannot be in the past.'); return; }
     const problem = validateLines(lines);
     if (problem) { setError(problem); return; }
     setError('');
@@ -473,7 +482,11 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
             <input readOnly value={dateLabel(order.createdAt || order.date)} className="field bg-white text-black" />
           </label>
           <label className="block text-xs font-bold">Date of Delivery *
-            <input required type="date" value={form.deliveryDate} onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })} className="field" />
+            <input required type="date" min={TODAY} value={form.deliveryDate} onChange={(event) => {
+              const value = event.target.value;
+              if (value && value < TODAY) return;
+              setForm({ ...form, deliveryDate: value });
+            }} className="field" />
           </label>
         </div>
         <p className="mt-2 text-[10px] text-black">VAT is fixed at {vatRate}% by the configured business settings and cannot be edited here.</p>
@@ -529,7 +542,7 @@ function RecommendedSupplierDetail({ entry, canCreate, onClose, onViewPurchaseOr
 
       <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div><dt className="text-[10px] font-bold uppercase text-black">RFQ</dt><dd className="font-bold">{entry.reference || '—'}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Requisition</dt><dd className="font-bold">{entry.requisitionReference || '—'}</dd></div>
+        <div><dt className="text-[10px] font-bold uppercase text-black">Requisition</dt><dd className="font-bold">{entry.requisitionDisplayReference || entry.requisitionReference || '—'}</dd></div>
         <div><dt className="text-[10px] font-bold uppercase text-black">Department</dt><dd className="font-bold">{entry.department || '—'}</dd></div>
         <div><dt className="text-[10px] font-bold uppercase text-black">Recommended by</dt><dd className="font-bold">{entry.recipientName || 'Procurement'}</dd></div>
         <div><dt className="text-[10px] font-bold uppercase text-black">Sent</dt><dd className="font-bold">{dateTimeLabel(entry.sentAt)}</dd></div>
@@ -852,7 +865,7 @@ export default function PurchaseOrdersPage({
   }
 
   return <>
-    <PageCard className="shadow-dashboard" title="Purchase orders" description={`${visibleOrders.length} orders${requisition?.reference ? ` · ${requisition.reference}` : ''} · Official forms, approval and delivery tracking`} action={canCreate && <button type="button" onClick={() => { setPoSelection(null); setCreating(true); }} className={createPoButtonClass}><Plus size={15} />Create PO</button>}>
+    <PageCard className="shadow-dashboard" title="Purchase orders" description={`${visibleOrders.length} orders${requisition ? ` · ${requisitionDisplayReference(requisition)}` : ''} · Official forms, approval and delivery tracking`} action={canCreate && <button type="button" onClick={() => { setPoSelection(null); setCreating(true); }} className={createPoButtonClass}><Plus size={15} />Create PO</button>}>
       {error && <div className="p-4"><ErrorMessage>{error}</ErrorMessage></div>}
       {detailError && <div className="p-4"><ErrorMessage>{detailError}</ErrorMessage></div>}
       {recommendationError && <div className="px-4 pb-3"><ErrorMessage>{recommendationError}</ErrorMessage></div>}
@@ -875,7 +888,7 @@ export default function PurchaseOrdersPage({
             <span className="min-w-0">
               <span className="block break-words text-xs font-extrabold text-black">{entry.recommendedSupplier}</span>
               <span className="mt-0.5 block break-words text-[10px] text-black">
-                {entry.reference}{entry.requisitionReference ? ` · ${entry.requisitionReference}` : ''}
+                {entry.reference}{entry.requisitionReference ? ` · ${entry.requisitionDisplayReference || entry.requisitionReference}` : ''}
                 {entry.purchaseOrderReference ? ` · ${entry.purchaseOrderReference}` : ''}
               </span>
             </span>
@@ -914,7 +927,7 @@ export default function PurchaseOrdersPage({
                   {order.supplierContact || 'No contact recorded'}{order.supplierAddress ? ` · ${order.supplierAddress}` : ''}
                 </div>
               </td>
-              <td className="break-words px-3 py-4 font-medium text-black">{order.requisition || '—'}</td>
+              <td className="break-words px-3 py-4 font-medium text-black">{order.requisitionDisplayReference || order.requisition || '—'}</td>
               <td className="px-3 py-4">
                 <span className="inline-flex rounded-md border border-brand bg-white px-2 py-1 text-[10px] font-semibold text-black">
                   {order.type || 'Standard'}

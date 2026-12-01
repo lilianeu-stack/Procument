@@ -45,8 +45,8 @@ export function statusLabel(status) {
 }
 
 // Statuses that the existing Procurement team can act on when preparing an RFQ.
-// `Approved by Supervisor` is deliberately excluded: approval alone never sends a
-// document to Procurement. Department requests must be explicitly forwarded first.
+// `Approved by Supervisor` is deliberately excluded: the received queue requires
+// the forwarding marker stamped by the Supervisor's approval transaction.
 // The short `Approved` value is a legacy status kept for historical records that
 // were created by the Administrator-side workflow before the Department portals.
 export const PROCUREMENT_READY_STATUSES = [

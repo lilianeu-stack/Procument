@@ -8,8 +8,9 @@ import UserAvatar from '../ui/UserAvatar.jsx';
 import { api } from '../../services/api.js';
 import { dateTimeLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
+import { limitPhoneInput, phoneInputProps } from '../../utils/phone.js';
 import {
-  KeyValue, PortalBadge, primaryButtonClass, secondaryButtonClass
+  KeyValue, PageHeader, PortalBadge, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 
 const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -104,7 +105,7 @@ function Notice({ message }) {
   </p>;
 }
 
-export default function PortalProfile({ user, summary, portal, onUpdated }) {
+export default function PortalProfile({ user, summary, portal, onUpdated, inModal = false }) {
   const [profile, setProfile] = useState(user || null);
   const [selected, setSelected] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -248,6 +249,12 @@ export default function PortalProfile({ user, summary, portal, onUpdated }) {
   const role = profile?.roleLabel || roleLabel(profile?.role);
 
   return <>
+    {!inModal && <PageHeader
+      eyebrow="Account"
+      title="My profile"
+      description="Manage your personal details, profile photo and account security. Protected role and access settings remain with an Administrator."
+    />}
+
     <div className="space-y-5">
       <Notice message={notice} />
 
@@ -328,8 +335,9 @@ export default function PortalProfile({ user, summary, portal, onUpdated }) {
               </label>
               <label className="block">
                 <span className="text-[10px] font-bold uppercase tracking-wide text-black">Phone number</span>
-                <input value={details.phone} onChange={(event) => setDetails((current) => ({ ...current, phone: event.target.value }))}
-                  maxLength={50} placeholder="—" className="field" />
+                <input {...phoneInputProps} value={details.phone}
+                  onChange={(event) => setDetails((current) => ({ ...current, phone: limitPhoneInput(event.target.value) }))}
+                  placeholder="—" className="field" />
               </label>
               <div className="flex justify-end gap-2 border-t border-subtle pt-4">
                 <button type="button" onClick={() => {

@@ -1,8 +1,23 @@
+import { readFileSync } from 'node:fs';
+
 const PLACEHOLDER = /^(REPLACE_WITH|YOUR[_-]|CHANGE[_-]?ME|CHANGEME|TODO|EXAMPLE|PLACEHOLDER)/i;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function value(name) {
   return String(process.env[name] ?? '').trim();
+}
+
+// A quick tunnel publishes a new hostname whenever it restarts. The tunnel
+// container writes the current hostname to this file, and it is read on every
+// call so newly generated links always use the live public origin.
+function fileValue(name) {
+  const path = value(name);
+  if (!path) return '';
+  try {
+    return String(readFileSync(path, 'utf8')).trim();
+  } catch {
+    return '';
+  }
 }
 
 function isUsable(name) {
@@ -27,7 +42,7 @@ export function emailConfigStatus() {
   if (!EMAIL_PATTERN.test(from)) missing.push('SMTP_FROM');
 
   const secure = /^(1|true|yes|on)$/i.test(value('SMTP_SECURE'));
-  const appBaseUrl = value('APP_BASE_URL') || value('CLIENT_ORIGIN') || 'http://localhost:5173';
+  const appBaseUrl = fileValue('PUBLIC_BASE_URL_FILE') || value('APP_BASE_URL') || value('CLIENT_ORIGIN') || 'http://localhost:5173';
   if (!/^https?:\/\//i.test(appBaseUrl)) missing.push('APP_BASE_URL');
 
   return {

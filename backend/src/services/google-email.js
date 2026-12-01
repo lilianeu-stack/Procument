@@ -2,8 +2,10 @@ import { createDecipheriv, createCipheriv, createHash, randomBytes } from 'node:
 import pool from '../config/db.js';
 import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-config.js';
 import { createNotification } from '../lib/events.js';
+import { closeRequisitionAfterExternalResponse } from '../lib/requisition-closure.js';
 import { log } from '../lib/logger.js';
 import { extractReplyComment, findRequisitionReplyTag } from '../utils/email-reply.js';
+import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -16,6 +18,7 @@ const GOOGLE_SCOPES = [
 ];
 const MESSAGE_LIMIT = 25;
 const BODY_LIMIT = 60000;
+const NOTIFICATION_INBOX_PREFIX = 'notification:';
 
 function env(name) {
   return String(process.env[name] || '').trim();
@@ -232,20 +235,39 @@ async function accessToken(requiredScope = 'gmail.readonly') {
   return tokens.access_token;
 }
 
-async function gmailRequest(path, token, options = {}) {
-  const response = await fetch(`${GOOGLE_API_URL}${path}`, {
-    method: options.method || 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {})
-    },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {})
-  });
+async function gmailRequest(path, token, options = {}, attempt = 1) {
+  let response;
+  try {
+    response = await fetch(`${GOOGLE_API_URL}${path}`, {
+      method: options.method || 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(options.body ? { 'Content-Type': 'application/json' } : {})
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {})
+    });
+  } catch {
+    if (attempt < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+      return gmailRequest(path, token, options, attempt + 1);
+    }
+    const error = new Error('Google Gmail is temporarily unreachable. The last synced messages are still available.');
+    error.status = 502;
+    error.code = 'GOOGLE_GMAIL_API_ERROR';
+    throw error;
+  }
+
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const retryable = response.status === 429 || response.status >= 500;
+    if (retryable && attempt < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+      return gmailRequest(path, token, options, attempt + 1);
+    }
+    const reason = data?.error?.message || data?.error || '';
     const error = new Error(response.status === 401
       ? 'Google authorization expired or was revoked. Reconnect the mailbox.'
-      : 'Google could not complete the inbox request.');
+      : `Google could not complete the inbox request${reason ? `: ${String(reason).slice(0, 240)}` : ''}.`);
     error.status = response.status === 401 ? 409 : 502;
     error.code = 'GOOGLE_GMAIL_API_ERROR';
     throw error;
@@ -285,6 +307,32 @@ function normalizedAttachments(value) {
   return attachments;
 }
 
+function normalizedInlineImages(value) {
+  if (!Array.isArray(value)) return [];
+  const images = value.map((image) => {
+    const content = Buffer.isBuffer(image?.content) ? image.content : null;
+    const cid = String(image?.cid || '').replace(/[^A-Za-z0-9@.-]/g, '').slice(0, 120);
+    if (!content?.length || !cid) {
+      const error = new Error('An inline email image is invalid.');
+      error.code = 'INVALID_EMAIL_MESSAGE';
+      throw error;
+    }
+    return {
+      cid,
+      filename: attachmentFilename(image.filename || `${cid}.image`),
+      contentType: String(image.contentType || 'application/octet-stream').replace(/[\r\n]/g, ''),
+      content
+    };
+  });
+  const totalBytes = images.reduce((sum, image) => sum + image.content.length, 0);
+  if (totalBytes > 20 * 1024 * 1024) {
+    const error = new Error('Inline email images must be 20 MB or smaller.');
+    error.code = 'INVALID_EMAIL_MESSAGE';
+    throw error;
+  }
+  return images;
+}
+
 export async function sendGoogleEmail(message) {
   const config = requireGoogleConfig();
   const to = normalizeEmail(message.to);
@@ -318,83 +366,70 @@ export async function sendGoogleEmail(message) {
   ];
   const html = String(message.html || '').trim();
   const attachments = normalizedAttachments(message.attachments);
-  let rawMessage;
+  const inlineImages = normalizedInlineImages(message.inlineImages);
+  const alternativeBoundary = `----HopeHavenAlternative${randomBytes(12).toString('hex')}`;
+  const textPart = [
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Lines(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8'))
+  ];
+  const alternativePart = html ? [
+    `Content-Type: multipart/alternative; boundary="${alternativeBoundary}"`,
+    '',
+    `--${alternativeBoundary}`,
+    ...textPart,
+    `--${alternativeBoundary}`,
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Lines(Buffer.from(html.replace(/\r?\n/g, '\r\n'), 'utf8')),
+    `--${alternativeBoundary}--`
+  ] : textPart;
 
-  if (!attachments.length) {
-    if (html) {
-      const boundary = `----HopeHavenBoundary${randomBytes(12).toString('hex')}`;
-      rawMessage = [
-        ...headers,
-        `Content-Type: multipart/alternative; boundary="${boundary}"`,
-        '',
-        `--${boundary}`,
-        'Content-Type: text/plain; charset=UTF-8',
+  let bodyPart = alternativePart;
+  if (inlineImages.length) {
+    const relatedBoundary = `----HopeHavenRelated${randomBytes(12).toString('hex')}`;
+    bodyPart = [
+      `Content-Type: multipart/related; boundary="${relatedBoundary}"`,
+      '',
+      `--${relatedBoundary}`,
+      ...alternativePart,
+      ...inlineImages.flatMap((image) => [
+        `--${relatedBoundary}`,
+        `Content-Type: ${image.contentType}; name="${image.filename}"`,
+        `Content-Disposition: inline; filename="${image.filename}"`,
+        `Content-ID: <${image.cid}>`,
         'Content-Transfer-Encoding: base64',
         '',
-        base64Lines(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8')),
-        `--${boundary}`,
-        'Content-Type: text/html; charset=UTF-8',
-        'Content-Transfer-Encoding: base64',
-        '',
-        base64Lines(Buffer.from(html.replace(/\r?\n/g, '\r\n'), 'utf8')),
-        `--${boundary}--`,
-        ''
-      ].join('\r\n');
-    } else {
-      rawMessage = [
-        ...headers,
-        'Content-Type: text/plain; charset=UTF-8',
-        'Content-Transfer-Encoding: base64',
-        '',
-        base64Lines(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8')),
-        ''
-      ].join('\r\n');
-    }
-  } else {
+        base64Lines(image.content)
+      ]),
+      `--${relatedBoundary}--`
+    ];
+  }
+
+  let rawMessage;
+  if (attachments.length) {
     const mixedBoundary = `----HopeHavenMixed${randomBytes(12).toString('hex')}`;
-    const alternativeBoundary = `----HopeHavenAlternative${randomBytes(12).toString('hex')}`;
-    const parts = [
+    rawMessage = [
       ...headers,
       `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
       '',
-      `--${mixedBoundary}`
-    ];
-    if (html) {
-      parts.push(
-        `Content-Type: multipart/alternative; boundary="${alternativeBoundary}"`,
-        '',
-        `--${alternativeBoundary}`,
-        'Content-Type: text/plain; charset=UTF-8',
-        'Content-Transfer-Encoding: base64',
-        '',
-        base64Lines(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8')),
-        `--${alternativeBoundary}`,
-        'Content-Type: text/html; charset=UTF-8',
-        'Content-Transfer-Encoding: base64',
-        '',
-        base64Lines(Buffer.from(html.replace(/\r?\n/g, '\r\n'), 'utf8')),
-        `--${alternativeBoundary}--`
-      );
-    } else {
-      parts.push(
-        'Content-Type: text/plain; charset=UTF-8',
-        'Content-Transfer-Encoding: base64',
-        '',
-        base64Lines(Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8'))
-      );
-    }
-    for (const attachment of attachments) {
-      parts.push(
+      `--${mixedBoundary}`,
+      ...bodyPart,
+      ...attachments.flatMap((attachment) => [
         `--${mixedBoundary}`,
         `Content-Type: ${attachment.contentType}; name="${attachment.filename}"`,
         `Content-Disposition: attachment; filename="${attachment.filename}"`,
         'Content-Transfer-Encoding: base64',
         '',
         base64Lines(attachment.content)
-      );
-    }
-    parts.push(`--${mixedBoundary}--`, '');
-    rawMessage = parts.join('\r\n');
+      ]),
+      `--${mixedBoundary}--`,
+      ''
+    ].join('\r\n');
+  } else {
+    rawMessage = [...headers, ...bodyPart, ''].join('\r\n');
   }
   const result = await gmailRequest('/messages/send', await accessToken('gmail.send'), {
     method: 'POST',
@@ -420,6 +455,31 @@ function decodePart(part) {
     if (content) return content;
   }
   return '';
+}
+
+function decodeAllParts(payload) {
+  let text = '';
+  function walk(part) {
+    if (part?.body?.data) text += `${Buffer.from(part.body.data, 'base64url').toString('utf8')}\n`;
+    for (const child of part?.parts || []) walk(child);
+  }
+  walk(payload || {});
+  return text;
+}
+
+// Legacy RFQ links were signed before a JWT_SECRET rotation. A link is only
+// trusted again when the exact token is found in this mailbox's sent mail; a
+// guessed rfq/supplier id pair can never satisfy this check.
+export async function findSentToken(token) {
+  if (!/^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(String(token || ''))) return false;
+  const access = await accessToken('gmail.readonly');
+  const query = `in:sent "${token}"`;
+  const listed = await gmailRequest(`/messages?q=${encodeURIComponent(query)}&maxResults=10`, access);
+  for (const item of listed.messages || []) {
+    const message = await gmailRequest(`/messages/${encodeURIComponent(item.id)}?format=full`, access);
+    if (decodeAllParts(message.payload).includes(token)) return true;
+  }
+  return false;
 }
 
 export function parseGoogleMessage(message) {
@@ -479,7 +539,8 @@ async function ingestRequisitionComments(messages) {
           continue;
         }
         const [[requisition]] = await connection.execute(
-          'SELECT reference FROM requisitions WHERE id = ? LIMIT 1',
+          `SELECT reference, ${REQUISITION_DISPLAY_SQL}
+             FROM requisitions r WHERE r.id = ? LIMIT 1`,
           [thread.requisitionId]
         );
         if (!requisition) {
@@ -520,6 +581,10 @@ async function ingestRequisitionComments(messages) {
             gmailMessageId: message.id
           })]
         );
+        await closeRequisitionAfterExternalResponse(connection, thread.requisitionId, {
+          source: 'email_reply',
+          recipientEmail: message.from
+        });
 
         const [managers] = await connection.execute(
           "SELECT id FROM users WHERE active = TRUE AND role IN ('admin', 'procurement')"
@@ -530,7 +595,7 @@ async function ingestRequisitionComments(messages) {
             connection,
             manager.id,
             'Email comment received',
-            `${requisition.reference}: ${comment.slice(0, 120)}`,
+            `${requisitionDisplayReference(requisition)}: ${comment.slice(0, 120)}`,
             link,
             'email'
           );
@@ -551,8 +616,30 @@ async function ingestRequisitionComments(messages) {
   return received;
 }
 
+async function inboxCutoffTime() {
+  const [[row]] = await pool.execute(
+    "SELECT setting_value FROM application_settings WHERE setting_key = 'email_inbox_cutoff' LIMIT 1"
+  );
+  if (!row) return 0;
+  let value = row.setting_value;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return 0; }
+  }
+  const raw = value && typeof value === 'object' ? value.after : value;
+  const time = Date.parse(raw);
+  return Number.isFinite(time) ? time : 0;
+}
+
+function inboxMessageTime(value) {
+  if (!value) return 0;
+  const text = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value}Z` : value;
+  const time = Date.parse(text);
+  return Number.isFinite(time) ? time : 0;
+}
+
 export async function syncGoogleInbox() {
   const token = await accessToken();
+  const cutoff = await inboxCutoffTime();
   const listed = await gmailRequest(`/messages?q=in%3Ainbox&maxResults=${MESSAGE_LIMIT}`, token);
   const messages = listed.messages || [];
   const parsed = [];
@@ -565,7 +652,11 @@ export async function syncGoogleInbox() {
     parsed.push(...batch);
   }
 
-  for (const message of parsed) {
+  const fresh = cutoff
+    ? parsed.filter((message) => inboxMessageTime(message.receivedAt) >= cutoff)
+    : parsed;
+
+  for (const message of fresh) {
     await pool.execute(
       `INSERT INTO google_email_messages
          (gmail_message_id, thread_id, sender, recipient, subject, snippet, body_text, labels, unread, received_at)
@@ -583,7 +674,7 @@ export async function syncGoogleInbox() {
     );
   }
 
-  const commentsReceived = await ingestRequisitionComments(parsed);
+  const commentsReceived = await ingestRequisitionComments(fresh);
 
   await pool.execute(
     `DELETE FROM google_email_messages
@@ -595,42 +686,109 @@ export async function syncGoogleInbox() {
      )`
   );
 
-  return { synced: parsed.length, commentsReceived };
+  return { synced: fresh.length, commentsReceived };
+}
+
+function inboxTimestamp(value) {
+  const timestamp = new Date(value).getTime();
+  return Number.isNaN(timestamp) ? 0 : timestamp;
+}
+
+function notificationInboxItem(row) {
+  return {
+    id: `${NOTIFICATION_INBOX_PREFIX}${row.id}`,
+    notificationId: Number(row.id),
+    kind: 'notification',
+    typeLabel: 'Notification',
+    sender: 'Procurement system',
+    recipient: row.recipient || 'Procurement team',
+    subject: row.title,
+    snippet: row.body,
+    body: row.body,
+    link: row.link,
+    category: row.category,
+    unread: !row.isRead,
+    receivedAt: row.createdAt
+  };
+}
+
+async function listProcurementNotifications(userId) {
+  const [rows] = await pool.execute(
+    `SELECT n.id, n.title, n.body, n.link, n.category,
+        n.is_read AS isRead, n.created_at AS createdAt,
+        COALESCE(u.name, 'Procurement team') AS recipient
+     FROM notifications n
+     LEFT JOIN users u ON u.id = n.user_id
+     WHERE n.user_id = ? OR n.user_id IS NULL
+     ORDER BY n.created_at DESC, n.id DESC
+     LIMIT 100`,
+    [userId]
+  );
+  return rows.map(notificationInboxItem);
 }
 
 export async function listInboxMessages(userId) {
   const [rows] = await pool.execute(
     `SELECT g.gmail_message_id AS id, g.sender, g.recipient, g.subject, g.snippet,
-       g.unread, er.user_id IS NOT NULL AS isRead, g.received_at AS receivedAt,
+       g.unread, g.received_at AS receivedAt,
        c.id AS commentId, c.requisition_id AS requisitionId,
-       r.reference AS requisitionReference
+       r.reference AS requisitionReference,
+       ${REQUISITION_DISPLAY_SQL}
      FROM google_email_messages g
-     LEFT JOIN email_message_read_receipts er
-       ON er.gmail_message_id = g.gmail_message_id AND er.user_id = ?
      LEFT JOIN requisition_email_comments c ON c.gmail_message_id = g.gmail_message_id
      LEFT JOIN requisitions r ON r.id = c.requisition_id
      ORDER BY g.received_at DESC, g.gmail_message_id DESC
-     LIMIT 100`,
-    [userId]
+     LIMIT 100`
   );
-  return rows;
+  const emails = rows.map((row) => ({
+    ...row,
+    kind: 'email',
+    typeLabel: 'Email',
+    requisitionDisplayReference: row.requisitionReference ? requisitionDisplayReference(row) : null
+  }));
+  const all = [...emails, ...await listProcurementNotifications(userId)];
+  return all
+    .sort((left, right) => inboxTimestamp(right.receivedAt) - inboxTimestamp(left.receivedAt))
+    .slice(0, 100);
 }
 
 export async function getInboxMessage(id, userId) {
+  const rawId = String(id || '');
+  if (rawId.startsWith(NOTIFICATION_INBOX_PREFIX)) {
+    const notificationId = Number(rawId.slice(NOTIFICATION_INBOX_PREFIX.length));
+    if (!Number.isSafeInteger(notificationId) || notificationId < 1) return null;
+    const [[row]] = await pool.execute(
+      `SELECT n.id, n.title, n.body, n.link, n.category,
+          n.is_read AS isRead, n.created_at AS createdAt,
+          COALESCE(u.name, 'Procurement team') AS recipient
+       FROM notifications n
+       LEFT JOIN users u ON u.id = n.user_id
+       WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)
+       LIMIT 1`,
+      [notificationId, userId]
+    );
+    return row ? notificationInboxItem(row) : null;
+  }
+
   const [[message]] = await pool.execute(
     `SELECT g.gmail_message_id AS id, g.thread_id AS threadId, g.sender, g.recipient,
-       g.subject, g.snippet, g.body_text AS body, g.unread,
-       er.user_id IS NOT NULL AS isRead, g.received_at AS receivedAt,
+       g.subject, g.snippet, g.body_text AS body, g.unread, g.received_at AS receivedAt,
        c.id AS commentId, c.requisition_id AS requisitionId,
-       r.reference AS requisitionReference, c.comment
+       r.reference AS requisitionReference, c.comment,
+       ${REQUISITION_DISPLAY_SQL}
      FROM google_email_messages g
-     LEFT JOIN email_message_read_receipts er
-       ON er.gmail_message_id = g.gmail_message_id AND er.user_id = ?
      LEFT JOIN requisition_email_comments c ON c.gmail_message_id = g.gmail_message_id
      LEFT JOIN requisitions r ON r.id = c.requisition_id
      WHERE g.gmail_message_id = ? LIMIT 1`,
-    [userId, id]
+    [rawId]
   );
+  if (message) {
+    message.kind = 'email';
+    message.typeLabel = 'Email';
+    message.requisitionDisplayReference = message.requisitionReference
+      ? requisitionDisplayReference(message)
+      : null;
+  }
   return message || null;
 }
 

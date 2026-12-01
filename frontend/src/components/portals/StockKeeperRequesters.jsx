@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Building2, CalendarDays, Check,
   ChevronLeft, ChevronRight, Clock3, Eye, History, IdCard, Mail, PackageSearch,
-  Phone, RefreshCw, Search, UsersRound, UserCheck, UserRound, UserX, X
+  Phone, RefreshCw, Search, UsersRound, UserCheck, UserRound, X
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
 import {
-  EmptyState, ErrorState, PortalBadge, StatCard, TableScroll
+  EmptyState, ErrorState, PortalBadge, TableScroll
 } from './PortalUi.jsx';
 
 const EMPTY_DIRECTORY = {
@@ -298,10 +298,6 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
         <p className="mt-1 text-xs leading-5 text-black">View and manage requester information across departments.</p>
       </div>
     </div>
-    <div className="inline-flex w-fit items-center gap-2 rounded-full border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">
-      <UsersRound size={14} className="text-black" />
-      <span>{directory.stats?.totalRequesters ?? '—'} total Requesters</span>
-    </div>
   </div>;
 
   if (view === 'details' && selectedRequester) {
@@ -492,7 +488,6 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
     </div>;
   }
 
-  const stats = directory.stats || EMPTY_DIRECTORY.stats;
   const requesters = directory.requesters || [];
   const pagination = directory.pagination || EMPTY_DIRECTORY.pagination;
 
@@ -515,12 +510,6 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
       scope="requester accounts"
     />
     {listHeader}
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <StatCard label="Total Requesters" value={stats.totalRequesters} note="Registered accounts" icon={UsersRound} tone="indigo" />
-      <StatCard label="Active Requesters" value={stats.activeRequesters} note="Accounts enabled" icon={UserCheck} tone="emerald" />
-      <StatCard label="Inactive Requesters" value={stats.inactiveRequesters} note="Accounts disabled" icon={UserX} tone="slate" />
-      <StatCard label="Departments" value={stats.departments} note="Represented in the directory" icon={Building2} tone="blue" />
-    </div>
 
     <PageCard title="Requester directory" description={`${pagination.total} matching account${pagination.total === 1 ? '' : 's'}`}>
       <div className="grid gap-3 border-b border-subtle bg-white p-4 sm:grid-cols-2 xl:grid-cols-[1.1fr_1.1fr_1.1fr_1fr_1fr_auto] sm:p-5">

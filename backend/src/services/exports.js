@@ -12,6 +12,7 @@ import { getSettings } from './settings.js';
 import {
   RECEIVED_STATUS_GROUPS, REQUISITION_STATUS
 } from '../utils/requisition-status.js';
+import { requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_CANDIDATES = [
@@ -797,9 +798,14 @@ const RECORD_QUERIES = {
         r.submitted_at AS submittedAt, r.forwarded_at AS forwardedAt,
         r.supervisor_decision AS supervisorDecision,
         r.supervisor_decision_at AS supervisorDecisionAt,
+        r.supervisor_signature AS supervisorSignature,
         r.supervisor_notes AS supervisorNotes,
         r.procurement_decision_at AS procurementDecisionAt,
         r.completed_at AS completedAt, r.created_at AS createdAt,
+        (SELECT COUNT(*) FROM requisitions rr
+          WHERE rr.requester_id = r.requester_id
+            AND rr.department_id <=> r.department_id
+            AND rr.id <= r.id) AS departmentSequence,
         u.name AS requester, u.department_id AS requesterDepartmentId,
         d.name AS department, su.name AS supervisorName,
         fwd.name AS forwardedByName, su.department_id AS supervisorDepartmentId,
@@ -1115,6 +1121,9 @@ export async function fetchRecord(type, id, user) {
     type,
     label: definition.label,
     reference: row.reference || String(id),
+    displayReference: type === 'requisition'
+      ? requisitionDisplayReference(row)
+      : row.reference || String(id),
     row,
     meta: recordMeta(row, definition),
     items,
@@ -1189,7 +1198,7 @@ function officialHeader(doc, record, title) {
   doc.font('Helvetica-Bold').fontSize(16).fillColor(THEME.navy)
     .text(title, margin, 106, { width: doc.page.width - 80, align: 'center', lineBreak: false });
   const meta = [
-    `Reference: ${documentValue(record.reference)}`,
+    `Reference: ${documentValue(record.displayReference || record.reference)}`,
     `Status: ${documentValue(record.row.status)}`,
     `Date: ${documentDate(record.row.submittedAt || record.row.createdAt)}`
   ].filter((part) => !part.endsWith(': '));
@@ -1301,7 +1310,7 @@ function drawOfficialTable(doc, { columns, rows, y, emptyRows = 0, pageStart, ro
   return currentY + 12;
 }
 
-function drawRequisitionDocument(doc, record) {
+async function drawRequisitionDocument(doc, record) {
   const row = record.row;
   const pageStart = officialPageStart(record, 'MATERIAL REQUEST FORM');
   let y = pageStart(doc);
@@ -1341,7 +1350,7 @@ function drawRequisitionDocument(doc, record) {
     .text(documentValue(row.justification), 40, y, { width: doc.page.width - 80 });
   y = Math.max(doc.y + 10, y + 24);
 
-  y = ensureSpace(doc, y, 80, pageStart);
+  y = ensureSpace(doc, y, 110, pageStart);
   const approved = row.supervisorDecision === 'Approved' && Boolean(row.supervisorDecisionAt);
   const signatureColumns = [
     ['Name(Requested by):', documentValue(row.requester)],
@@ -1350,7 +1359,6 @@ function drawRequisitionDocument(doc, record) {
   ];
   const approvalColumns = [
     ['Name(Approved by):', approved ? documentValue(row.supervisorName) : ''],
-    ['Signature:', approved ? documentValue(row.supervisorName) : ''],
     ['Date:', approved ? documentDate(row.supervisorDecisionAt) : '']
   ];
   const signatureWidth = (doc.page.width - 100) / 3;
@@ -1358,9 +1366,12 @@ function drawRequisitionDocument(doc, record) {
     drawOfficialField(doc, label, value, 40 + index * (signatureWidth + 8), y, signatureWidth);
   }
   y += 42;
-  for (const [index, [label, value]] of approvalColumns.entries()) {
-    drawOfficialField(doc, label, value, 40 + index * (signatureWidth + 8), y, signatureWidth);
-  }
+  drawOfficialField(doc, approvalColumns[0][0], approvalColumns[0][1], 40, y, signatureWidth);
+  await drawSignatureField(
+    doc, 'Signature:', approved ? documentValue(row.supervisorName) : '',
+    approved ? row.supervisorSignature : null, 40 + signatureWidth + 8, y, signatureWidth
+  );
+  drawOfficialField(doc, approvalColumns[1][0], approvalColumns[1][1], 40 + 2 * (signatureWidth + 8), y, signatureWidth);
 }
 
 async function drawPurchaseOrderDocument(doc, record) {
@@ -1684,7 +1695,7 @@ export async function renderRecordPdf(record) {
     doc.on('error', reject);
   });
 
-  if (record.type === 'requisition') drawRequisitionDocument(doc, record);
+  if (record.type === 'requisition') await drawRequisitionDocument(doc, record);
   else if (record.type === 'purchaseOrder') await drawPurchaseOrderDocument(doc, record);
   else if (record.type === 'goodsReceipt') await drawGoodsReceiptDocument(doc, record);
   else await drawGenericRecordDocument(doc, record);
@@ -1807,7 +1818,7 @@ function normalizeExportStatuses(value) {
     const status = part.trim();
     if (!status) return [];
     const lower = status.toLowerCase();
-    if (['approved group', 'approved-group', 'approved forwarded', 'approved or forwarded'].includes(lower)) {
+    if (['approved', 'approved group', 'approved-group', 'approved forwarded', 'approved or forwarded'].includes(lower)) {
       return APPROVED_EXPORT_STATUSES;
     }
     return [hasOwn(EXPORT_STATUS_ALIASES, lower) ? EXPORT_STATUS_ALIASES[lower] : status];

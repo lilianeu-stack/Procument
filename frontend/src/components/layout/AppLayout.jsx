@@ -32,7 +32,7 @@ export default function AppLayout({
         onDeleteNotification={onDeleteNotification} onViewAllNotifications={onViewAllNotifications}
         busy={notificationBusy} onLogout={onLogout} onProfile={() => onNavigate(PROFILE_PAGE)} />
       <div className="w-full max-w-none px-5 pb-10 pt-7 sm:px-8">
-        {page !== 'Purchase orders' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
+        {page !== 'Suppliers' && page !== 'Purchase orders' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
           page !== 'Email Inbox' && page !== RECEIVED_REQUESTS_PAGE && page !== 'RFQs' && (isOverview ? <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-bold uppercase tracking-[.14em] text-black">

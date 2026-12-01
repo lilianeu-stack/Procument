@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   buildRequestedItemsEmail, extractReplyComment, findRequisitionReplyTag, replyTag
 } from '../src/utils/email-reply.js';
+import { buildRfqEmail } from '../src/services/email.js';
 
 const token = 'a'.repeat(32);
 
@@ -49,6 +51,9 @@ test('requested items email contains a quantity form and reply instructions', ()
   });
 
   assert.match(email.subject, /\[REQ:42:a{32}\]/);
+  assert.match(email.text, /Department: IT/);
+  assert.match(email.html, /Department/);
+  assert.match(email.html, /IT/);
   assert.match(email.text, /Item \| Description \| Quantity \| Unit price \| Total/);
   assert.match(email.text, /PC \| Desktop computer \| 2 pieces \| RWF 300\.00 \| RWF 600\.00/);
   assert.match(email.text, /GRAND TOTAL: RWF 600\.00/);
@@ -61,6 +66,73 @@ test('requested items email contains a quantity form and reply instructions', ()
   assert.match(email.html, /Add a comment \/ respond online/);
   assert.match(email.html, /To add a comment/);
   assert.match(email.html, /\[REQ:42:a{32}\]/);
+});
+
+test('requested items email carries the sender name and inline signature image', () => {
+  const signature = `data:image/webp;base64,${Buffer.from('signature-bytes').toString('base64')}`;
+  const email = buildRequestedItemsEmail({
+    requisitionId: 42,
+    reference: 'HHR/Finance/11/26/0003',
+    title: 'IT office requirements',
+    senderName: 'Jane Sender',
+    senderSignature: signature,
+    token,
+    responseUrl: `https://public.example.test/response/${token}`,
+    items: [{
+      itemName: 'PC',
+      quantity: 2,
+      unit: 'pieces',
+      estimatedUnitCost: 300,
+      lineTotal: 600
+    }]
+  });
+
+  assert.match(email.text, /Sent by: Jane Sender/);
+  assert.match(email.html, /Sent by/);
+  assert.match(email.html, /Jane Sender/);
+  assert.match(email.html, /src="cid:requisition-sender-signature"/);
+  assert.equal(email.inlineImages.length, 1);
+  assert.equal(email.inlineImages[0].cid, 'requisition-sender-signature');
+  assert.equal(email.inlineImages[0].contentType, 'image/webp');
+  assert.equal(email.inlineImages[0].content.toString('utf8'), 'signature-bytes');
+  assert.doesNotMatch(email.html, /data:image/);
+});
+
+test('RFQ email uses the HHR requisition reference and no RFQ reference', () => {
+  const signature = `data:image/webp;base64,${Buffer.from('rfq-signature-bytes').toString('base64')}`;
+  const email = buildRfqEmail({
+    supplierName: 'Test Supplier',
+    requisitionDisplayReference: 'HHR/11/26/0002',
+    title: 'IT office requirements',
+    dueDate: 'Tue Dec 01 2026 16:01:00 GMT+0000',
+    requiredBy: 'Mon Nov 30 2026 GMT+0000',
+    items: [{ itemName: 'Laptop', quantity: 2, unit: 'unit', description: 'Core i5, 8GB RAM' }],
+    senderName: 'Jane Procurement',
+    senderSignature: signature,
+    rawToken: 'v1.payload.signature'
+  });
+
+  assert.equal(email.subject, 'Request for Quotation HHR/11/26/0002 · Hope Haven');
+  assert.match(email.text, /requisition HHR\/11\/26\/0002/);
+  assert.doesNotMatch(email.text, /RFQ-2026/);
+  assert.doesNotMatch(email.text, /PR-2026-F1/);
+  assert.match(email.text, /Sent by: Jane Procurement/);
+  assert.match(email.html, /Request for Quotation/);
+  assert.match(email.html, /HHR\/11\/26\/0002/);
+  assert.doesNotMatch(email.html, /RFQ reference/);
+  assert.doesNotMatch(email.html, /RFQ-2026/);
+  assert.doesNotMatch(email.html, /PR-2026-F1/);
+  assert.match(email.html, /Requisition/);
+  assert.match(email.html, /Quotation deadline/);
+  assert.match(email.html, /Core i5, 8GB RAM/);
+  assert.match(email.html, /View RFQ &amp; Submit Quotation/);
+  assert.match(email.html, /Sent by/);
+  assert.match(email.html, /Jane Procurement/);
+  assert.match(email.html, /src="cid:rfq-sender-signature"/);
+  assert.equal(email.inlineImages.length, 1);
+  assert.equal(email.inlineImages[0].cid, 'rfq-sender-signature');
+  assert.equal(email.inlineImages[0].content.toString('utf8'), 'rfq-signature-bytes');
+  assert.doesNotMatch(email.html, /data:image/);
 });
 
 test('supplier form email reuses the requisition item table and secure supplier link', () => {
@@ -104,4 +176,14 @@ test('supplier form email reuses the requisition item table and secure supplier 
   assert.match(email.html, /View request and respond/);
   assert.match(email.html, /#\/supplier\/RFQ\?token=v1\.test\.token/);
   assert.doesNotMatch(email.html, /\[REQ:42:a{32}\]/);
+});
+
+test('supplier RFQ email and public payload never expose the department', () => {
+  const emailSource = readFileSync(new URL('../src/services/email.js', import.meta.url), 'utf8');
+  const supplierRoute = readFileSync(new URL('../src/routes/supplier.js', import.meta.url), 'utf8');
+  const requestRoute = readFileSync(new URL('../src/routes/request-response.js', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(emailSource, /department/i);
+  assert.doesNotMatch(supplierRoute, /\bdepartment\b/i);
+  assert.match(requestRoute, /d\.name AS department/);
 });
