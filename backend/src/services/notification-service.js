@@ -9,7 +9,7 @@ import {
   VALID_NOTIFICATION_SQL
 } from '../lib/notification-reads.js';
 
-export const NOTIFICATION_TYPES = ['error', 'warning', 'success', 'information'];
+export const NOTIFICATION_TYPES = ['error', 'warning', 'success', 'information', 'stock_issuance'];
 
 const WARNING_CATEGORIES = new Set([
   'warning', 'low_stock', 'zero_stock', 'stock_shortage', 'overdue', 'deadline'
@@ -43,6 +43,7 @@ export function normalizeNotificationType(value, fallback = 'information') {
 // still need to render with a sensible severity in the centralized UI.
 export function typeForCategory(category) {
   const value = String(category || '').toLowerCase();
+  if (value === 'stock_issuance') return 'stock_issuance';
   if (ERROR_CATEGORIES.has(value)) return 'error';
   if (WARNING_CATEGORIES.has(value)) return 'warning';
   if (SUCCESS_CATEGORIES.has(value)) return 'success';
@@ -71,13 +72,13 @@ export function safeActionUrl(value) {
 
 export function prepareNotification(input = {}) {
   const title = text(input.title, LIMITS.title);
-  const body = text(input.body ?? input.message, LIMITS.body);
+  const category = text(input.category, LIMITS.category) || 'general';
+  const body = text(input.body ?? input.message, category === 'stock_issuance' ? 10000 : LIMITS.body);
   if (!title || !body) {
     const error = new Error('A notification title and message are required.');
     error.status = 400;
     throw error;
   }
-  const category = text(input.category, LIMITS.category) || 'general';
   return {
     userId: Number.isInteger(Number(input.userId)) && Number(input.userId) > 0 ? Number(input.userId) : null,
     title,
@@ -180,6 +181,7 @@ export function normalizeNotificationFilter(value) {
   if (filter === 'errors') return 'error';
   if (filter === 'warnings') return 'warning';
   if (filter === 'successes') return 'success';
+  if (filter === 'stock issuance' || filter === 'stock issuance notifications') return 'stock_issuance';
   return FILTERS.has(filter) ? filter : 'all';
 }
 
@@ -228,7 +230,8 @@ export async function countNotifications(connection, userId) {
        COALESCE(SUM(CASE WHEN n.notification_type = 'error' THEN 1 ELSE 0 END), 0) AS error,
        COALESCE(SUM(CASE WHEN n.notification_type = 'warning' THEN 1 ELSE 0 END), 0) AS warning,
        COALESCE(SUM(CASE WHEN n.notification_type = 'success' THEN 1 ELSE 0 END), 0) AS success,
-       COALESCE(SUM(CASE WHEN n.notification_type = 'information' THEN 1 ELSE 0 END), 0) AS information
+       COALESCE(SUM(CASE WHEN n.notification_type = 'information' THEN 1 ELSE 0 END), 0) AS information,
+       COALESCE(SUM(CASE WHEN n.notification_type = 'stock_issuance' THEN 1 ELSE 0 END), 0) AS stock_issuance
       ${NOTIFICATION_JOIN}
       WHERE (n.user_id = ? OR n.user_id IS NULL) AND ${VALID_NOTIFICATION_SQL}`,
     [userId, userId, userId]
@@ -239,7 +242,8 @@ export async function countNotifications(connection, userId) {
     error: Number(row?.error) || 0,
     warning: Number(row?.warning) || 0,
     success: Number(row?.success) || 0,
-    information: Number(row?.information) || 0
+    information: Number(row?.information) || 0,
+    stock_issuance: Number(row?.stock_issuance) || 0
   };
 }
 

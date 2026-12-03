@@ -36,6 +36,93 @@ function normalizeDetail(response) {
   return response?.purchaseOrder || response?.order || response || {};
 }
 
+function DeliveryHandoffModal({ order, stockKeepers, busy, onClose, onSubmit }) {
+  const [deliveryLocation, setDeliveryLocation] = useState('');
+  const [deliveryDate, setDeliveryDate] = useState(dateInputValue(order.deliveryDate) || TODAY);
+  const [assignedStockkeeperId, setAssignedStockkeeperId] = useState(String(stockKeepers[0]?.id || ''));
+  const [message, setMessage] = useState('');
+  const lines = order.items || order.lines || [];
+  const [categories, setCategories] = useState(() => Object.fromEntries(lines.map((line) => [
+    String(line.purchaseOrderItemId || line.id),
+    line.category || ''
+  ])));
+
+  function submit(event) {
+    event.preventDefault();
+    void onSubmit({
+      deliveryLocation,
+      deliveryDate,
+      assignedStockkeeperId: Number(assignedStockkeeperId),
+      message,
+      itemCategories: lines.map((line) => ({
+        purchaseOrderItemId: Number(line.purchaseOrderItemId || line.id),
+        category: categories[String(line.purchaseOrderItemId || line.id)] || ''
+      }))
+    });
+  }
+
+  return <Modal title={`Send purchase order to supplier · ${order.reference}`} size="xl" onClose={onClose}>
+    <form onSubmit={submit} className="space-y-4 text-xs text-black">
+      <p className="rounded-lg border border-subtle bg-white p-3">
+        The signed Purchase Order and this delivery information will be sent to the assigned Stock Keeper for acknowledgement and physical receiving.
+      </p>
+      <div className="grid gap-2 rounded-lg border border-subtle bg-white p-3 sm:grid-cols-2">
+        <p><strong>Supplier:</strong> {order.supplier || '—'}</p>
+        <p><strong>Contact:</strong> {order.supplierContact || 'Not recorded'}</p>
+        <p><strong>Email / phone:</strong> {order.supplierEmail || '—'}{order.supplierPhone ? ` · ${order.supplierPhone}` : ''}</p>
+        <p><strong>Supplier address:</strong> {order.supplierAddress || 'Not recorded'}</p>
+        <p><strong>Procurement officer:</strong> {order.createdByName || order.procurementOfficer || 'Current user'}</p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block font-bold">Expected delivery date
+          <input type="date" required value={deliveryDate} onChange={(event) => setDeliveryDate(event.target.value)} className="field mt-1" />
+        </label>
+        <label className="block font-bold">Delivery location / receiving store
+          <input required maxLength={500} value={deliveryLocation} onChange={(event) => setDeliveryLocation(event.target.value)}
+            className="field mt-1" placeholder="Store or delivery location" />
+        </label>
+        <label className="block font-bold sm:col-span-2">Assigned Stock Keeper
+          <select required value={assignedStockkeeperId} onChange={(event) => setAssignedStockkeeperId(event.target.value)} className="field mt-1">
+            <option value="">Select Stock Keeper</option>
+            {stockKeepers.map((keeper) => <option key={keeper.id} value={keeper.id}>{keeper.name}</option>)}
+          </select>
+        </label>
+        <label className="block font-bold sm:col-span-2">Procurement remarks
+          <textarea maxLength={1000} value={message} onChange={(event) => setMessage(event.target.value)}
+            className="field mt-1 min-h-20" placeholder="Optional delivery instructions or remarks" />
+        </label>
+      </div>
+      <div className="rounded-lg border border-subtle bg-white p-3">
+        <h3 className="mb-2 font-extrabold">Purchase order items</h3>
+        {lines.length ? <div className="space-y-2">
+          {lines.map((line) => {
+            const id = String(line.purchaseOrderItemId || line.id);
+            return <div key={id} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_12rem] sm:items-center">
+              <p><strong>{line.itemName || line.name}</strong> · {line.quantity} {line.unit || 'unit'}
+                {line.description ? <span className="block text-[10px]">{line.description}</span> : null}
+              </p>
+              <label className="font-bold">Category
+                <input maxLength={100} value={categories[id] || ''} onChange={(event) => setCategories({
+                  ...categories, [id]: event.target.value
+                })} className="field mt-1" placeholder="Enter item category" />
+              </label>
+            </div>;
+          })}
+        </div> : <p>The Purchase Order item list will be shown to the Stock Keeper.</p>}
+      </div>
+      {!stockKeepers.length && <p role="alert" className="rounded-lg border border-neutral-300 bg-white p-3">
+        No active Stock Keeper is assigned to this department. The Purchase Order cannot be handed off.
+      </p>}
+      <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-3">
+        <button type="button" onClick={onClose} className="rounded-lg border border-brand bg-white px-4 py-2 font-bold text-black">Cancel</button>
+        <button type="submit" disabled={busy || !stockKeepers.length} className="rounded-lg bg-reference px-4 py-2 font-bold text-black hover:brightness-95">
+          {busy ? 'Sending…' : 'Send to supplier and Stock Keeper'}
+        </button>
+      </div>
+    </form>
+  </Modal>;
+}
+
 // MySQL DATE values arrive as ISO timestamps, while <input type="date"> only
 // accepts YYYY-MM-DD. Without this conversion the edit form silently clears
 // the delivery date and blocks saving.
@@ -601,7 +688,7 @@ export default function PurchaseOrdersPage({
   orders = [], rfqs = [], items = [], suppliers = [], user = {}, requisition = null,
   query = {}, navigate, onCreate, onDecision, onReceive, getPurchaseOrder, updatePurchaseOrder,
   loadApprovers, onLoadCommitteeRecommendations, onLoadQuotes, onSendForApproval, onRevokeApproval,
-  sendPurchaseOrderToSupplier, onSaveSignatures
+  sendPurchaseOrderToSupplier, getPurchaseOrderStockKeepers, onSaveSignatures
 }) {
   const [creating, setCreating] = useState(false);
   const [poSelection, setPoSelection] = useState(null);
@@ -609,6 +696,8 @@ export default function PurchaseOrdersPage({
   const [recommendationDetail, setRecommendationDetail] = useState(null);
   const [receiving, setReceiving] = useState(null);
   const [sendOrder, setSendOrder] = useState(null);
+  const [deliveryOrder, setDeliveryOrder] = useState(null);
+  const [deliveryStockkeepers, setDeliveryStockkeepers] = useState([]);
   const [sendBusy, setSendBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -828,8 +917,28 @@ export default function PurchaseOrdersPage({
   }
 
   async function emailPurchaseOrder(order) {
-    try { await sendOfficialPurchaseOrder(order); }
-    catch (exception) { setError(exception.message || 'The purchase order could not be sent.'); }
+    const id = Number(order?.id);
+    if (!Number.isInteger(id) || id < 1) return setError('Save the Purchase Order before sending it to the supplier.');
+    setSendBusy(true); setError(''); setNotice('');
+    try {
+      const [purchaseOrderResult, keeperResult] = await Promise.all([
+        getPurchaseOrder ? getPurchaseOrder(id) : Promise.resolve(order),
+        getPurchaseOrderStockKeepers ? getPurchaseOrderStockKeepers(id) : Promise.resolve({ stockkeepers: [] })
+      ]);
+      setDeliveryStockkeepers(keeperResult.stockkeepers || []);
+      setDeliveryOrder(normalizeDetail(purchaseOrderResult));
+    } catch (exception) {
+      setError(exception.message || 'Purchase order delivery information could not be loaded.');
+    } finally { setSendBusy(false); }
+  }
+
+  async function submitDeliveryHandoff(payload) {
+    try {
+      await sendOfficialPurchaseOrder(deliveryOrder, payload);
+      setDeliveryOrder(null);
+    } catch (exception) {
+      setError(exception.message || 'The purchase order could not be sent.');
+    }
   }
 
   async function saveAndSend(order, payload) {
@@ -987,6 +1096,9 @@ export default function PurchaseOrdersPage({
       onSendIntent={async (preview) => { setNotice(''); await prepareSupplierRequest(preview); }} />}
     {receiving && <ReceiptForm order={receiving} items={items} onClose={() => setReceiving(null)} onSubmit={onReceive} />}
     {sendOrder && <SendForApprovalModal order={sendOrder} loadApprovers={loadApprovers} onSend={saveAndSend} onClose={closeSendModal} />}
+    {deliveryOrder && <DeliveryHandoffModal key={deliveryOrder.id} order={deliveryOrder}
+      stockKeepers={deliveryStockkeepers} busy={sendBusy}
+      onClose={() => setDeliveryOrder(null)} onSubmit={submitDeliveryHandoff} />}
 
     {recommendationDetail && <RecommendedSupplierDetail entry={recommendationDetail} canCreate={canCreate}
       onClose={() => setRecommendationDetail(null)} onViewPurchaseOrder={viewRecommendedPurchaseOrder}

@@ -3,6 +3,7 @@ const REQUEST_TIMEOUT_MS = 20000;
 
 let apiErrorHandler = null;
 let apiSuccessHandler = null;
+let apiAuthExpiredHandler = null;
 
 // The notification provider registers these once at the root. Keeping them as
 // module-level callbacks avoids a circular import between the API client and
@@ -13,6 +14,10 @@ export function setApiErrorHandler(handler) {
 
 export function setApiSuccessHandler(handler) {
   apiSuccessHandler = typeof handler === 'function' ? handler : null;
+}
+
+export function setApiAuthExpiredHandler(handler) {
+  apiAuthExpiredHandler = typeof handler === 'function' ? handler : null;
 }
 
 function authHeaders(options) {
@@ -80,10 +85,12 @@ async function fetchApi(path, options = {}) {
 }
 
 function handleFailure(response, data, path, method, options = {}) {
+  const hadSession = response.status === 401 && Boolean(localStorage.getItem('pims-token'));
   if (response.status === 401) localStorage.removeItem('pims-token');
   const message = data?.message || `Request failed (${response.status}).`;
   const error = apiError(message, response.status, data, path, method);
   error.requestId = data?.requestId || response.headers.get('X-Request-ID') || '';
+  if (hadSession && typeof apiAuthExpiredHandler === 'function') apiAuthExpiredHandler(error);
   reportError(error, options);
   throw error;
 }

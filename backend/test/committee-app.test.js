@@ -272,6 +272,20 @@ after(async () => {
     await pool.execute(`DELETE FROM requisitions WHERE id IN (${placeholders})`, createdRequisitionIds);
   }
   if (createdItemIds.length) {
+    const [linkedReceipts] = await pool.execute(
+      `SELECT DISTINCT goods_receipt_id AS id FROM goods_receipt_items
+       WHERE item_id IN (${createdItemIds.map(() => '?').join(',')})`,
+      createdItemIds
+    );
+    const receiptIds = linkedReceipts.map((receipt) => Number(receipt.id));
+    if (receiptIds.length) {
+      const placeholders = receiptIds.map(() => '?').join(',');
+      await pool.execute(
+        `DELETE FROM audit_logs WHERE entity_type = 'goods_receipt' AND entity_id IN (${placeholders})`,
+        receiptIds.map(String)
+      );
+      await pool.execute(`DELETE FROM goods_receipts WHERE id IN (${placeholders})`, receiptIds);
+    }
     await pool.execute(`DELETE FROM items WHERE id IN (${createdItemIds.map(() => '?').join(',')})`, createdItemIds);
   }
   if (createdUserIds.length) {
@@ -419,7 +433,8 @@ test('Stock Keeper records stock-in, authorized partial issues, adjustments, and
     method: 'POST', user: users.stockkeeper,
     body: {
       itemId: item.id, storeRequestId: issueRequest.id, quantity: 5,
-      referenceNo: `QA-OUT-${Date.now()}`, idempotencyKey: stockOutKey
+      referenceNo: `QA-OUT-${Date.now()}`, idempotencyKey: stockOutKey,
+      date: '2026-11-18', comments: 'Remaining quantities will be issued after replenishment.'
     }
   });
   assert.equal(stockOut.response.status, 201, stockOut.data.message);
@@ -441,7 +456,8 @@ test('Stock Keeper records stock-in, authorized partial issues, adjustments, and
     method: 'POST', user: users.stockkeeper,
     body: {
       itemId: item.id, storeRequestId: issueRequest.id, quantity: 10,
-      idempotencyKey: `qa-stock-out-second-${Date.now()}`
+      idempotencyKey: `qa-stock-out-second-${Date.now()}`,
+      date: '2026-11-18', comments: 'Five units remain outstanding.'
     }
   });
   assert.equal(secondIssue.response.status, 201);
@@ -464,7 +480,7 @@ test('Stock Keeper records stock-in, authorized partial issues, adjustments, and
     method: 'POST', user: users.stockkeeper,
     body: {
       itemId: item.id, storeRequestId: issueRequest.id, quantity: 5,
-      idempotencyKey: `qa-stock-out-final-${Date.now()}`
+      idempotencyKey: `qa-stock-out-final-${Date.now()}`, date: '2026-11-18'
     }
   });
   assert.equal(finalIssue.response.status, 201);
@@ -983,7 +999,7 @@ test('requester can submit a request without a budget code', async () => {
   assert.equal(detail.data.requisition.total, 80);
 });
 
-test('supervisor approval forwards the request to Procurement in one action', async () => {
+test('supervisor approval requires an explicit Procurement forwarding decision', async () => {
   const attachmentData = Buffer.from('Forwarded supporting document').toString('base64');
   const created = await submitRequest(users.requesterA, 'FORWARD', {
     attachments: [{ fileName: 'forwarded.txt', mimeType: 'text/plain', data: attachmentData }]
@@ -1001,27 +1017,34 @@ test('supervisor approval forwards the request to Procurement in one action', as
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve' }
   });
   assert.equal(decided.response.status, 200, decided.data.message);
-  assert.equal(decided.data.status, 'Forwarded to Procurement');
-  assert.ok(decided.data.forwardedAt, 'approval must stamp the Procurement hand-off');
+  assert.equal(decided.data.status, 'Approved by Supervisor');
+  assert.equal(decided.data.forwardedAt, null, 'approval alone must not route the request');
+
+  const approvalDetail = await request(`/portal/requester/requisitions/${id}`, { user: users.requesterA });
+  assert.equal(approvalDetail.data.requisition.status, 'Approved by Supervisor');
+  assert.ok(approvalDetail.data.requisition.activity.some((entry) => entry.action === 'approved_by_supervisor'));
+  assert.ok(!approvalDetail.data.requisition.activity.some((entry) => entry.action === 'forwarded_to_procurement'));
+
+  const forwarded = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorA,
+    body: { destination: 'Procurement', comments: 'Approved for purchasing' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
+  assert.equal(forwarded.data.status, 'Forwarded to Procurement');
+  assert.ok(forwarded.data.forwardedBySupervisor);
 
   const [suppliers] = await pool.execute("SELECT id FROM suppliers WHERE status = 'Active' ORDER BY id LIMIT 2");
   assert.equal(suppliers.length, 2);
 
-  const approverDetail = await request(`/portal/requester/requisitions/${id}`, { user: users.requesterA });
-  assert.equal(approverDetail.data.requisition.status, 'Forwarded to Procurement');
-  assert.ok(approverDetail.data.requisition.activity.some((entry) => entry.action === 'approved_by_supervisor'));
-  assert.ok(approverDetail.data.requisition.activity.some((entry) => entry.action === 'forwarded_to_procurement'));
-
   // A Supervisor from a different Department cannot touch this request.
-  const wrongDepartment = await request(`/portal/supervisor/requisitions/${id}/forward`, {
-    method: 'POST', user: users.supervisorB, body: {}
+  const wrongDepartment = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorB, body: { destination: 'Procurement' }
   });
   assert.equal(wrongDepartment.response.status, 404);
 
-  // The legacy endpoint is now single-use only for records that were already
-  // forwarded, so a second forward attempt must still be rejected.
-  const duplicate = await request(`/portal/supervisor/requisitions/${id}/forward`, {
-    method: 'POST', user: users.supervisorA, body: {}
+  // A repeated route attempt must still be rejected.
+  const duplicate = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorA, body: { destination: 'Procurement' }
   });
   assert.equal(duplicate.response.status, 409);
 
@@ -1266,6 +1289,10 @@ test('supervisor decision filters and activity include status transitions', asyn
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve', reason: '' }
   });
   assert.equal(decided.response.status, 200);
+  const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
+    method: 'POST', user: users.supervisorA, body: { destination: 'Procurement' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
 
   const filtered = await request('/portal/supervisor/requisitions?hasDecision=1&status=Forwarded%20to%20Procurement', {
     user: users.supervisorA
@@ -1733,7 +1760,10 @@ test('purchase orders stay linked to their original department request', async (
     method: 'POST', user: supervisor, body: { decision: 'Approve' }
   });
   assert.equal(approved.response.status, 200, approved.data.message);
-  assert.ok(approved.data.forwardedAt);
+  const forwarded = await request(`/portal/supervisor/requisitions/${requisitionId}/route`, {
+    method: 'POST', user: supervisor, body: { destination: 'Procurement' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
 
   const supplierName = `QA PO Supplier ${stamp}`;
   const supplierResponse = await request('/suppliers', {
@@ -1824,7 +1854,10 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       method: 'POST', user: emailSupervisor, body: { decision: 'Approve' }
     });
     assert.equal(approved.response.status, 200, approved.data.message);
-    assert.ok(approved.data.forwardedAt);
+    const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
+      method: 'POST', user: emailSupervisor, body: { destination: 'Procurement' }
+    });
+    assert.equal(forwarded.response.status, 200, forwarded.data.message);
     return created.data;
   }
 

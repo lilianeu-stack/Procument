@@ -1,0 +1,1049 @@
+import { randomBytes } from 'node:crypto';
+import { Router } from 'express';
+import pool from '../config/db.js';
+import { createNotification, writeAudit } from '../lib/events.js';
+import { allowRoles } from '../middleware/auth.js';
+import { createMessage } from '../services/message-service.js';
+
+const router = Router();
+const FINANCE_ROLES = ['finance'];
+const PETTY_CASH_ROLES = ['petty_cash'];
+const DOCUMENT_TYPES = new Set([
+  'application/pdf', 'text/plain', 'text/csv', 'image/png', 'image/jpeg', 'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+]);
+const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
+
+function httpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function id(value) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function text(value, limit = 1000) {
+  return String(value ?? '').trim().slice(0, limit);
+}
+
+function moneyCents(value, label = 'Amount') {
+  const raw = String(value ?? '').trim();
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) throw httpError(400, `${label} must be a positive amount with up to two decimal places.`);
+  const cents = Math.round(Number(raw) * 100);
+  if (!Number.isSafeInteger(cents) || cents <= 0) throw httpError(400, `${label} must be greater than zero.`);
+  return cents;
+}
+
+function amountFromCents(value) {
+  return (value / 100).toFixed(2);
+}
+
+function sendStoredDocument(res, document) {
+  const fileData = Buffer.from(document.fileData || []);
+  if (!fileData.length || fileData.length !== Number(document.fileSize)) {
+    return res.status(410).json({ message: 'This document is empty or incomplete. Contact Finance for a replacement.' });
+  }
+  const fileName = String(document.fileName || 'payment-document').replace(/["\\\r\n]/g, '_');
+  res.setHeader('Content-Type', document.mimeType || 'application/octet-stream');
+  res.setHeader('Content-Length', fileData.length);
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.send(fileData);
+}
+
+async function transaction(res, next, work) {
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const body = await work(connection);
+    await connection.commit();
+    return res.json(body);
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); }
+      catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    if (error.code === 'ER_DUP_ENTRY') {
+      return next(httpError(409, 'This payment reference or submission has already been recorded.'));
+    }
+    return next(error);
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+async function notifyRole(connection, role, title, body, link, key) {
+  const [recipients] = await connection.execute(
+    'SELECT id FROM users WHERE active = TRUE AND role = ?',
+    [role]
+  );
+  for (const recipient of recipients) {
+    await createNotification(connection, recipient.id, title, body, link, 'payment', {
+      module: 'Payments',
+      relatedRecordId: String(key),
+      dedupeKey: `payment:${key}:${role}:${recipient.id}:${title}`.slice(0, 191)
+    });
+  }
+}
+
+async function notifyUser(connection, userId, title, body, link, key) {
+  if (!userId) return;
+  await createNotification(connection, userId, title, body, link, 'payment', {
+    module: 'Payments',
+    relatedRecordId: String(key),
+    dedupeKey: `payment:${key}:user:${userId}:${title}`.slice(0, 191)
+  });
+}
+
+async function activity(connection, requestId, instructionId, paymentId, user, action, comments, previous, nextStatus, destination) {
+  await connection.execute(
+    `INSERT INTO payment_activity
+      (payment_request_id, instruction_id, payment_id, user_id, user_role, action, comments,
+       previous_status, new_status, destination)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [requestId, instructionId || null, paymentId || null, user?.id || null, user?.role || null,
+      action, comments || null, previous || null, nextStatus || null, destination || null]
+  );
+}
+
+async function requestById(connection, requestId, lock = false) {
+  const [rows] = await connection.execute(
+    `SELECT pr.id, pr.reference, pr.requisition_id AS requisitionId, pr.original_document_ref AS originalDocumentRef,
+       pr.department_id AS departmentId, pr.requester_id AS requesterId, pr.supervisor_id AS supervisorId,
+       pr.hod_id AS hodId, pr.title, pr.purpose, pr.amount, pr.amount_paid AS amountPaid,
+       pr.currency, pr.required_payment_date AS requiredPaymentDate, pr.supplier_id AS supplierId,
+       pr.supplier_name AS supplierName, pr.recipient_name AS recipientName, pr.status,
+       pr.finance_decision AS financeDecision, pr.finance_decision_at AS financeDecisionAt,
+       pr.finance_decided_by AS financeDecidedBy, pr.finance_reason AS financeReason,
+       pr.payment_method AS paymentMethod, pr.payment_method_selected_by AS paymentMethodSelectedBy,
+       pr.forwarded_to_petty_cash_at AS forwardedToPettyCashAt,
+       r.reference AS requisitionReference, r.title AS requisitionTitle, r.status AS requisitionStatus,
+       r.hod_decision AS hodDecision, r.hod_decision_at AS hodDecisionAt,
+       r.hod_comments AS hodComments, r.hod_rejection_reason AS hodRejectionReason,
+       r.finance_review_status AS financeReviewStatus, r.finance_reviewed_at AS financeReviewedAt,
+       r.finance_notes AS financeNotes,
+       r.justification, r.required_by AS requisitionRequiredBy, r.hod_destination AS hodDestination,
+       r.finance_forwarded_at AS financeForwardedAt,
+       d.name AS department, requester.name AS requesterName, supervisor.name AS supervisorName,
+       hod.name AS hodName, finance.name AS financeName, i.id AS instructionId,
+       pettyForwarder.name AS forwardedByName,
+       i.reference AS instructionReference, i.status AS instructionStatus,
+       i.forwarded_at AS instructionForwardedAt, i.accepted_at AS instructionAcceptedAt,
+       COALESCE((SELECT SUM(pay.amount) FROM petty_cash_payments pay
+          JOIN petty_cash_instructions pi ON pi.id = pay.instruction_id
+         WHERE pi.payment_request_id = pr.id), 0) AS paidAmount
+     FROM payment_requests pr
+     LEFT JOIN requisitions r ON r.id = pr.requisition_id
+     LEFT JOIN departments d ON d.id = pr.department_id
+     LEFT JOIN users requester ON requester.id = pr.requester_id
+     LEFT JOIN users supervisor ON supervisor.id = pr.supervisor_id
+     LEFT JOIN users hod ON hod.id = pr.hod_id
+     LEFT JOIN users finance ON finance.id = pr.finance_decided_by
+     LEFT JOIN users pettyForwarder ON pettyForwarder.id = pr.forwarded_to_petty_cash_by
+     LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
+     WHERE pr.id = ?
+     LIMIT 1`,
+    [requestId]
+  );
+  const row = rows[0];
+  if (row && lock) {
+    await connection.execute('SELECT id FROM payment_requests WHERE id = ? FOR UPDATE', [requestId]);
+    if (row.instructionId) await connection.execute('SELECT id FROM petty_cash_instructions WHERE id = ? FOR UPDATE', [row.instructionId]);
+  }
+  return row || null;
+}
+
+async function paymentDetail(connection, row) {
+  const [items] = row.requisitionId
+    ? await connection.execute(
+      `SELECT item_name AS itemName, description, quantity, unit, estimated_unit_cost AS estimatedUnitCost
+         FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+      [row.requisitionId]
+    )
+    : [[]];
+  const [documents] = await connection.execute(
+    `SELECT id, instruction_id AS instructionId, payment_id AS paymentId, document_type AS documentType,
+       file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
+     FROM payment_documents
+      WHERE payment_request_id = ? AND source_requisition_attachment_id IS NULL
+      ORDER BY created_at, id`,
+    [row.id]
+  );
+  const [sourceDocuments] = row.requisitionId
+    ? await connection.execute(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize,
+          created_at AS createdAt, TRUE AS isSourceDocument
+         FROM requisition_attachments WHERE requisition_id = ? ORDER BY created_at, id`,
+      [row.requisitionId]
+    )
+    : [[]];
+  const [payments] = row.instructionId
+    ? await connection.execute(
+      `SELECT id, amount, payment_date AS paymentDate, recipient_name AS recipientName,
+          payment_reference AS paymentReference, remarks, paid_by AS paidBy, created_at AS createdAt
+         FROM petty_cash_payments WHERE instruction_id = ? ORDER BY created_at, id`,
+      [row.instructionId]
+    )
+    : [[]];
+  const [history] = await connection.execute(
+    `SELECT pa.id, pa.action, pa.comments, pa.previous_status AS previousStatus,
+        pa.new_status AS newStatus, pa.destination, pa.created_at AS createdAt,
+        u.name AS userName, u.role AS userRole
+       FROM payment_activity pa LEFT JOIN users u ON u.id = pa.user_id
+      WHERE pa.payment_request_id = ? ORDER BY pa.created_at, pa.id`,
+    [row.id]
+  );
+  return { ...row, items, documents, sourceDocuments, payments, history };
+}
+
+function parseDocument(input, required = false) {
+  if (!input && !required) return null;
+  if (!input || typeof input !== 'object') throw httpError(400, 'Attach the payment proof document.');
+  const fileName = text(input.fileName || input.name, 255);
+  const mimeType = text(input.mimeType || input.type, 150).toLowerCase();
+  const encoded = String(input.data || '').replace(/^data:[^,]*;base64,/, '');
+  if (!fileName || !DOCUMENT_TYPES.has(mimeType)) throw httpError(400, 'The attached document type is not supported.');
+  if (!encoded || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw httpError(400, 'The attached document is not valid base64 data.');
+  const buffer = Buffer.from(encoded, 'base64');
+  if (!buffer.length || buffer.length > MAX_DOCUMENT_BYTES) throw httpError(400, 'The attached document must be smaller than 5 MB.');
+  return { fileName, mimeType, buffer };
+}
+
+async function assertFinanceRequest(connection, requestId, lock = false) {
+  const row = await requestById(connection, requestId, lock);
+  if (!row || row.hodDestination !== 'Finance' || !row.financeForwardedAt) {
+    throw httpError(404, 'Finance payment request not found.');
+  }
+  return row;
+}
+
+async function assertHodRequest(connection, requestId, user) {
+  const [rows] = await connection.execute(
+    `SELECT pr.id
+       FROM payment_requests pr
+       JOIN requisitions r ON r.id = pr.requisition_id
+      WHERE pr.id = ? AND r.hod_destination = 'Finance'
+        AND (pr.department_id = ?
+          OR EXISTS (SELECT 1 FROM hod_department_assignments hda
+                      WHERE hda.user_id = ? AND hda.department_id = pr.department_id))`,
+    [requestId, user.departmentId || 0, user.id]
+  );
+  if (!rows.length) throw httpError(404, 'Payment request not found.');
+  return requestById(connection, requestId);
+}
+
+router.post('/hod/requests/:id/resubmit', allowRoles('head_of_department'), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
+  const amount = text(req.body.amount, 30);
+  const recipientName = text(req.body.recipientName, 190);
+  const purpose = text(req.body.purpose, 5000);
+  const currencyCode = text(req.body.currency || 'RWF', 10).toUpperCase();
+  const comments = text(req.body.comments, 2000);
+  if (!recipientName || !purpose || !/^[A-Z]{3,10}$/.test(currencyCode)) {
+    return res.status(400).json({ message: 'Enter a recipient, purpose, and valid currency before resubmitting.' });
+  }
+  try { moneyCents(amount); } catch (error) { return res.status(400).json({ message: error.message }); }
+  return transaction(res, next, async (connection) => {
+    const row = await assertHodRequest(connection, requestId, req.user);
+    await connection.execute('SELECT id FROM payment_requests WHERE id = ? FOR UPDATE', [requestId]);
+    if (row.status !== 'Returned for Clarification') throw httpError(409, 'Only a payment request returned for clarification can be resubmitted.');
+    await connection.execute(
+      `UPDATE payment_requests SET amount = ?, currency = ?, recipient_name = ?, purpose = ?,
+          status = 'Pending Finance Review', finance_decision = NULL, finance_decision_at = NULL,
+          finance_decided_by = NULL, finance_reason = NULL, finance_comments = NULL
+        WHERE id = ?`,
+      [amount, currencyCode, recipientName, purpose, requestId]
+    );
+    if (row.requisitionId) {
+      await connection.execute(
+        `UPDATE requisitions SET status = 'HOD Approved - Sent to Finance', finance_review_status = 'Pending',
+            finance_reviewed_by = NULL, finance_reviewed_at = NULL, finance_notes = ?
+          WHERE id = ?`,
+        [comments || null, row.requisitionId]
+      );
+    }
+    await activity(connection, requestId, null, null, req.user, 'HOD resubmitted payment request',
+      comments, row.status, 'Pending Finance Review', 'Finance');
+    await writeAudit(connection, req.user.id, 'hod_payment_request_resubmitted', 'payment_request', requestId,
+      { reference: row.reference, comments }, { previousStatus: row.status, newStatus: 'Pending Finance Review' });
+    await notifyRole(connection, 'finance', 'Payment request resubmitted for review',
+      `${row.reference} was updated and resubmitted by ${req.user.name}.${comments ? ` ${comments}` : ''}`,
+      `#/finance/Payment%20Requests?request=${requestId}`, requestId);
+    return { requestId, status: 'Pending Finance Review', message: 'Payment request resubmitted to Finance.' };
+  });
+});
+
+router.get('/hod/requests', allowRoles('head_of_department'), async (req, res, next) => {
+  try {
+    const [requests] = await pool.execute(
+      `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef, pr.title,
+          pr.purpose, pr.amount, pr.amount_paid AS amountPaid, pr.currency, pr.status,
+          pr.recipient_name AS recipientName, pr.required_payment_date AS requiredPaymentDate,
+          pr.created_at AS createdAt, r.id AS requisitionId, r.reference AS requisitionReference,
+          d.name AS department, requester.name AS requesterName,
+          i.id AS instructionId, i.reference AS instructionReference, i.status AS instructionStatus,
+          COALESCE((SELECT SUM(pay.amount) FROM petty_cash_payments pay
+            JOIN petty_cash_instructions pi ON pi.id = pay.instruction_id
+           WHERE pi.payment_request_id = pr.id), 0) AS paidAmount
+         FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
+         LEFT JOIN departments d ON d.id = pr.department_id
+         LEFT JOIN users requester ON requester.id = pr.requester_id
+         LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
+        WHERE r.hod_destination = 'Finance'
+          AND (pr.department_id = ? OR EXISTS (
+            SELECT 1 FROM hod_department_assignments hda
+             WHERE hda.user_id = ? AND hda.department_id = pr.department_id))
+        ORDER BY pr.created_at DESC, pr.id DESC`,
+      [req.user.departmentId || 0, req.user.id]
+    );
+    return res.json({ requests });
+  } catch (error) { return next(error); }
+});
+
+router.get('/hod/requests/:id', allowRoles('head_of_department'), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
+  try {
+    const row = await assertHodRequest(pool, requestId, req.user);
+    return res.json({ request: await paymentDetail(pool, row) });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  try {
+    const [[stats]] = await pool.execute(
+      `SELECT COUNT(*) AS total,
+          COALESCE(SUM(pr.status IN ('Pending Finance Review','Returned for Clarification')), 0) AS pending,
+          COALESCE(SUM(pr.status = 'Finance Approved'), 0) AS approved,
+          COALESCE(SUM(pr.status IN ('Sent to Petty Cash','Pending Petty Cash Acceptance','Petty Cash Accepted','Payment in Progress','Partially Paid')), 0) AS withPettyCash,
+          COALESCE(SUM(pr.status = 'Payment Completed'), 0) AS completed,
+          COALESCE(SUM(pr.status = 'Finance Rejected'), 0) AS rejected
+         FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
+        WHERE r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL`,
+    );
+    return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  try {
+    const status = text(req.query.status, 80);
+    const search = text(req.query.search, 120);
+    const conditions = ["r.hod_destination = 'Finance'", 'r.finance_forwarded_at IS NOT NULL'];
+    const params = [];
+    if (status && status.toLowerCase() !== 'all') {
+      const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
+      if (statuses.length) {
+        conditions.push(`pr.status IN (${statuses.map(() => '?').join(',')})`);
+        params.push(...statuses);
+      }
+    }
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push('(pr.reference LIKE ? OR pr.original_document_ref LIKE ? OR pr.title LIKE ? OR pr.recipient_name LIKE ? OR d.name LIKE ?)');
+      params.push(pattern, pattern, pattern, pattern, pattern);
+    }
+    const [rows] = await pool.execute(
+      `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef,
+          pr.title, pr.purpose, pr.amount, pr.amount_paid AS amountPaid, pr.currency,
+          pr.required_payment_date AS requiredPaymentDate, pr.recipient_name AS recipientName,
+          pr.supplier_name AS supplierName, pr.status, pr.finance_decision AS financeDecision,
+          pr.finance_reason AS financeReason, pr.payment_method AS paymentMethod,
+          pr.created_at AS createdAt, pr.updated_at AS updatedAt, r.id AS requisitionId,
+          r.reference AS requisitionReference, d.name AS department,
+          requester.name AS requesterName, supervisor.name AS supervisorName, hod.name AS hodName,
+          i.id AS instructionId, i.reference AS instructionReference, i.status AS instructionStatus,
+          COALESCE((SELECT SUM(pay.amount) FROM petty_cash_payments pay
+            JOIN petty_cash_instructions pi ON pi.id = pay.instruction_id
+           WHERE pi.payment_request_id = pr.id), 0) AS paidAmount
+       FROM payment_requests pr
+       JOIN requisitions r ON r.id = pr.requisition_id
+       LEFT JOIN departments d ON d.id = pr.department_id
+       LEFT JOIN users requester ON requester.id = pr.requester_id
+       LEFT JOIN users supervisor ON supervisor.id = pr.supervisor_id
+       LEFT JOIN users hod ON hod.id = pr.hod_id
+       LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY pr.created_at DESC, pr.id DESC`,
+      params
+    );
+    return res.json({ requests: rows });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/requests/:id', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
+  try {
+    const row = await assertFinanceRequest(pool, requestId);
+    return res.json({ request: await paymentDetail(pool, row) });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/requests/:id/source-documents/:attachmentId', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  const attachmentId = id(req.params.attachmentId);
+  if (!requestId || !attachmentId) return res.status(400).json({ message: 'Invalid document identifier.' });
+  try {
+    const request = await assertFinanceRequest(pool, requestId);
+    const [rows] = await pool.execute(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, file_data AS fileData
+         FROM requisition_attachments WHERE id = ? AND requisition_id = ? LIMIT 1`,
+      [attachmentId, request.requisitionId]
+    );
+    const doc = rows[0];
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    return sendStoredDocument(res, doc);
+  } catch (error) { return next(error); }
+});
+
+router.get('/hod/requests/:id/source-documents/:attachmentId', allowRoles('head_of_department'), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  const attachmentId = id(req.params.attachmentId);
+  if (!requestId || !attachmentId) return res.status(400).json({ message: 'Invalid document identifier.' });
+  try {
+    const request = await assertHodRequest(pool, requestId, req.user);
+    const [rows] = await pool.execute(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType,
+          file_size AS fileSize, file_data AS fileData
+         FROM requisition_attachments WHERE id = ? AND requisition_id = ? LIMIT 1`,
+      [attachmentId, request.requisitionId]
+    );
+    const document = rows[0];
+    if (!document) return res.status(404).json({ message: 'Original request document not found.' });
+    return sendStoredDocument(res, document);
+  } catch (error) { return next(error); }
+});
+
+router.post('/finance/requests/:id/decision', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  const decision = text(req.body.decision, 40);
+  const reason = text(req.body.reason ?? req.body.comments, 3000);
+  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
+  if (!['Approved', 'Rejected', 'Returned for Clarification'].includes(decision)) {
+    return res.status(400).json({ message: 'Choose Approved, Rejected, or Returned for Clarification.' });
+  }
+  if (decision !== 'Approved' && !reason) return res.status(400).json({ message: 'A reason is required to reject or return a payment request.' });
+  return transaction(res, next, async (connection) => {
+    const row = await assertFinanceRequest(connection, requestId, true);
+    if (!['Pending Finance Review', 'Returned for Clarification'].includes(row.status)) {
+      throw httpError(409, 'This payment request has already received a Finance decision.');
+    }
+    const status = decision === 'Approved' ? 'Finance Approved'
+      : decision === 'Rejected' ? 'Finance Rejected' : 'Returned for Clarification';
+    await connection.execute(
+      `UPDATE payment_requests SET status = ?, finance_decision = ?, finance_decision_at = NOW(),
+          finance_decided_by = ?, finance_reason = ?, finance_comments = ? WHERE id = ?`,
+      [status, decision, req.user.id, reason || null, reason || null, requestId]
+    );
+    if (row.requisitionId) {
+      await connection.execute(
+        `UPDATE requisitions SET status = ?, finance_review_status = ?,
+            finance_reviewed_by = ?, finance_reviewed_at = NOW(), finance_notes = ?
+          WHERE id = ?`,
+        [status, decision === 'Approved' ? 'Completed' : 'Pending',
+          req.user.id, reason || null, row.requisitionId]
+      );
+    }
+    await activity(connection, requestId, null, null, req.user,
+      `Finance ${decision}`, reason, row.status, status, 'Finance');
+    await writeAudit(connection, req.user.id, `finance_payment_${decision.toLowerCase().replaceAll(' ', '_')}`,
+      'payment_request', requestId, { reference: row.reference, reason }, { previousStatus: row.status, newStatus: status });
+    const title = decision === 'Approved' ? 'Payment request approved by Finance'
+      : decision === 'Rejected' ? 'Payment request rejected by Finance' : 'Payment request returned for clarification';
+    const body = `${row.reference} (${row.originalDocumentRef || row.reference}) was ${decision.toLowerCase()} by ${req.user.name}.${reason ? ` ${reason}` : ''}`;
+    const destination = `#/hod/Payment%20Requests?request=${requestId}`;
+    await notifyUser(connection, row.hodId, title, body, destination, requestId);
+    await notifyUser(connection, row.supervisorId, title, body, `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, requestId);
+    await notifyUser(connection, row.requesterId, title, body, `#/requester/My%20Procurement%20Requests?request=${row.requisitionId}`, requestId);
+    return { requestId, status, decision };
+  });
+});
+
+router.post('/finance/requests/:id/payment-method', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  const method = text(req.body.method, 40);
+  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
+  if (method !== 'Petty Cash') return res.status(400).json({ message: 'Petty Cash is the only currently supported payment method.' });
+  return transaction(res, next, async (connection) => {
+    const row = await assertFinanceRequest(connection, requestId, true);
+    if (row.status !== 'Finance Approved') throw httpError(409, 'Only a Finance-approved request can be assigned a payment method.');
+    await connection.execute(
+      `UPDATE payment_requests SET payment_method = ?, payment_method_selected_by = ?, payment_method_selected_at = NOW()
+        WHERE id = ?`,
+      [method, req.user.id, requestId]
+    );
+    await activity(connection, requestId, null, null, req.user, 'Payment method selected', method, row.status, row.status, method);
+    await writeAudit(connection, req.user.id, 'payment_method_selected', 'payment_request', requestId,
+      { method }, { previousStatus: row.status, newStatus: row.status });
+    return { requestId, paymentMethod: method };
+  });
+});
+
+router.get('/finance/petty-cash-users', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  try {
+    const [users] = await pool.execute(
+      `SELECT id, name, email FROM users
+        WHERE role = 'petty_cash' AND active = TRUE ORDER BY name, id`
+    );
+    return res.json({ users });
+  } catch (error) { return next(error); }
+});
+
+router.post('/finance/requests/:id/forward', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  const requestId = id(req.params.id);
+  const assignedTo = id(req.body.assignedUserId);
+  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
+  if (!assignedTo) return res.status(400).json({ message: 'Assign this payment instruction to a Petty Cash officer.' });
+  return transaction(res, next, async (connection) => {
+    const row = await assertFinanceRequest(connection, requestId, true);
+    if (row.status !== 'Finance Approved' || row.paymentMethod !== 'Petty Cash') {
+      throw httpError(409, 'Approve the request and select Petty Cash before forwarding it.');
+    }
+    const [[assignee]] = await connection.execute(
+      `SELECT id, name FROM users WHERE id = ? AND role = 'petty_cash' AND active = TRUE`,
+      [assignedTo]
+    );
+    if (!assignee) throw httpError(400, 'The selected Petty Cash officer is not active or authorized.');
+    const amountCents = moneyCents(row.amount, 'Payment amount');
+    const instructionReference = `PCI-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+    const [existingInstructions] = await connection.execute(
+      'SELECT id, reference, status FROM petty_cash_instructions WHERE payment_request_id = ? FOR UPDATE',
+      [requestId]
+    );
+    let instructionId;
+    let effectiveReference = instructionReference;
+    if (existingInstructions[0]) {
+      if (existingInstructions[0].status !== 'Clarification Requested') {
+        throw httpError(409, 'A Petty Cash instruction already exists for this request.');
+      }
+      instructionId = Number(existingInstructions[0].id);
+      effectiveReference = existingInstructions[0].reference;
+      await connection.execute(
+        `UPDATE petty_cash_instructions SET amount = ?, currency = ?, required_payment_date = ?,
+            recipient_name = ?, purpose = ?, status = 'Pending', forwarded_by = ?, assigned_to = ?, forwarded_at = NOW(),
+            accepted_by = NULL, accepted_at = NULL, rejected_by = NULL, rejected_at = NULL,
+            rejection_reason = NULL WHERE id = ?`,
+        [amountFromCents(amountCents), row.currency, row.requiredPaymentDate,
+          row.recipientName, row.purpose, req.user.id, assignedTo, instructionId]
+      );
+    } else {
+      const [result] = await connection.execute(
+        `INSERT INTO petty_cash_instructions
+          (reference, payment_request_id, requisition_id, department_id, amount, currency,
+           required_payment_date, recipient_name, purpose, status, forwarded_by, assigned_to)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`,
+        [instructionReference, requestId, row.requisitionId, row.departmentId, amountFromCents(amountCents),
+          row.currency, row.requiredPaymentDate, row.recipientName, row.purpose, req.user.id, assignedTo]
+      );
+      instructionId = Number(result.insertId);
+    }
+    await connection.execute(`UPDATE payment_requests
+      SET status = 'Pending Petty Cash Acceptance', forwarded_to_petty_cash_by = ?, forwarded_to_petty_cash_at = NOW()
+      WHERE id = ?`, [req.user.id, requestId]);
+    if (row.requisitionId) {
+      await connection.execute(`UPDATE requisitions SET status = 'Pending Petty Cash Acceptance' WHERE id = ?`, [row.requisitionId]);
+    }
+    await activity(connection, requestId, instructionId, null, req.user,
+      'Forwarded to Petty Cash', null, row.status, 'Pending Petty Cash Acceptance', 'Petty Cash');
+    await writeAudit(connection, req.user.id, 'payment_forwarded_to_petty_cash', 'payment_request', requestId,
+      { reference: row.reference, instructionReference: effectiveReference }, { previousStatus: row.status, newStatus: 'Pending Petty Cash Acceptance' });
+    await notifyUser(connection, assignedTo, 'New Petty Cash payment instruction',
+      `${effectiveReference} is ready for acceptance. Payment ${row.reference} is for ${row.recipientName || row.department || 'the stated recipient'}.`,
+      `#/petty-cash/Instructions?instruction=${instructionId}`, `${instructionId}-${Date.now()}`);
+    const trackingBody = `${row.reference} was forwarded to ${assignee.name} in Petty Cash for processing.`;
+    await notifyUser(connection, row.hodId, 'Payment instruction sent to Petty Cash', trackingBody,
+      `#/hod/Payment%20Requests?request=${requestId}`, requestId);
+    await notifyUser(connection, row.supervisorId, 'Payment instruction sent to Petty Cash', trackingBody,
+      `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, requestId);
+    return { requestId, instructionId, instructionReference: effectiveReference, status: 'Pending Petty Cash Acceptance' };
+  });
+});
+
+router.get('/finance/documents', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
+  try {
+    const [requests] = await pool.execute(
+      `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef,
+          pr.title, pr.status, pr.amount, pr.currency, pr.created_at AS createdAt,
+          d.name AS department, r.id AS requisitionId
+       FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
+       LEFT JOIN departments d ON d.id = pr.department_id
+       WHERE r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL
+       ORDER BY pr.created_at DESC`
+    );
+    const [purchaseOrders] = await pool.execute(
+      `SELECT po.id, po.reference, po.total AS amount, po.status, po.created_at AS createdAt,
+          s.name AS supplierName, 'Purchase Order' AS documentType
+         FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
+        ORDER BY po.created_at DESC LIMIT 200`
+    );
+    const [invoices] = await pool.execute(
+      `SELECT i.id, i.reference, i.amount, i.status, i.invoice_date AS invoiceDate,
+          i.due_date AS dueDate, po.reference AS purchaseOrderReference, s.name AS supplierName,
+          'Invoice' AS documentType
+         FROM invoices i JOIN purchase_orders po ON po.id = i.purchase_order_id
+         JOIN suppliers s ON s.id = po.supplier_id
+        ORDER BY i.created_at DESC LIMIT 200`
+    );
+    return res.json({ paymentRequests: requests, purchaseOrders, invoices });
+  } catch (error) { return next(error); }
+});
+
+async function pettyInstruction(connection, instructionId, userId, lock = false) {
+  const [rows] = await connection.execute(
+    `SELECT i.id, i.reference AS instructionReference, i.payment_request_id AS paymentRequestId,
+        i.requisition_id AS requisitionId, i.department_id AS departmentId, i.amount,
+        i.currency, i.required_payment_date AS requiredPaymentDate, i.recipient_name AS recipientName,
+        i.purpose, i.status AS instructionStatus, i.forwarded_by AS forwardedBy,
+        i.forwarded_at AS forwardedAt, i.accepted_by AS acceptedBy, i.accepted_at AS acceptedAt,
+        i.rejection_reason AS rejectionReason, pr.reference AS paymentReference,
+        pr.original_document_ref AS originalDocumentRef, pr.title, pr.status AS paymentStatus,
+        pr.amount_paid AS amountPaid, pr.requester_id AS requesterId, pr.supervisor_id AS supervisorId,
+        pr.hod_id AS hodId, pr.department_id AS paymentDepartmentId, pr.finance_decided_by AS financeId,
+        pr.finance_decision AS financeDecision, pr.finance_decision_at AS financeDecisionAt,
+        pr.finance_reason AS financeReason, pr.created_at AS receivedAt,
+        r.reference AS requisitionReference, r.hod_decision AS hodDecision,
+        r.hod_decision_at AS hodDecisionAt, r.hod_comments AS hodComments,
+        r.hod_rejection_reason AS hodRejectionReason, r.hod_destination AS hodDestination,
+        r.finance_review_status AS financeReviewStatus, r.finance_reviewed_at AS financeReviewedAt,
+        r.finance_notes AS financeNotes,
+        i.assigned_to AS assignedTo,
+        d.name AS department, requester.name AS requesterName, finance.name AS financeName,
+        finance.active AS financeActive, hod.name AS hodName, forwarder.name AS forwardedByName,
+        COALESCE((SELECT SUM(p.amount) FROM petty_cash_payments p WHERE p.instruction_id = i.id), 0) AS paidAmount
+       FROM petty_cash_instructions i
+       JOIN payment_requests pr ON pr.id = i.payment_request_id
+       LEFT JOIN requisitions r ON r.id = pr.requisition_id
+       LEFT JOIN departments d ON d.id = i.department_id
+       LEFT JOIN users requester ON requester.id = pr.requester_id
+       LEFT JOIN users finance ON finance.id = pr.finance_decided_by
+       LEFT JOIN users hod ON hod.id = r.hod_id
+       LEFT JOIN users forwarder ON forwarder.id = i.forwarded_by
+      WHERE i.id = ? AND i.assigned_to = ?`,
+    [instructionId, userId]
+  );
+  const row = rows[0];
+  if (row && lock) {
+    await connection.execute('SELECT id FROM petty_cash_instructions WHERE id = ? FOR UPDATE', [instructionId]);
+    await connection.execute('SELECT id FROM payment_requests WHERE id = ? FOR UPDATE', [row.paymentRequestId]);
+  }
+  return row || null;
+}
+
+async function pettyDetail(connection, row) {
+  const [documents] = await connection.execute(
+    `SELECT id, payment_id AS paymentId, document_type AS documentType, file_name AS fileName,
+        mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
+       FROM payment_documents
+        WHERE instruction_id = ? AND source_requisition_attachment_id IS NULL
+        ORDER BY created_at, id`,
+    [row.id]
+  );
+  const [sourceDocuments] = row.requisitionId
+    ? await connection.execute(
+      `SELECT a.id, a.file_name AS fileName, a.mime_type AS mimeType, a.file_size AS fileSize,
+          a.created_at AS createdAt, uploader.name AS uploadedByName, TRUE AS isSourceDocument
+         FROM requisition_attachments a
+         LEFT JOIN users uploader ON uploader.id = a.uploader_id
+        WHERE a.requisition_id = ? ORDER BY a.created_at, a.id`,
+      [row.requisitionId]
+    )
+    : [[]];
+  const [payments] = await connection.execute(
+    `SELECT p.id, p.amount, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+        p.payment_reference AS paymentReference, p.remarks, u.name AS paidByName,
+        p.created_at AS createdAt
+       FROM petty_cash_payments p JOIN users u ON u.id = p.paid_by
+      WHERE p.instruction_id = ? ORDER BY p.created_at, p.id`,
+    [row.id]
+  );
+  const [history] = await connection.execute(
+    `SELECT pa.id, pa.action, pa.comments, pa.previous_status AS previousStatus,
+        pa.new_status AS newStatus, pa.created_at AS createdAt, u.name AS userName, u.role AS userRole
+       FROM payment_activity pa LEFT JOIN users u ON u.id = pa.user_id
+      WHERE pa.instruction_id = ? ORDER BY pa.created_at, pa.id`,
+    [row.id]
+  );
+  return { ...row, documents, sourceDocuments, payments, history };
+}
+
+router.get('/petty-cash/summary', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  try {
+    const [[stats]] = await pool.execute(
+      `SELECT COUNT(*) AS total,
+          COALESCE(SUM(i.status = 'Pending'), 0) AS pendingAcceptance,
+          COALESCE(SUM(i.status IN ('Accepted','In Progress')), 0) AS readyToPay,
+          COALESCE(SUM(i.status = 'Partially Paid'), 0) AS partiallyPaid,
+          COALESCE(SUM(i.status = 'Completed'), 0) AS completed
+         FROM petty_cash_instructions i WHERE i.assigned_to = ?`,
+      [req.user.id]
+    );
+    return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/instructions', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  try {
+    const status = text(req.query.status, 60);
+    const search = text(req.query.search, 120);
+    const conditions = ['i.assigned_to = ?'];
+    const params = [req.user.id];
+    if (status && status.toLowerCase() !== 'all') {
+      const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
+      if (statuses.length) {
+        conditions.push(`i.status IN (${statuses.map(() => '?').join(',')})`);
+        params.push(...statuses);
+      }
+    }
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push('(i.reference LIKE ? OR pr.reference LIKE ? OR pr.original_document_ref LIKE ? OR pr.title LIKE ? OR i.recipient_name LIKE ? OR d.name LIKE ? OR requester.name LIKE ?)');
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+    }
+    const [rows] = await pool.execute(
+      `SELECT i.id, i.reference AS instructionReference, i.payment_request_id AS paymentRequestId,
+          i.amount, i.currency, i.required_payment_date AS requiredPaymentDate,
+          i.recipient_name AS recipientName, i.purpose, i.status AS instructionStatus,
+          i.forwarded_at AS forwardedAt, pr.reference AS paymentReference,
+          pr.original_document_ref AS originalDocumentRef, pr.title, pr.created_at AS receivedAt,
+          pr.status AS paymentStatus,
+          pr.amount_paid AS amountPaid, d.name AS department, requester.name AS requesterName,
+          finance.name AS financeName, r.reference AS requisitionReference,
+          COALESCE((SELECT SUM(p.amount) FROM petty_cash_payments p WHERE p.instruction_id = i.id), 0) AS paidAmount
+         FROM petty_cash_instructions i JOIN payment_requests pr ON pr.id = i.payment_request_id
+         LEFT JOIN requisitions r ON r.id = pr.requisition_id
+         LEFT JOIN departments d ON d.id = i.department_id
+         LEFT JOIN users requester ON requester.id = pr.requester_id
+         LEFT JOIN users finance ON finance.id = pr.finance_decided_by
+        ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
+        ORDER BY i.forwarded_at DESC, i.id DESC`,
+      params
+    );
+    return res.json({ instructions: rows });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/instructions/:id', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  const instructionId = id(req.params.id);
+  if (!instructionId) return res.status(400).json({ message: 'Invalid instruction identifier.' });
+  try {
+    const row = await pettyInstruction(pool, instructionId, req.user.id);
+    if (!row) return res.status(404).json({ message: 'Petty Cash instruction not found.' });
+    return res.json({ instruction: await pettyDetail(pool, row) });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  try {
+    const [payments] = await pool.execute(
+      `SELECT p.id, p.amount, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+          p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
+          i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
+          pr.original_document_ref AS originalDocumentRef, pr.currency, d.name AS department,
+          u.name AS paidByName
+         FROM petty_cash_payments p
+         JOIN petty_cash_instructions i ON i.id = p.instruction_id
+         JOIN payment_requests pr ON pr.id = p.payment_request_id
+         LEFT JOIN departments d ON d.id = i.department_id
+         JOIN users u ON u.id = p.paid_by
+        WHERE i.assigned_to = ? ORDER BY p.payment_date DESC, p.id DESC`,
+      [req.user.id]
+    );
+    return res.json({ payments });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/ledger', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  try {
+    const [entries] = await pool.execute(
+      `SELECT l.id, l.entry_type AS entryType, l.direction, l.amount, l.balance_after AS balanceAfter,
+          l.reference, l.description, l.created_at AS createdAt, i.reference AS instructionReference,
+          p.payment_reference AS paymentReference, u.name AS createdByName
+         FROM petty_cash_ledger l
+         LEFT JOIN petty_cash_instructions i ON i.id = l.instruction_id
+         LEFT JOIN petty_cash_payments p ON p.id = l.payment_id
+         LEFT JOIN users u ON u.id = l.created_by
+        WHERE l.instruction_id IS NULL OR i.assigned_to = ?
+        ORDER BY l.created_at DESC, l.id DESC LIMIT 500`
+      , [req.user.id]
+    );
+    return res.json({ entries, balanceTracked: false });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/documents', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  try {
+    const [documents] = await pool.execute(
+      `SELECT pd.id, pd.instruction_id AS instructionId, pd.payment_id AS paymentId,
+          pd.payment_request_id AS paymentRequestId, pd.document_type AS documentType,
+          pd.file_name AS fileName, pd.mime_type AS mimeType, pd.file_size AS fileSize,
+          pd.created_at AS createdAt, i.reference AS instructionReference,
+          pr.reference AS paymentReference, pr.original_document_ref AS originalDocumentRef,
+          FALSE AS isSourceDocument
+         FROM payment_documents pd
+         JOIN petty_cash_instructions i ON i.id = pd.instruction_id
+         JOIN payment_requests pr ON pr.id = i.payment_request_id
+        WHERE i.assigned_to = ? AND pd.source_requisition_attachment_id IS NULL
+       UNION ALL
+       SELECT a.id, i.id AS instructionId, NULL AS paymentId, pr.id AS paymentRequestId,
+          'Original Request Document' AS documentType, a.file_name AS fileName,
+          a.mime_type AS mimeType, a.file_size AS fileSize, a.created_at AS createdAt,
+          i.reference AS instructionReference, pr.reference AS paymentReference,
+          pr.original_document_ref AS originalDocumentRef, TRUE AS isSourceDocument
+         FROM requisition_attachments a
+         JOIN petty_cash_instructions i ON i.requisition_id = a.requisition_id
+         JOIN payment_requests pr ON pr.id = i.payment_request_id
+        WHERE i.assigned_to = ?
+        ORDER BY createdAt DESC`,
+      [req.user.id, req.user.id]
+    );
+    return res.json({ documents });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/instructions/:instructionId/source-documents/:attachmentId', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  const instructionId = id(req.params.instructionId);
+  const attachmentId = id(req.params.attachmentId);
+  if (!instructionId || !attachmentId) return res.status(400).json({ message: 'Invalid document identifier.' });
+  try {
+    const [rows] = await pool.execute(
+      `SELECT a.id, a.file_name AS fileName, a.mime_type AS mimeType,
+          a.file_size AS fileSize, a.file_data AS fileData
+         FROM petty_cash_instructions i
+         JOIN requisition_attachments a ON a.requisition_id = i.requisition_id
+        WHERE i.id = ? AND i.assigned_to = ? AND a.id = ? LIMIT 1`,
+      [instructionId, req.user.id, attachmentId]
+    );
+    const document = rows[0];
+    if (!document) return res.status(404).json({ message: 'Original request document not found.' });
+    return sendStoredDocument(res, document);
+  } catch (error) { return next(error); }
+});
+
+router.post('/petty-cash/instructions/:id/action', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  const instructionId = id(req.params.id);
+  const action = text(req.body.action, 30);
+  const reason = text(req.body.reason ?? req.body.comments, 3000);
+  if (!instructionId) return res.status(400).json({ message: 'Invalid instruction identifier.' });
+  if (!['Accept', 'Reject', 'Clarification', 'Start Payment'].includes(action)) {
+    return res.status(400).json({ message: 'Choose Accept, Reject, Clarification, or Start Payment.' });
+  }
+  if (['Reject', 'Clarification'].includes(action) && !reason) {
+    return res.status(400).json({ message: 'A reason is required to reject or request clarification.' });
+  }
+  return transaction(res, next, async (connection) => {
+    const row = await pettyInstruction(connection, instructionId, req.user.id, true);
+    if (!row) throw httpError(404, 'Petty Cash instruction not found.');
+    let instructionStatus;
+    let paymentStatus = row.paymentStatus;
+    if (action === 'Accept') {
+      if (row.instructionStatus !== 'Pending') throw httpError(409, 'This instruction is no longer waiting for acceptance.');
+      instructionStatus = 'Accepted';
+      paymentStatus = 'Petty Cash Accepted';
+      await connection.execute(`UPDATE petty_cash_instructions SET status = 'Accepted', accepted_by = ?, accepted_at = NOW() WHERE id = ?`,
+        [req.user.id, instructionId]);
+    } else if (action === 'Reject') {
+      if (row.instructionStatus !== 'Pending') throw httpError(409, 'Only a pending instruction can be rejected.');
+      instructionStatus = 'Rejected';
+      paymentStatus = 'Petty Cash Rejected';
+      await connection.execute(
+        `UPDATE petty_cash_instructions SET status = 'Rejected', rejected_by = ?, rejected_at = NOW(), rejection_reason = ? WHERE id = ?`,
+        [req.user.id, reason, instructionId]
+      );
+    } else if (action === 'Clarification') {
+      if (!['Pending', 'Accepted'].includes(row.instructionStatus)) throw httpError(409, 'Clarification cannot be requested in the current status.');
+      if (!row.financeId || !row.financeActive) {
+        throw httpError(409, 'The assigned Finance officer is no longer active. Contact an administrator before requesting clarification.');
+      }
+      instructionStatus = 'Clarification Requested';
+      await connection.execute(`UPDATE petty_cash_instructions SET status = ?, notes = ? WHERE id = ?`,
+        [instructionStatus, reason, instructionId]);
+      await createMessage(req.user, {
+        recipientId: row.financeId,
+        body: reason,
+        referenceType: 'payment_request',
+        referenceId: row.paymentRequestId,
+        referenceLabel: row.instructionReference
+      }, connection);
+      paymentStatus = 'Returned for Clarification';
+    } else {
+      if (row.instructionStatus !== 'Accepted') throw httpError(409, 'Only an accepted instruction can be started for payment.');
+      instructionStatus = 'In Progress';
+      paymentStatus = 'Payment in Progress';
+      await connection.execute(`UPDATE petty_cash_instructions SET status = 'In Progress', started_by = ?, started_at = COALESCE(started_at, NOW()) WHERE id = ?`,
+        [req.user.id, instructionId]);
+    }
+    await connection.execute('UPDATE payment_requests SET status = ? WHERE id = ?', [paymentStatus, row.paymentRequestId]);
+    if (row.requisitionId) await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [paymentStatus, row.requisitionId]);
+    await activity(connection, row.paymentRequestId, instructionId, null, req.user,
+      `Petty Cash ${action}`, reason, row.instructionStatus, instructionStatus, 'Petty Cash');
+    await writeAudit(connection, req.user.id, `petty_cash_${action.toLowerCase().replaceAll(' ', '_')}`,
+      'payment_request', row.paymentRequestId, { instructionReference: row.instructionReference, reason },
+      { previousStatus: row.instructionStatus, newStatus: instructionStatus });
+    const title = action === 'Accept' ? 'Petty Cash accepted payment instruction'
+      : action === 'Reject' ? 'Petty Cash rejected payment instruction'
+        : action === 'Clarification' ? 'Petty Cash requested clarification' : 'Petty Cash payment started';
+    const body = `${row.instructionReference} for ${row.paymentReference} was ${action.toLowerCase()} by ${req.user.name}.${reason ? ` ${reason}` : ''}`;
+    const financeLink = `#/finance/Payment%20Requests?request=${row.paymentRequestId}`;
+    if (action !== 'Clarification') {
+      await notifyUser(connection, row.financeId, title, body, financeLink, instructionId);
+    }
+    await notifyUser(connection, row.hodId, title, body, `#/hod/Payment%20Requests?request=${row.paymentRequestId}`, instructionId);
+    return { instructionId, instructionStatus, paymentStatus };
+  });
+});
+
+router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  const instructionId = id(req.params.id);
+  const key = text(req.body.idempotencyKey, 64);
+  if (!instructionId) return res.status(400).json({ message: 'Invalid instruction identifier.' });
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(key)) return res.status(400).json({ message: 'A valid payment submission key is required.' });
+  let amountCents;
+  let document;
+  try {
+    amountCents = moneyCents(req.body.amount);
+    document = parseDocument(req.body.proof, true);
+  } catch (error) { return res.status(error.status || 400).json({ message: error.message }); }
+  const paymentDate = text(req.body.paymentDate, 10);
+  const parsedPaymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
+    ? new Date(`${paymentDate}T00:00:00Z`) : null;
+  if (!parsedPaymentDate || Number.isNaN(parsedPaymentDate.getTime())
+    || parsedPaymentDate.toISOString().slice(0, 10) !== paymentDate) {
+    return res.status(400).json({ message: 'Enter a valid payment date.' });
+  }
+  const reference = text(req.body.paymentReference, 120) || null;
+  const recipientName = text(req.body.recipientName, 190);
+  const remarks = text(req.body.remarks, 3000);
+  return transaction(res, next, async (connection) => {
+    const row = await pettyInstruction(connection, instructionId, req.user.id, true);
+    if (!row) throw httpError(404, 'Petty Cash instruction not found.');
+    const [existingRows] = await connection.execute(
+      `SELECT p.id, p.instruction_id AS instructionId, p.amount, p.payment_date AS paymentDate,
+          p.payment_reference AS paymentReference, pr.status AS paymentStatus
+         FROM petty_cash_payments p JOIN payment_requests pr ON pr.id = p.payment_request_id
+        WHERE p.idempotency_key = ? LIMIT 1`,
+      [key]
+    );
+    if (existingRows[0]) {
+      if (Number(existingRows[0].instructionId) !== instructionId) throw httpError(409, 'This payment submission key was already used for a different instruction.');
+      return { payment: existingRows[0], duplicate: true };
+    }
+    if (!['In Progress', 'Partially Paid'].includes(row.instructionStatus)) {
+      throw httpError(409, 'Start payment before recording an actual disbursement.');
+    }
+    const totalCents = moneyCents(row.amount, 'Authorized amount');
+    const alreadyPaid = Math.round(Number(row.paidAmount || 0) * 100);
+    const remaining = totalCents - alreadyPaid;
+    if (amountCents > remaining) throw httpError(400, `The payment exceeds the remaining authorized amount of ${amountFromCents(remaining)} ${row.currency}.`);
+    const paymentReference = reference || `PC-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const [result] = await connection.execute(
+      `INSERT INTO petty_cash_payments
+        (instruction_id, payment_request_id, idempotency_key, amount, payment_date, recipient_name,
+         purpose, payment_reference, remarks, paid_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentDate,
+        recipientName || row.recipientName, row.purpose, paymentReference, remarks || null, req.user.id]
+    );
+    const paymentId = Number(result.insertId);
+    await connection.execute(
+      `INSERT INTO payment_documents
+        (payment_request_id, instruction_id, payment_id, document_type, file_name, mime_type,
+         file_size, file_data, uploaded_by)
+       VALUES (?, ?, ?, 'Payment Proof', ?, ?, ?, ?, ?)`,
+      [row.paymentRequestId, instructionId, paymentId, document.fileName, document.mimeType,
+        document.buffer.length, document.buffer, req.user.id]
+    );
+    const newPaid = alreadyPaid + amountCents;
+    const isComplete = newPaid === totalCents;
+    const status = isComplete ? 'Payment Completed' : 'Partially Paid';
+    const instructionStatus = isComplete ? 'Completed' : 'Partially Paid';
+    await connection.execute(
+      `UPDATE petty_cash_instructions SET status = ?, notes = COALESCE(?, notes) WHERE id = ?`,
+      [instructionStatus, remarks || null, instructionId]
+    );
+    await connection.execute(
+      `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = ${isComplete ? 'NOW()' : 'NULL'} WHERE id = ?`,
+      [amountFromCents(newPaid), status, row.paymentRequestId]
+    );
+    if (row.requisitionId) await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [status, row.requisitionId]);
+    const [[ledger]] = await connection.execute(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'In' THEN amount ELSE -amount END), 0) AS balance
+         FROM petty_cash_ledger`
+    );
+    const balanceAfter = Number(ledger?.balance || 0) - Number(amountFromCents(amountCents));
+    await connection.execute(
+      `INSERT INTO petty_cash_ledger
+        (entry_type, direction, amount, balance_after, instruction_id, payment_id, reference, description, created_by)
+       VALUES ('Payment', 'Out', ?, ?, ?, ?, ?, ?, ?)`,
+      [amountFromCents(amountCents), balanceAfter.toFixed(2), instructionId, paymentId,
+        paymentReference, `${isComplete ? 'Final' : 'Partial'} payment for ${row.paymentReference}`, req.user.id]
+    );
+    await activity(connection, row.paymentRequestId, instructionId, paymentId, req.user,
+      isComplete ? 'Payment confirmed' : 'Partial payment confirmed',
+      remarks, row.instructionStatus, instructionStatus, 'Petty Cash');
+    await writeAudit(connection, req.user.id, isComplete ? 'petty_cash_payment_completed' : 'petty_cash_partial_payment',
+      'payment_request', row.paymentRequestId, {
+        instructionReference: row.instructionReference,
+        paymentReference,
+        amount: amountFromCents(amountCents),
+        amountPaid: amountFromCents(newPaid),
+        remaining: amountFromCents(totalCents - newPaid)
+      }, { previousStatus: row.paymentStatus, newStatus: status });
+    const title = isComplete ? 'Petty Cash payment completed' : 'Partial Petty Cash payment recorded';
+    const body = `${row.instructionReference}: ${amountFromCents(amountCents)} ${row.currency} paid to ${recipientName || row.recipientName || 'the recipient'}; ${amountFromCents(totalCents - newPaid)} ${row.currency} remains.`;
+    await notifyUser(connection, row.financeId, title, body, `#/finance/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
+    await notifyUser(connection, row.hodId, title, body, `#/hod/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
+    return {
+      payment: {
+        id: paymentId, instructionId, amount: amountFromCents(amountCents), paymentDate,
+        paymentReference, amountPaid: amountFromCents(newPaid),
+        remaining: amountFromCents(totalCents - newPaid), status
+      },
+      duplicate: false
+    };
+  });
+});
+
+router.get('/documents/:documentId', allowRoles('finance', 'petty_cash'), async (req, res, next) => {
+  const documentId = id(req.params.documentId);
+  if (!documentId) return res.status(400).json({ message: 'Invalid document identifier.' });
+  try {
+    const [rows] = await pool.execute(
+      `SELECT pd.id, pd.payment_request_id AS paymentRequestId, pd.instruction_id AS instructionId,
+          pd.payment_id AS paymentId, pd.source_requisition_attachment_id AS sourceAttachmentId,
+          pd.file_name AS fileName, pd.mime_type AS mimeType, pd.file_size AS fileSize, pd.file_data AS fileData,
+          pr.requisition_id AS requisitionId, r.hod_destination AS hodDestination,
+          r.finance_forwarded_at AS financeForwardedAt, i.status AS instructionStatus
+         FROM payment_documents pd
+         LEFT JOIN payment_requests pr ON pr.id = pd.payment_request_id
+         LEFT JOIN requisitions r ON r.id = pr.requisition_id
+         LEFT JOIN petty_cash_instructions i ON i.id = pd.instruction_id
+        WHERE pd.id = ? LIMIT 1`,
+      [documentId]
+    );
+    const doc = rows[0];
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (req.user.role === 'finance') {
+      if (doc.hodDestination !== 'Finance' || !doc.financeForwardedAt) return res.status(404).json({ message: 'Document not found.' });
+    } else if (!doc.instructionId || !doc.instructionStatus) {
+      return res.status(404).json({ message: 'Document not found.' });
+    } else {
+      const [assignments] = await pool.execute(
+        'SELECT id FROM petty_cash_instructions WHERE id = ? AND assigned_to = ? LIMIT 1',
+        [doc.instructionId, req.user.id]
+      );
+      if (!assignments.length) return res.status(404).json({ message: 'Document not found.' });
+    }
+    return sendStoredDocument(res, doc);
+  } catch (error) { return next(error); }
+});
+
+export default router;

@@ -76,6 +76,7 @@ test('App wires every redesigned Stock Keeper page and its portal APIs', () => {
   for (const method of [
     'getRoutedRequests', 'getRoutedRequest', 'decideStockRequest', 'issueRequest',
     'reportStockShortage', 'getExpectedDeliveries', 'receiveAll', 'receiveItems',
+    'getStockInHistory', 'getStockInHistoryDetail', 'stockInBatch',
     'getInventoryReport', 'updateStockLocation'
   ]) {
     assert.ok(app.includes(`${method}:`), `${method} must be available to the Stock Keeper workspace`);
@@ -128,13 +129,19 @@ test('stock workflows post decisions, receipts and issues instead of changing lo
   assert.match(overview, /item\.storageLocation/);
 });
 
-test('Stock In removes its heading and summary cards while retaining the register and refresh', () => {
+test('Stock In supports Procurement receiving, manual multi-item receipts and filtered history', () => {
   assert.ok(!stockIn.includes('Receiving goods'));
   assert.ok(!stockIn.includes('title="Stock In"'));
   for (const summaryCard of ['Authorized deliveries', 'Units outstanding', 'Receipt rule', 'units expected']) {
     assert.ok(!stockIn.includes(summaryCard), `summary card should be removed: ${summaryCard}`);
   }
-  assert.ok(stockIn.includes('Expected deliveries'), 'expected delivery register must remain');
+  assert.ok(stockIn.includes('Procurement deliveries'), 'Procurement delivery register must remain');
+  assert.ok(stockIn.includes('Manual Stock In'), 'manual receipt entry must remain available');
+  assert.ok(stockIn.includes('Stock In history'), 'receipt history must remain available');
+  assert.match(stockIn, /portalApi\.stockInBatch/);
+  assert.match(stockIn, /portalApi\.getStockInHistory/);
+  assert.match(stockIn, /format="xlsx"/);
+  assert.match(stockIn, /format="csv"/);
   assert.ok(stockIn.includes('>Refresh</button>'), 'refresh action must remain');
 });
 
@@ -190,8 +197,9 @@ test('Supervisor request register shows every required column and all eight stat
     assert.ok(requests.includes(`'${heading}'`), `missing register column: ${heading}`);
   }
   for (const state of [
-    'New Request', 'Pending Stock Keeper Review', 'Accepted', 'Rejected',
-    'Partially Issued', 'Issued', 'Completed', 'Returned to Supervisor'
+    'New Request', 'Pending Stock Keeper Review', 'Forwarded to Stock Keeper',
+    'Accepted by Stock Keeper', 'Rejected by Stock Keeper', 'Partially Issued',
+    'Fully Issued / Completed', 'Issued', 'Completed', 'Returned to Supervisor'
   ]) {
     assert.ok(statusUtils.includes(`'${state}'`), `missing status label: ${state}`);
     assert.ok(new RegExp(`(?:'${state}'|${state}):\\s*'`).test(statusUtils), `missing status tone: ${state}`);
@@ -205,22 +213,29 @@ test('Supervisor request register shows every required column and all eight stat
 });
 
 test('register actions are limited to the state of the routed request', () => {
-  assert.match(requests, /\['New Request', 'Pending Stock Keeper Review'\]\.includes\(group\.status\)/);
-  assert.match(requests, /\['Accepted', 'Partially Issued'\]\.includes\(group\.status\)/);
-  assert.match(requests, /Number\(line\.remainingQuantity\) > 0 && line\.itemId/);
-  assert.match(requests, /Number\(line\.remainingQuantity\) > 0\)\s*\.map\(\(line\) => <button/);
-  assert.doesNotMatch(requests, /group\.decision === 'Pending' && <>/);
+  assert.match(requests, /group\.decision === 'Pending' && <>/);
+  assert.match(requests, /group\.decision === 'Accepted' && group\.lines\.some/);
+  assert.match(requests, /Issue Items \/ Tanga Ibikoresho/);
+  assert.match(requests, /Ndabyemeye \(Accept Request\)/);
+  assert.match(requests, /Confirm Items Issued \/ Emeza ko Ibikoresho Byatanzwe/);
+  assert.match(requests, /portalApi\.issueRequest\(issue\.requestId/);
+  assert.match(requests, /Reason for quantities not issued/);
 });
 
-test('Supervisor can send unmatched or insufficient stock to the Stock Keeper', () => {
-  assert.match(detail, /!line\.matched[\s\S]{0,80}availableQuantity/);
-  assert.doesNotMatch(detail, /canRouteToStock/);
-  assert.match(detail, /Route every requested line/);
-  assert.match(detail, /destination: routingChoice === 'procurement' \? 'Procurement' : partialRouting \? 'Split' : 'Stock Keeper'/);
-  assert.match(detail, /role="status"/);
+test('Supervisor routes only to Stock Keeper or HOD without approving the request', () => {
+  assert.match(detail, /setConfirmForwardDestination\('Head of Department'\)/);
+  assert.match(detail, /setConfirmForwardDestination\('Stock Keeper'\)/);
+  assert.match(detail, /Send to Head of Department/);
+  assert.match(detail, /Send to Stock Keeper/);
+  assert.match(detail, /Supervisor routing only/);
+  assert.doesNotMatch(detail, /Send to Procurement/);
+  assert.doesNotMatch(detail, /Approve request|Reject request/);
+  assert.match(detail, /role="alertdialog"/);
+  assert.match(detail, /Selected Destination/);
+  assert.match(detail, /portalApi\.routeRequest\(requisition\.id, \{ destination, comments: routingComments\.trim\(\) \}\)/);
 });
 
-test('Supervisor sidebar exposes Approvals and notification links use canonical pages', () => {
+test('Supervisor sidebar exposes the review queue and notification links use canonical pages', () => {
   assert.ok(supervisorSidebar.includes('SUPERVISOR_PAGES[5]'), 'Approvals must be reachable from the Supervisor sidebar');
   assert.ok(supervisorSidebar.includes('ClipboardCheck'));
   assert.match(app, /const routedDestination = canonicalPage\(parsed\.page\) \|\| defaultPageForPortal\(parsed\.portal\)/);

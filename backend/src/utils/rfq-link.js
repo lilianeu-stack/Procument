@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const VERSION = 'v1';
 
@@ -16,7 +16,8 @@ function sign(payload) {
 // the server secret, so a Supplier cannot guess another Supplier's link and no
 // plaintext token needs to be stored in the database.
 export function createRfqToken(rfqId, supplierId) {
-  const payload = Buffer.from(`${Number(rfqId)}:${Number(supplierId)}`, 'utf8').toString('base64url');
+  const nonce = randomBytes(32).toString('base64url');
+  const payload = Buffer.from(`${Number(rfqId)}:${Number(supplierId)}:${nonce}`, 'utf8').toString('base64url');
   return `${VERSION}.${payload}.${sign(payload)}`;
 }
 
@@ -30,7 +31,7 @@ export function extractRfqIdentity(token) {
   const match = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(String(token || ''));
   if (!match) return null;
   const decoded = Buffer.from(match[1], 'base64url').toString('utf8');
-  const ids = /^(\d+):(\d+)$/.exec(decoded);
+  const ids = /^(\d+):(\d+)(?::[A-Za-z0-9_-]+)?$/.exec(decoded);
   if (!ids) return null;
   const rfqId = Number(ids[1]);
   const supplierId = Number(ids[2]);
@@ -47,7 +48,7 @@ export function parseRfqToken(token) {
   const expectedBuffer = Buffer.from(expected);
   if (actualBuffer.length !== expectedBuffer.length || !timingSafeEqual(actualBuffer, expectedBuffer)) return null;
   const decoded = Buffer.from(payload, 'base64url').toString('utf8');
-  const match = /^(\d+):(\d+)$/.exec(decoded);
+  const match = /^(\d+):(\d+)(?::[A-Za-z0-9_-]+)?$/.exec(decoded);
   if (!match) return null;
   const rfqId = Number(match[1]);
   const supplierId = Number(match[2]);

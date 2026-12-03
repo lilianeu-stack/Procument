@@ -40,6 +40,12 @@ function htmlParagraphs(lines) {
 
 function appUrl(path) {
   const config = emailConfigStatus();
+  if (!/^https?:\/\//i.test(config.appBaseUrl)) {
+    const error = new Error('The public frontend URL is unavailable. Start the response tunnel before sending public links.');
+    error.status = 503;
+    error.code = 'PUBLIC_FRONTEND_UNAVAILABLE';
+    throw error;
+  }
   return `${config.appBaseUrl.replace(/\/+$/, '')}${path}`;
 }
 

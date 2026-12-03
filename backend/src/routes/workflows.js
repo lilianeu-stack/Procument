@@ -434,55 +434,6 @@ export async function approvalView(executor, approval) {
   };
 }
 
-async function notifyStockkeepersOfExpectedDelivery(connection, purchaseOrderId) {
-  const [[order]] = await connection.execute(
-    `SELECT p.id, p.reference, p.delivery_date AS expectedDate, p.type,
-        p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
-        s.name AS supplier, officer.name AS procurementOfficer,
-        f.reference AS rfqReference, r.id AS requisitionId
-     FROM purchase_orders p
-     JOIN suppliers s ON s.id = p.supplier_id
-     LEFT JOIN users officer ON officer.id = p.created_by
-     LEFT JOIN rfqs f ON f.id = p.rfq_id
-     LEFT JOIN requisitions r ON r.id = f.requisition_id
-    WHERE p.id = ? LIMIT 1`,
-    [purchaseOrderId]
-  );
-  if (!order) return;
-  const [lines] = await connection.execute(
-    `SELECT item_name AS itemName, quantity, unit
-       FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY id`,
-    [purchaseOrderId]
-  );
-  const [documents] = order.requisitionId ? await connection.execute(
-    'SELECT COUNT(*) AS total FROM requisition_attachments WHERE requisition_id = ?',
-    [order.requisitionId]
-  ) : [[]];
-  const link = `#/stockkeeper/Stock%20In?purchaseOrder=${purchaseOrderId}`;
-  const expectedDate = order.expectedDate ? new Date(order.expectedDate) : null;
-  const expected = expectedDate && !Number.isNaN(expectedDate.getTime())
-    ? expectedDate.toISOString().slice(0, 10) : 'date to be confirmed';
-  const delivery = [order.type, order.supplierContact, order.supplierAddress]
-    .filter(Boolean).join(' · ') || 'Delivery details recorded on the purchase order.';
-  const items = lines.length
-    ? lines.map((line) => `${Number(line.quantity)} ${line.unit || 'unit'} ${line.itemName}`).join(', ')
-    : 'Line items on the purchase order';
-  const body = [
-    `Expected delivery for approved purchase order ${order.reference}.`,
-    `Supplier: ${order.supplier}. Expected date: ${expected}.`,
-    `Items: ${items}.`,
-    `Procurement officer: ${order.procurementOfficer || 'not recorded'}.`,
-    `Delivery information: ${delivery}.`,
-    `Documents: ${link} (${Number(documents[0]?.total) || 0} attached file(s)).`
-  ].join(' ');
-  const [stockkeepers] = await connection.execute(
-    "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
-  );
-  for (const keeper of stockkeepers) {
-    await createNotification(connection, keeper.id, 'Expected delivery authorized', body, link, 'expected_delivery');
-  }
-}
-
 export async function recordPurchaseOrderDecision(connection, {
   id, approval = null, decision, comment = '', actorId
 }) {
@@ -553,9 +504,6 @@ export async function recordPurchaseOrderDecision(connection, {
       `${order.reference} was ${decision.toLowerCase()}${decisionComment ? `: ${decisionComment}` : ''}.`,
       `/purchase-orders/${id}`
     );
-  }
-  if (decision === 'Approved') {
-    await notifyStockkeepersOfExpectedDelivery(connection, id);
   }
   return { order, approval };
 }
@@ -791,20 +739,22 @@ router.post('/rfqs', allowRoles(...procurement), async (req, res, next) => {
     const readyPlaceholders = PROCUREMENT_READY_STATUSES.map(() => '?').join(',');
     const [requests] = await connection.execute(
       `SELECT id, reference, requester_id AS requesterId, status,
-        supervisor_id AS supervisorId, forwarded_by_supervisor AS forwardedBySupervisor
+        supervisor_id AS supervisorId, forwarded_by_supervisor AS forwardedBySupervisor,
+        hod_id AS hodId, hod_decision AS hodDecision, hod_destination AS hodDestination
        FROM requisitions WHERE id = ? AND status IN (${readyPlaceholders}) FOR UPDATE`,
       [requisitionId, ...PROCUREMENT_READY_STATUSES]
     );
     const requisition = requests[0];
     if (!requisition) {
-      const error = new Error('A request explicitly forwarded by a Department Supervisor is required to create an RFQ.');
+      const error = new Error('A request routed through the Department approval workflow is required to create an RFQ.');
       error.status = 409;
       throw error;
     }
-    // Defense in depth: a Department request can never enter Procurement
-    // processing unless the Supervisor's forwarding action actually completed.
-    if (requisition.supervisorId != null && requisition.forwardedBySupervisor == null) {
-      const error = new Error('This request has not been forwarded to Procurement by its Department Supervisor.');
+    const approvedByHod = requisition.hodId != null
+      && requisition.hodDecision === 'Approved'
+      && requisition.hodDestination === 'Procurement';
+    if (requisition.supervisorId != null && requisition.forwardedBySupervisor == null && !approvedByHod) {
+      const error = new Error('This request has not been approved by the Head of Department for Procurement.');
       error.status = 409;
       throw error;
     }
@@ -970,11 +920,17 @@ router.patch('/rfqs/:id', allowRoles(...procurement), async (req, res, next) => 
     const requisitionId = req.body.requisitionId === undefined ? rfq.requisitionId : Number(req.body.requisitionId);
     if (!Number.isInteger(requisitionId) || requisitionId < 1) return res.status(400).json({ message: 'Choose a valid procurement request.' });
     const [[ready]] = await pool.execute(
-      `SELECT id, reference, status FROM requisitions
-       WHERE id = ? AND status IN (${PROCUREMENT_READY_STATUSES.map(() => '?').join(',')})`,
+      `SELECT id, reference, status, supervisor_id AS supervisorId,
+          forwarded_by_supervisor AS forwardedBySupervisor,
+          hod_id AS hodId, hod_decision AS hodDecision, hod_destination AS hodDestination
+       FROM requisitions WHERE id = ? AND status IN (${PROCUREMENT_READY_STATUSES.map(() => '?').join(',')})`,
       [requisitionId, ...PROCUREMENT_READY_STATUSES]
     );
     if (!ready) return res.status(409).json({ message: 'Choose a request forwarded by a Department Supervisor.' });
+    const approvedByHod = ready.hodId != null && ready.hodDecision === 'Approved' && ready.hodDestination === 'Procurement';
+    if (ready.supervisorId != null && ready.forwardedBySupervisor == null && !approvedByHod) {
+      return res.status(409).json({ message: 'Choose a request approved by the Head of Department for Procurement.' });
+    }
     let dueDate = null;
     if (req.body.dueDate !== undefined) {
       try { dueDate = businessDate(req.body.dueDate, 'Quotation due date', { allowPast: false }); }
@@ -1027,12 +983,16 @@ router.post('/rfqs/:id/send', allowRoles(...procurement), async (req, res, next)
     if (!rfq) return res.status(404).json({ message: 'Only a draft RFQ can be sent.' });
     const [[requisition]] = await pool.execute(
       `SELECT id, reference, requester_id AS requesterId, status,
-        supervisor_id AS supervisorId, forwarded_by_supervisor AS forwardedBySupervisor
+        supervisor_id AS supervisorId, forwarded_by_supervisor AS forwardedBySupervisor,
+        hod_id AS hodId, hod_decision AS hodDecision, hod_destination AS hodDestination
        FROM requisitions WHERE id = ?`, [rfq.requisitionId]
     );
     if (!requisition) return res.status(409).json({ message: 'The related procurement request no longer exists.' });
-    if (requisition.supervisorId != null && requisition.forwardedBySupervisor == null) {
-      return res.status(409).json({ message: 'This request was not forwarded by its Department Supervisor.' });
+    const approvedByHod = requisition.hodId != null
+      && requisition.hodDecision === 'Approved'
+      && requisition.hodDestination === 'Procurement';
+    if (requisition.supervisorId != null && requisition.forwardedBySupervisor == null && !approvedByHod) {
+      return res.status(409).json({ message: 'This request was not approved by the Head of Department for Procurement.' });
     }
   } catch (error) { return next(error); }
 

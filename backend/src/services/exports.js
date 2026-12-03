@@ -114,7 +114,7 @@ const EXPORT_DEFINITIONS = {
     sql: `
       SELECT r.reference AS Reference, r.title AS Title,
         COALESCE(d.name, '—') AS Department, u.name AS Requester,
-        su.name AS 'Approved by', fwd.name AS 'Forwarded by',
+        su.name AS 'Supervisor', COALESCE(fwd.name, routeHod.name) AS 'Forwarded by',
         r.status AS Status, COALESCE(r.submitted_at, '—') AS 'Submitted at',
         r.forwarded_at AS 'Forwarded at',
         (SELECT COUNT(*) FROM requisition_items ri WHERE ri.requisition_id = r.id) AS 'Number of items',
@@ -124,8 +124,10 @@ const EXPORT_DEFINITIONS = {
       LEFT JOIN departments d ON d.id = r.department_id
       LEFT JOIN users su ON su.id = r.supervisor_id
       LEFT JOIN users fwd ON fwd.id = r.forwarded_by_supervisor
+      LEFT JOIN users routeHod ON routeHod.id = r.hod_id
       LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
-      WHERE r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL {{dateFilter}}
+      WHERE ((r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
+        OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL)) {{dateFilter}}
       GROUP BY r.id ORDER BY r.forwarded_at DESC`
   },
   rfqs: {
@@ -539,12 +541,20 @@ const EXPORT_DEFINITIONS = {
     textFilters: [
       { key: 'itemId', clause: 'm.item_id = ?', exact: true },
       { key: 'departmentId', clause: 'COALESCE(m.department_id, i.department_id) = ?', exact: true },
-      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR m.reference_no LIKE ? OR m.source LIKE ?)' }
+      { key: 'category', clause: 'i.category LIKE ?' },
+      { key: 'location', clause: 'i.storage_location LIKE ?' },
+      { key: 'supplier', clause: 'm.source LIKE ?' },
+      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR m.reference_no LIKE ? OR m.source LIKE ? OR gr.reference LIKE ?)' }
     ],
     customFilters: {
       transactionType: {
         Receipt: "m.movement_type = 'Receipt'",
         Adjustment: "m.movement_type = 'Adjustment'"
+      },
+      receiptMethod: {
+        Manual: "gr.receipt_method = 'manual'",
+        Procurement: "gr.receipt_method = 'procurement'",
+        Other: 'gr.id IS NULL'
       }
     },
     sortable: { date: 'COALESCE(m.movement_at, m.created_at)', item: 'i.name', quantity: 'm.quantity' },
@@ -555,12 +565,16 @@ const EXPORT_DEFINITIONS = {
         COALESCE(NULLIF(i.storage_location, ''), 'General storage') AS 'Storage location',
         COALESCE(i.unit, 'unit') AS Unit,
         COALESCE(m.reference_no, m.source, '—') AS Reference,
+        gr.reference AS 'Goods receipt reference',
+        gr.receipt_method AS 'Receipt method',
+        gr.comments AS 'Receipt remarks',
         m.source AS Source, m.movement_type AS 'Transaction type',
         m.quantity AS Quantity, m.balance_after AS Balance,
         COALESCE(u.name, '—') AS 'Recorded by',
         COALESCE(m.movement_at, m.created_at) AS 'Transaction date'
       FROM inventory_movements m
       JOIN items i ON i.id = m.item_id
+      LEFT JOIN goods_receipts gr ON gr.id = m.goods_receipt_id
       LEFT JOIN departments d ON d.id = COALESCE(m.department_id, i.department_id)
       LEFT JOIN users u ON u.id = m.user_id
       WHERE m.direction = 'In' {{dateFilter}}
@@ -2067,7 +2081,7 @@ async function reportScope(definition, query, user) {
   }
   if (definition.scope === 'approver-pending') {
     return identity.role === 'approver'
-      ? { clause: "AND r.status = 'Pending Supervisor Approval'", params: [] }
+      ? { clause: "AND r.status IN ('Pending Supervisor Review', 'Pending Supervisor Approval')", params: [] }
       : { clause: '', params: [] };
   }
   if (identity.role !== 'supervisor') return { clause: '', params: [] };

@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, FileText, Info, MessageSquare, Pencil, Send, XCircle } from 'lucide-react';
+import { FileText, Info, MessageSquare, Pencil, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
-import SignatureUpload from '../ui/SignatureUpload.jsx';
 import {
   AttachmentPicker, KeyValue,
   PageHeader, PortalBadge, TableScroll, primaryButtonClass, secondaryButtonClass
@@ -15,18 +14,18 @@ import { currency, dateTimeLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { filesToAttachments } from '../../utils/attachments.js';
 import {
-  decisionLabel, decisionTone, isDraft, isInformationRequired, isPendingApproval
+  isDraft, isInformationRequired, isPendingApproval
 } from '../../utils/status.js';
 
 function DetailSection({ title, children }) {
-  return <section className="rounded-xl border border-brand bg-white">
+  return <section className="rounded-xl border border-gray-300 bg-white">
     <header className="border-b border-subtle px-4 py-3 text-xs font-bold">{title}</header>
     <div className="p-4">{children}</div>
   </section>;
 }
 
 export default function RequestDetail({
-  requisition, portal = 'requester', onClose, portalApi, onMessage, onChanged, onEdit
+  requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,10 +35,12 @@ export default function RequestDetail({
   const [files, setFiles] = useState([]);
   const [pendingDecision, setPendingDecision] = useState('');
   const [showOfficial, setShowOfficial] = useState(false);
-  const [approvalSignature, setApprovalSignature] = useState(null);
+  const [routingComments, setRoutingComments] = useState('');
+  const [confirmForwardDestination, setConfirmForwardDestination] = useState('');
 
   useEffect(() => {
-    setApprovalSignature(null);
+    setRoutingComments('');
+    setConfirmForwardDestination('');
   }, [requisition?.id]);
 
   if (!requisition) return null;
@@ -52,6 +53,10 @@ export default function RequestDetail({
   const total = items.length
     ? items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.estimatedUnitCost), 0)
     : Number(requisition.total) || 0;
+  const stockkeeperResponses = (requisition.activity || [])
+    .filter((entry) => ['stock_request_accepted', 'stock_request_rejected'].includes(entry.action));
+  const stockIssuances = (requisition.activity || [])
+    .filter((entry) => entry.action === 'stock_issued');
 
   async function run(handler, successMessage) {
     setBusy(true); setError(''); setNotice('');
@@ -69,18 +74,28 @@ export default function RequestDetail({
 
   async function confirmDecision() {
     if (!pendingDecision) return;
-    if (pendingDecision !== 'Approve' && !reason.trim()) {
-      setError('A reason is required when rejecting or requesting information.');
+    if (!reason.trim()) {
+      setError('A reason is required when requesting information.');
       return;
     }
     await run(
       () => portalApi.decideRequest(requisition.id, {
         decision: pendingDecision,
-        reason: reason.trim(),
-        ...(pendingDecision === 'Approve' && approvalSignature ? { signature: approvalSignature } : {})
+        reason: reason.trim()
       }),
-      'Decision recorded.'
+      'Clarification request sent.'
     );
+  }
+
+  async function confirmForward() {
+    if (!confirmForwardDestination) return;
+    const destination = confirmForwardDestination;
+    await run(
+      () => portalApi.routeRequest(requisition.id, { destination, comments: routingComments.trim() }),
+      destination === 'Head of Department' ? 'Request sent to the Head of Department.' : 'Request sent to Stock Keeper.'
+    );
+    setConfirmForwardDestination('');
+    setRoutingComments('');
   }
 
   return <Modal title={`Request · ${displayReference}`} size="xl" onClose={onClose}>
@@ -95,9 +110,7 @@ export default function RequestDetail({
       description={requisition.justification || 'No justification supplied.'}
       actions={<div className="flex flex-wrap items-center gap-2">
         <StatusBadge value={status} />
-        <PortalBadge tone={decisionTone(requisition.supervisorDecision)}>
-          Supervisor: {decisionLabel(requisition.supervisorDecision)}
-        </PortalBadge>
+        {isSupervisor && <PortalBadge tone="slate">Supervisor routing only</PortalBadge>}
         <button type="button" onClick={() => setShowOfficial(true)} className={secondaryButtonClass()}>
           <FileText size={14} />Official form
         </button>
@@ -159,17 +172,23 @@ export default function RequestDetail({
         <div className="mt-3 flex justify-end border-t border-subtle pt-3 text-xs font-bold">
           Total <span className="ml-3 text-black">{currency(total)}</span>
         </div>
-        {isSupervisor && (isPendingApproval(status) || requisition.supervisorDecision === 'Approved') && <div className="mt-4 grid gap-3 border-t border-subtle pt-4 sm:grid-cols-2">
-          <label className="block text-xs font-bold">
-            Approved by
-            <input readOnly value={requisition.supervisorName || '—'} className="field mt-1.5 bg-white" />
-          </label>
-          <SignatureUpload
-            label="Approved by signature"
-            value={isPendingApproval(status) ? approvalSignature : requisition.supervisorSignature || null}
-            onChange={setApprovalSignature}
-            disabled={!isPendingApproval(status)}
-          />
+        {isSupervisor && requisition.routingStock?.length > 0 && <div className="mt-4 border-t border-subtle pt-4">
+          <h3 className="mb-2 text-xs font-bold">Live stock availability</h3>
+          <TableScroll minWidth={440}>
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white text-[10px] uppercase text-black">
+                <tr><th className="px-2 py-2">Item</th><th className="px-2 py-2">Requested</th><th className="px-2 py-2">Available</th><th className="px-2 py-2">Status</th></tr>
+              </thead>
+              <tbody className="divide-y">
+                {requisition.routingStock.map((line) => <tr key={line.requisitionItemId}>
+                  <td className="px-2 py-2 font-bold">{line.itemName}</td>
+                  <td className="px-2 py-2">{line.quantity} {line.unit}</td>
+                  <td className="px-2 py-2">{line.availableQuantity} {line.unit}</td>
+                  <td className="px-2 py-2">{line.status}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </TableScroll>
         </div>}
       </DetailSection>
     </div>
@@ -195,43 +214,132 @@ export default function RequestDetail({
       </div>
     </DetailSection>}
 
-    {isSupervisor && status === 'Approved by Supervisor' && requisition.supervisorDecision === 'Approved' && !requisition.forwardedBySupervisor && <DetailSection title="Forward to Procurement">
-      <p className="mb-3 text-xs leading-5 text-black">
-        This older approval was recorded before approvals began forwarding automatically. Forwarding now sends the
-        complete original request and every attachment to Procurement, notifies the team and the Requester, and cannot
-        be undone or repeated.
+    {isSupervisor && isPendingApproval(status) && !requisition.routedAt
+      && !requisition.routingDestination && <DetailSection title="Supervisor routing">
+      <p className="mb-4 text-xs leading-5 text-black">
+        Supervisors do not approve or reject requests. Route requests with sufficient stock to the Stock Keeper; route purchasing or payment needs to the Head of Department.
       </p>
-      <button type="button" disabled={busy} onClick={() => run(
-        () => portalApi.forwardRequest(requisition.id),
-        'Request forwarded to Procurement.'
-      )} className={primaryButtonClass()}>
-        <Send size={14} />{busy ? 'Forwarding…' : 'Forward to Procurement'}
-      </button>
+      <label className="mb-4 block text-xs font-bold">
+        Routing notes (optional)
+        <textarea rows="2" value={routingComments} onChange={(event) => setRoutingComments(event.target.value)}
+          placeholder="Add context for the next reviewer…" className="field mt-1.5 h-auto py-2" />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={busy || !requisition.routingStock?.length
+          || requisition.routingStock.some((line) => line.status !== 'Available')}
+          onClick={() => setConfirmForwardDestination('Stock Keeper')}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">
+          <Send size={14} />Send to Stock Keeper
+        </button>
+        <button type="button" disabled={busy}
+          onClick={() => setConfirmForwardDestination('Head of Department')}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">
+          <Send size={14} />Send to Head of Department
+        </button>
+        <button type="button" disabled={busy} onClick={() => { setPendingDecision('Request Information'); setError(''); }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:opacity-50">
+          <Info size={14} />Request clarification
+        </button>
+      </div>
+      {pendingDecision === 'Request Information' && <div className="mt-4 space-y-3 rounded-lg border border-gray-300 bg-white p-3">
+        <label className="block text-xs font-bold">
+          Clarification required (required)
+          <textarea rows="3" value={reason} onChange={(event) => setReason(event.target.value)}
+            placeholder="Explain what information the requester must provide…" className="field mt-1.5 h-auto py-2" />
+        </label>
+        <button type="button" disabled={busy || !reason.trim()} onClick={confirmDecision} className={primaryButtonClass()}>
+          <Info size={14} />{busy ? 'Sending…' : 'Send clarification request'}
+        </button>
+      </div>}
+      {confirmForwardDestination && <div role="alertdialog" aria-labelledby="forward-request-confirmation"
+        className="mt-4 rounded-lg border border-gray-300 bg-gray-50 p-4 text-black">
+        <h3 id="forward-request-confirmation" className="text-sm font-bold text-black">Confirm routing</h3>
+        <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+          <div><dt className="font-bold">Request Reference</dt><dd>{displayReference}</dd></div>
+          <div><dt className="font-bold">Requester Name</dt><dd>{requisition.requester || '—'}</dd></div>
+          <div><dt className="font-bold">Department</dt><dd>{requisition.department || '—'}</dd></div>
+          <div><dt className="font-bold">Selected Destination</dt>
+            <dd>{confirmForwardDestination === 'Head of Department' ? 'Head of Department' : 'Stock Keeper'}</dd>
+          </div>
+        </dl>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" disabled={busy} onClick={() => setConfirmForwardDestination('')}
+            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand">
+            Cancel
+          </button>
+          <button type="button" disabled={busy} onClick={confirmForward}
+            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:opacity-50">
+            {busy ? 'Sending…' : `Confirm and send to ${confirmForwardDestination === 'Head of Department' ? 'Head of Department' : 'Stock Keeper'}`}
+          </button>
+        </div>
+      </div>}
     </DetailSection>}
 
-    {isSupervisor && isPendingApproval(status) && <DetailSection title="Decision">
-      <div className="space-y-4">
-        <div className="flex flex-wrap gap-2">
-          {[
-            { value: 'Approve', icon: CheckCircle2, className: 'border-brand bg-white text-black' },
-            { value: 'Reject', icon: XCircle, className: 'border-brand bg-white text-black' },
-            { value: 'Request Information', icon: Info, className: 'border-brand bg-white text-black' }
-          ].map(({ value, icon: Icon, className }) => <button key={value} type="button" disabled={busy}
-            onClick={() => { setPendingDecision(value); setError(''); }}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold ${pendingDecision === value ? 'ring-2 ring-brand' : ''} ${className}`}>
-            <Icon size={14} />{value === 'Approve' ? 'Approve & send to Procurement' : value}
-          </button>)}
-        </div>
-        {pendingDecision && <label className="block text-xs font-bold">
-          {pendingDecision === 'Approve' ? 'Note (optional)' : 'Reason (required)'}
-          <textarea rows="3" value={reason} onChange={(event) => setReason(event.target.value)}
-            placeholder={pendingDecision === 'Approve' ? 'Optional decision note…' : 'Explain your decision…'}
-            className="field h-auto py-2" />
-        </label>}
-        <button type="button" disabled={busy || !pendingDecision} onClick={confirmDecision} className={primaryButtonClass()}>
-          <CheckCircle2 size={14} />{busy ? 'Saving…' : 'Confirm decision'}
-        </button>
-        <p className="text-[10px] text-black">A decision can only be recorded once. Already-decided requests cannot be actioned again.</p>
+    {isSupervisor && (requisition.routingDestination || requisition.routedAt || requisition.forwardedBySupervisor) &&
+      <DetailSection title="Forwarding history">
+        <dl className="grid gap-3 text-xs sm:grid-cols-2">
+          <div><dt className="font-bold">Destination</dt>
+            <dd>{requisition.routingDestination === 'Procurement' ? 'Procurement Office'
+              : requisition.routingDestination || (requisition.forwardedBySupervisor ? 'Procurement Office' : '—')}</dd>
+          </div>
+          <div><dt className="font-bold">Forwarded by</dt><dd>{requisition.routedByName || requisition.forwardedByName || requisition.supervisorName || '—'}</dd></div>
+          <div><dt className="font-bold">Date and time</dt><dd>{dateTimeLabel(requisition.routedAt || requisition.forwardedAt) || '—'}</dd></div>
+          <div><dt className="font-bold">Status</dt><dd>{status}</dd></div>
+          {requisition.routingComments && <div className="sm:col-span-2">
+            <dt className="font-bold">Forwarding comments</dt><dd>{requisition.routingComments}</dd>
+          </div>}
+        </dl>
+      </DetailSection>}
+
+    {stockIssuances.length > 0 && <DetailSection title="Stock Issuance Details">
+      <div className="space-y-3">
+        {stockIssuances.map((entry) => {
+          const details = entry.details || {};
+          const reference = details.referenceNo || details.reference || 'Stock issue transaction';
+          const lines = Array.isArray(details.lines) ? details.lines : [{
+            itemName: details.itemName,
+            itemDescription: details.itemDescription,
+            quantity: details.quantity,
+            unit: details.unit,
+            sourceDepartment: details.sourceDepartment,
+            sourceLocation: details.sourceLocation,
+            remarks: details.remarks
+          }];
+          const selected = issuanceReference && reference === issuanceReference;
+          return <div key={entry.id} className={`rounded-lg border p-3 text-xs text-black ${selected ? 'border-strong bg-hover' : 'border-gray-300 bg-white'}`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="font-bold">{selected ? 'Selected Issuance · ' : 'Issuance · '}{reference}</p>
+                <p className="mt-1">{entry.actor || 'Stock Keeper'} · {dateTimeLabel(entry.createdAt) || '—'}</p>
+              </div>
+              <PortalBadge tone={details.completed ? 'emerald' : 'amber'}>
+                {details.completed ? 'Fully issued' : 'Partial issuance'}
+              </PortalBadge>
+            </div>
+            <div className="mt-3 space-y-2">
+              {lines.map((line, index) => <div key={`${line.itemName || 'item'}-${index}`} className="rounded-md border border-gray-200 px-3 py-2">
+                <p className="font-bold">{line.itemName || 'Issued item'} · {line.quantity ?? '—'} {line.unit || 'unit'}</p>
+                {line.itemDescription && <p className="mt-1">{line.itemDescription}</p>}
+                {(line.sourceDepartment || line.sourceLocation) && <p className="mt-1">
+                  <strong>Issued from:</strong> {[line.sourceDepartment, line.sourceLocation].filter(Boolean).join(' / ')}
+                </p>}
+                {line.remarks && <p className="mt-1"><strong>Remarks:</strong> {line.remarks}</p>}
+              </div>)}
+            </div>
+            {details.comments && <p className="mt-2"><strong>Issuance note:</strong> {details.comments}</p>}
+          </div>;
+        })}
+      </div>
+    </DetailSection>}
+
+    {isSupervisor && stockkeeperResponses.length > 0 && <DetailSection title="Stock Keeper response">
+      <div className="space-y-3">
+        {stockkeeperResponses.map((entry) => <div key={entry.id} className="rounded-lg border border-gray-300 bg-white p-3 text-xs text-black">
+          <p className="font-bold">{entry.action === 'stock_request_rejected' ? 'Request rejected' : 'Request accepted'}</p>
+          <p className="mt-1">{entry.actor || 'Stock Keeper'} · {dateTimeLabel(entry.createdAt) || '—'}</p>
+          {entry.details?.comments && <p className="mt-2"><strong>Comments:</strong> {entry.details.comments}</p>}
+          {entry.details?.reason && <p className="mt-1"><strong>Reason:</strong> {entry.details.reason}</p>}
+        </div>)}
       </div>
     </DetailSection>}
 

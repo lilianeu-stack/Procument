@@ -9,7 +9,7 @@ import {
 } from '../src/utils/access.js';
 import { parseRoute, readRouteFromLocation } from '../src/utils/routes.js';
 
-const adminSideRoles = ['admin', 'approver', 'procurement', 'finance', 'committee'];
+const adminSideRoles = ['admin', 'approver', 'procurement', 'committee'];
 const sharedPages = ['Overview', 'RFQs', 'Goods receipts', 'Invoices', 'Suppliers', 'Stock overview', 'Store requests'];
 const adminPortalRoles = ['admin', 'procurement'];
 const hiddenAdminPages = ['Requisitions', 'Approvals', 'Audit logs'];
@@ -157,6 +157,24 @@ test('Stock Keepers have a dedicated inventory workspace with all eleven pages',
   }
 });
 
+test('Finance, HOD and Petty Cash users have isolated payment workspaces', () => {
+  for (const [role, portal, page] of [
+    ['finance', 'finance', 'Payment Requests'],
+    ['head_of_department', 'hod', 'Department Requests'],
+    ['petty_cash', 'petty-cash', 'Instructions']
+  ]) {
+    assert.equal(portalForRole(role), portal);
+    assert.equal(canAccessPage(role, page), true);
+    assert.equal(canAccessPage(role, 'Overview'), false);
+    assert.equal(canAccessPage(role, 'Users'), false);
+  }
+  assert.equal(defaultPageForPortal('finance'), 'Finance Dashboard');
+  assert.equal(defaultPageForPortal('hod'), 'HOD Dashboard');
+  assert.equal(defaultPageForPortal('petty-cash'), 'Petty Cash Dashboard');
+  assert.equal(canAccessPage('finance', 'Instructions'), false);
+  assert.equal(canAccessPage('petty_cash', 'Payment Requests'), false);
+});
+
 test('old Stock Keeper links open the redesigned pages without duplicate sidebar entries', () => {
   assert.equal(canonicalPage('Requests to Issue'), 'Requests from Supervisors');
   assert.equal(canonicalPage('List of Requesters'), 'Requests from Supervisors');
@@ -185,14 +203,17 @@ test('procurement opens the administrator shell but only its permitted pages', (
   assert.equal(canAccessPage('procurement', 'Approvals'), false);
 });
 
-test('approver, finance, and committee roles receive the Administrator-side portal', () => {
-  for (const role of ['approver', 'finance', 'committee']) {
+test('approver and committee roles receive the Administrator-side portal while Finance is isolated', () => {
+  for (const role of ['approver', 'committee']) {
     assert.equal(portalForRole(role), 'admin');
     for (const page of sharedPages) assert.equal(canAccessPage(role, page), true);
     assert.equal(canAccessPage(role, 'Users'), false);
     assert.equal(canAccessPage(role, SETTINGS_PAGE), false);
     assert.equal(canAccessPage(role, RECEIVED_REQUESTS_PAGE), false);
   }
+  assert.equal(portalForRole('finance'), 'finance');
+  assert.equal(canAccessPage('finance', 'Payment Requests'), true);
+  assert.equal(canAccessPage('finance', 'RFQs'), false);
   assert.equal(canAccessPage('approver', 'Approvals'), true);
   assert.equal(canAccessPage('finance', 'Approvals'), false);
   assert.equal(canAccessPage('committee', 'Approvals'), false);
@@ -207,9 +228,15 @@ test('each portal sidebar has one Profile link and Administrator has no Settings
   const requester = read('../src/components/portals/RequesterSidebar.jsx');
   const stockkeeper = read('../src/components/portals/StockKeeperSidebar.jsx');
   const supervisor = read('../src/components/portals/SupervisorSidebar.jsx');
+  const finance = read('../src/components/portals/FinanceSidebar.jsx');
+  const hod = read('../src/components/portals/HODSidebar.jsx');
+  const pettyCash = read('../src/components/portals/PettyCashSidebar.jsx');
   assert.match(requester, /PROFILE_PAGE/);
   assert.match(stockkeeper, /Profile: UserRound/);
   assert.match(supervisor, /SUPERVISOR_PAGES\[9\]/);
+  assert.match(finance, /FINANCE_PAGES/);
+  assert.match(hod, /HOD_PAGES/);
+  assert.match(pettyCash, /PETTY_CASH_PAGES/);
   assert.ok(SUPERVISOR_PAGES.includes(PROFILE_PAGE));
   assert.ok(REQUESTER_PAGES.includes(PROFILE_PAGE));
   assert.ok(STOCKKEEPER_PAGES.includes(PROFILE_PAGE));

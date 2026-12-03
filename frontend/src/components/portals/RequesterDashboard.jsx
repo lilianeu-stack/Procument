@@ -1,7 +1,7 @@
 import {
   CheckCircle2, ClipboardList, Clock3, Inbox, XCircle
 } from 'lucide-react';
-import { APPROVED_STATUS_FILTER } from '../../utils/status.js';
+import { APPROVED_STATUS_FILTER, REJECTED_STATUS_FILTER } from '../../utils/status.js';
 
 const REQUESTS_PAGE = 'My Procurement Requests';
 
@@ -36,19 +36,19 @@ export default function RequesterDashboard({ summary, onNavigate }) {
       icon: ClipboardList, page: REQUESTS_PAGE, testId: 'stat-my-requests'
     },
     {
-      label: 'Pending approval', value: statValue('pending'), note: 'With your Supervisor.',
+      label: 'Pending Supervisor review', value: statValue('pending'), note: 'With your Supervisor.',
       icon: Clock3, page: REQUESTS_PAGE,
-      query: { status: 'Pending Supervisor Approval' }, testId: 'stat-pending-approval'
+      query: { status: 'Pending Supervisor Review' }, testId: 'stat-pending-approval'
     },
     {
-      label: 'Approved', value: statValue('approved'), note: 'Approved or forwarded.',
+      label: 'HOD approved', value: statValue('approved'), note: 'Sent to Procurement or Finance.',
       icon: CheckCircle2, page: REQUESTS_PAGE,
       query: { status: APPROVED_STATUS_FILTER }, testId: 'stat-approved'
     },
     {
-      label: 'Rejected', value: statValue('rejected'), note: 'Rejected by Supervisor.',
+      label: 'Rejected by HOD', value: statValue('rejected'), note: 'A final HOD decision was recorded.',
       icon: XCircle, page: REQUESTS_PAGE,
-      query: { status: 'Rejected by Supervisor' }, testId: 'stat-rejected'
+      query: { status: REJECTED_STATUS_FILTER }, testId: 'stat-rejected'
     },
     {
       label: 'Awaiting review', value: statValue('underReview'), note: 'Under Procurement Review.',

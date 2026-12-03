@@ -6,6 +6,7 @@ import { Router } from 'express';
 import sharp from 'sharp';
 import pool from '../config/db.js';
 import { writeAudit } from '../lib/events.js';
+import { findParticipant } from '../services/message-service.js';
 import { getSettings } from '../services/settings.js';
 import { withPortalIdentity } from '../utils/roles.js';
 
@@ -258,9 +259,17 @@ router.get('/photo/:userId', async (req, res, next) => {
     }
     const sameDepartment = target.departmentId != null
       && Number(target.departmentId) === Number(req.user.departmentId);
-    const allowed = Number(target.id) === Number(req.user.id)
+    let allowed = Number(target.id) === Number(req.user.id)
       || req.user.role === 'admin'
       || sameDepartment;
+    if (!allowed) {
+      try {
+        await findParticipant(req.user, target.id);
+        allowed = true;
+      } catch (error) {
+        if (error.status !== 403) throw error;
+      }
+    }
     if (!allowed) return res.status(404).json({ message: 'Profile photo not found.' });
 
     const targetPath = photoPath(target.profilePhoto, target.id);

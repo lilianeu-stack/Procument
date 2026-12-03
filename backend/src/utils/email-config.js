@@ -42,7 +42,10 @@ export function emailConfigStatus() {
   if (!EMAIL_PATTERN.test(from)) missing.push('SMTP_FROM');
 
   const secure = /^(1|true|yes|on)$/i.test(value('SMTP_SECURE'));
-  const appBaseUrl = fileValue('PUBLIC_BASE_URL_FILE') || value('APP_BASE_URL') || value('CLIENT_ORIGIN') || 'http://localhost:5173';
+  const publicBaseUrlFile = value('PUBLIC_BASE_URL_FILE');
+  const appBaseUrl = publicBaseUrlFile
+    ? fileValue('PUBLIC_BASE_URL_FILE')
+    : value('APP_BASE_URL') || value('CLIENT_ORIGIN') || 'http://localhost:5173';
   if (!/^https?:\/\//i.test(appBaseUrl)) missing.push('APP_BASE_URL');
 
   return {
@@ -94,7 +97,13 @@ export function smtpTransportOptions() {
 }
 
 export function sanitizeEmailError(error) {
-  const secrets = [value('SMTP_PASS'), value('SMTP_USER')].filter(Boolean);
+  const secrets = [
+    value('SMTP_PASS'),
+    value('SMTP_USER'),
+    value('GOOGLE_OAUTH_CLIENT_SECRET'),
+    value('GOOGLE_TOKEN_ENCRYPTION_KEY'),
+    value('GOOGLE_TOKEN_ENCRYPTION_KEY_PREVIOUS')
+  ].filter(Boolean);
   let message = error?.message || 'Email provider rejected the message.';
   for (const secret of secrets) message = message.split(secret).join('[hidden]');
   return {

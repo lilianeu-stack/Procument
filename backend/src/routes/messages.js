@@ -10,7 +10,10 @@ import {
 } from '../services/message-service.js';
 
 const router = Router();
-const MESSAGE_ROLES = ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper'];
+const MESSAGE_ROLES = [
+  'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
+  'head_of_department', 'finance', 'petty_cash'
+];
 
 async function transaction(handler, res, next) {
   const connection = await pool.getConnection();

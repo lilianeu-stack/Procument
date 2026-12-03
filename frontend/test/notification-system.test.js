@@ -7,8 +7,13 @@ const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf
 const main = read('../src/main.jsx');
 const app = read('../src/App.jsx');
 const provider = read('../src/notifications/NotificationProvider.jsx');
+const portalUi = read('../src/components/portals/PortalUi.jsx');
+const errorBoundary = read('../src/components/ui/ErrorBoundary.jsx');
+const paymentWorkspace = read('../src/components/portals/PaymentWorkspace.jsx');
 const center = read('../src/notifications/NotificationCenter.jsx');
 const page = read('../src/notifications/NotificationsPage.jsx');
+const issuanceCard = read('../src/notifications/StockIssuanceNotification.jsx');
+const requestDetail = read('../src/components/portals/RequestDetail.jsx');
 const apiClient = read('../src/services/api.js');
 const topbar = read('../src/components/layout/Topbar.jsx');
 const sharedHeader = read('../src/components/portals/SharedHeader.jsx');
@@ -46,7 +51,7 @@ test('toast surface carries severity, icon, title, message, timestamp, module an
   }
   assert.ok(provider.includes('data-notification-type={toast.type}'));
   assert.ok(provider.includes("role={toast.type === 'error' ? 'alert' : 'status'}"));
-  assert.ok(provider.includes('className="mt-px shrink-0 text-black"'));
+  assert.ok(provider.includes("toast.type === 'error' ? 'text-red-700' : 'text-black'"));
   assert.ok(provider.includes('{toast.title}'));
   assert.ok(provider.includes('{toast.message}'));
   assert.ok(provider.includes('{toast.module ? `${toast.module} · ` : \'\'}{toast.timeLabel}'));
@@ -63,9 +68,32 @@ test('toasts deduplicate and offline failures are queued without claiming succes
   assert.ok(provider.includes('suppressGlobalError: true'));
   assert.ok(provider.includes('void flushQueue();'));
   assert.ok(provider.includes("window.addEventListener('online', onOnline)"));
-  assert.ok(provider.includes("path === '/notifications'"));
-  assert.ok(provider.includes("path === '/sidebar-counts'"));
+  assert.doesNotMatch(provider, /path === '\/notifications'|path === '\/sidebar-counts'/);
+  assert.ok(provider.includes("if (path.startsWith('/auth/')) return;"));
+  assert.ok(provider.includes("if (value.startsWith('/payments')) return 'Payments';"));
   assert.ok(provider.includes('writeQueue(queue.slice(-25));'));
+});
+
+test('inline, global and render-boundary failures use red safe error feedback', () => {
+  assert.ok(portalUi.includes('border-red-300 bg-red-50'));
+  assert.ok(provider.includes("type: 'error'"));
+  assert.ok(errorBoundary.includes('border-red-300 bg-red-50'));
+  assert.doesNotMatch(errorBoundary, /<pre|this\.state\.error\?\.message/);
+});
+
+test('Petty Cash instructions expose source-document preview, print, full metadata and linked clarification', () => {
+  for (const label of [
+    'Document title', 'Finance officer', 'Received date', 'Required by',
+    'Original requisition documents', 'Approval and routing details',
+    'Send clarification to Finance', 'Payment history'
+  ]) {
+    assert.ok(paymentWorkspace.includes(label), `missing Petty Cash detail: ${label}`);
+  }
+  assert.ok(paymentWorkspace.includes('downloadPettyCashSourceDocument'));
+  assert.ok(paymentWorkspace.includes('<iframe ref={previewFrame}'));
+  assert.ok(paymentWorkspace.includes('<Printer size={14} /> Print'));
+  assert.ok(paymentWorkspace.includes('isSourceDocument'));
+  assert.ok(paymentWorkspace.includes('openInstruction(item.instructionId)'));
 });
 
 test('API client reports network and timeout failures once with request metadata', () => {
@@ -111,6 +139,23 @@ test('dropdown and full page filters render authoritative backend counts', () =>
     assert.ok(source.includes("value === 'unread' ? unread : backendCounts[value]"), `${name} has no typed counts`);
     assert.ok(source.includes('filterCount(value) ?'), `${name} does not display counts`);
   }
+});
+
+test('stock issuance notifications have a distinct filter, transaction details and authorized request links', () => {
+  for (const [name, source] of [['dropdown', center], ['page', page]]) {
+    assert.ok(source.includes("['stock_issuance', 'Stock Issuance Notifications']"), `${name} lacks the dedicated filter`);
+    assert.ok(source.includes('type === \'stock_issuance\''), `${name} does not render the dedicated issuance card`);
+  }
+  assert.ok(provider.includes("'stock_issuance'"));
+  assert.ok(issuanceCard.includes('STOCK ISSUANCE'));
+  assert.ok(issuanceCard.includes('PARTIAL STOCK ISSUANCE'));
+  assert.ok(issuanceCard.includes('ISSUED FROM'));
+  assert.ok(issuanceCard.includes('GOING TO'));
+  assert.ok(issuanceCard.includes('View Issuance Details'));
+  assert.ok(issuanceCard.includes('Remaining Quantity'));
+  assert.ok(requestDetail.includes('Stock Issuance Details'));
+  assert.ok(requestDetail.includes('issuanceReference'));
+  assert.ok(requestDetail.includes('Selected Issuance'));
 });
 
 test('one notification page is reachable and actionable in every authenticated portal', () => {

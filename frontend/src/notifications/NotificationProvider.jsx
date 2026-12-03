@@ -1,7 +1,7 @@
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState
 } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, PackageMinus, X } from 'lucide-react';
 import { api, setApiErrorHandler, setApiSuccessHandler } from '../services/api.js';
 
 const NotificationContext = createContext(null);
@@ -9,13 +9,14 @@ const QUEUE_KEY = 'pims-pending-notifications';
 const DEDUPE_WINDOW_MS = 90000;
 const MAX_VISIBLE_TOASTS = 5;
 
-export const NOTIFICATION_TYPES = ['error', 'warning', 'success', 'information'];
+export const NOTIFICATION_TYPES = ['error', 'warning', 'success', 'information', 'stock_issuance'];
 
 const TYPE_META = {
   error: { label: 'Error', icon: AlertCircle, background: '#FEF2F2', border: 'rgba(185, 28, 28, 0.28)' },
   warning: { label: 'Warning', icon: AlertTriangle, background: '#FFFBEB', border: 'rgba(180, 83, 9, 0.28)' },
   success: { label: 'Success', icon: CheckCircle2, background: '#F0FDF4', border: 'rgba(21, 128, 61, 0.28)' },
-  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: 'rgba(29, 78, 216, 0.25)' }
+  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: 'rgba(29, 78, 216, 0.25)' },
+  stock_issuance: { label: 'STOCK ISSUANCE', icon: PackageMinus, background: '#FFFFFF', border: 'rgba(75, 85, 99, 0.35)' }
 };
 
 export function normalizeType(value) {
@@ -42,6 +43,7 @@ function writeQueue(items) {
 
 function moduleFromPath(path) {
   const value = String(path || '');
+  if (value.startsWith('/payments')) return 'Payments';
   if (value.startsWith('/messages')) return 'Messages';
   if (value.startsWith('/notifications')) return 'Notifications';
   if (value.startsWith('/portal/requester')) return 'My Procurement Requests';
@@ -70,16 +72,16 @@ function ToastViewport({ toasts, onDismiss }) {
         className="pointer-events-auto rounded-xl border bg-white p-3 shadow-dashboard"
         style={{ backgroundColor: meta.background, borderColor: meta.border }}>
         <div className="flex items-start gap-3">
-          <Icon size={18} aria-hidden="true" className="mt-px shrink-0 text-black" />
+          <Icon size={18} aria-hidden="true" className={`mt-px shrink-0 ${toast.type === 'error' ? 'text-red-700' : 'text-black'}`} />
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
-              <p className="text-xs font-extrabold text-black">{toast.title}</p>
+              <p className={`text-xs font-extrabold ${toast.type === 'error' ? 'text-red-900' : 'text-black'}`}>{toast.title}</p>
               <button type="button" onClick={() => onDismiss(toast.id)} aria-label={`Dismiss ${toast.title}`}
                 className="rounded-md p-0.5 text-black">
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
-            <p className="mt-1 whitespace-pre-wrap text-[11px] leading-5 text-black">{toast.message}</p>
+            <p className={`mt-1 whitespace-pre-wrap text-[11px] leading-5 ${toast.type === 'error' ? 'text-red-800' : 'text-black'}`}>{toast.message}</p>
             <p className="mt-1.5 text-[10px] text-black">
               {toast.module ? `${toast.module} · ` : ''}{toast.timeLabel}
             </p>
@@ -169,7 +171,7 @@ export function NotificationProvider({ children }) {
       module: input.module || '',
       recommendedAction: input.recommendedAction || '',
       action: input.action || null,
-      persistent: Boolean(input.persistent || type === 'error'),
+      persistent: input.persistent === undefined ? type === 'error' : Boolean(input.persistent),
       timeLabel: new Date().toLocaleString([], {
         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
       })
@@ -195,17 +197,15 @@ export function NotificationProvider({ children }) {
   useEffect(() => {
     setApiErrorHandler((error) => {
       const path = String(error?.path || '');
-      if (path.startsWith('/auth/') || path === '/notifications'
-        || path.startsWith('/notifications/') || path === '/sidebar-counts') return;
+      if (path.startsWith('/auth/')) return;
       const status = Number(error?.status) || 0;
       const offline = status === 0 || status === 408;
-      const type = offline || status >= 500 ? 'error' : 'warning';
       const title = offline ? 'Connection problem'
         : status === 403 || status === 401 ? 'Access denied'
           : status >= 500 ? 'System error' : 'Action failed';
       const message = String(error?.message || 'The request could not be completed.');
       notify({
-        type,
+        type: 'error',
         title,
         message,
         module: moduleFromPath(path),
@@ -214,7 +214,8 @@ export function NotificationProvider({ children }) {
           : status >= 500 ? 'Try again. If the problem continues, contact an administrator.'
             : 'Review your entry or access and try again.',
         dedupeKey: `api:${error?.method || 'GET'}:${path}:${status}:${message}`,
-        persist: offline
+        persist: offline,
+        persistent: offline || status >= 500
       });
     });
     setApiSuccessHandler((path) => {
@@ -244,9 +245,8 @@ export function NotificationProvider({ children }) {
       return result;
     } catch (error) {
       if (!error?.reported) {
-        const status = Number(error?.status) || 0;
         notify({
-          type: status >= 500 || status === 0 ? 'error' : 'warning',
+          type: 'error',
           title: options.errorTitle || 'Operation failed',
           message: String(error?.message || 'The operation could not be completed.'),
           module: options.module,

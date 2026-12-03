@@ -49,9 +49,9 @@ export function LoadingState({ label = 'Loading…' }) {
 
 export function ErrorState({ message, onRetry }) {
   if (!message) return null;
-  return <div role="alert" className="m-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">
-    <span className="flex items-center gap-2"><AlertCircle size={15} />{message}</span>
-    {onRetry && <button type="button" onClick={onRetry} className="inline-flex items-center gap-1 font-bold underline hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
+  return <div role="alert" className="m-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800">
+    <span className="flex items-center gap-2"><AlertCircle size={15} className="shrink-0 text-red-700" />{message}</span>
+    {onRetry && <button type="button" onClick={onRetry} className="inline-flex items-center gap-1 font-bold underline hover:text-red-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
       <RefreshCw size={12} />Retry
     </button>}
   </div>;

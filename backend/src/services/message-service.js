@@ -12,14 +12,24 @@ import { markNotificationsRead, messageNotificationCondition } from '../lib/noti
 import { PORTALS, portalForRole } from '../utils/roles.js';
 import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
 
-const MESSAGE_ROLES = new Set(['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper']);
-const ADMIN_PORTAL_ROLES = new Set(['admin', 'procurement', 'approver', 'finance', 'committee']);
+const MESSAGE_ROLES = new Set([
+  'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
+  'head_of_department', 'finance', 'petty_cash'
+]);
+const ADMIN_PORTAL_ROLES = new Set([
+  'admin', 'procurement', 'approver', 'finance', 'committee', 'head_of_department', 'petty_cash'
+]);
 const CONTACT_ROLES = {
-  admin: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper'],
-  procurement: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper'],
-  supervisor: ['requestor'],
+  admin: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
+    'head_of_department', 'finance', 'petty_cash'],
+  procurement: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
+    'head_of_department', 'finance'],
+  supervisor: ['requestor', 'head_of_department'],
   requestor: ['supervisor'],
-  storekeeper: ['supervisor', 'requestor']
+  storekeeper: ['supervisor', 'requestor'],
+  head_of_department: ['supervisor', 'finance', 'procurement', 'admin'],
+  finance: ['admin', 'procurement', 'head_of_department', 'petty_cash'],
+  petty_cash: ['admin', 'finance']
 };
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -78,12 +88,24 @@ const MANAGER_ROLES = new Set(['admin', 'procurement']);
 // A pair is legal if either side is allowed to initiate it and the data scope
 // of both roles agrees. This is symmetric: once a privileged user has started
 // a conversation, the other party must be able to reply to it.
+const FINANCE_CHAIN_ROLES = new Set(['finance', 'petty_cash', 'head_of_department']);
+
 function pairAllowed(user, row, scope) {
   const viewerRole = user.role;
   const otherRole = row.role;
   const departmentId = parseId(row.departmentId);
   const parentId = parseId(row.parentId);
+  if (viewerRole === 'admin' || otherRole === 'admin') return true;
   if (MANAGER_ROLES.has(viewerRole) && MANAGER_ROLES.has(otherRole)) return true;
+  // Finance communicates with Procurement about purchase requests, quotations,
+  // purchase orders and invoices, and with the HOD and Petty Cash about payment
+  // requests. The pair is symmetric so either side can reply.
+  if (FINANCE_CHAIN_ROLES.has(viewerRole) && FINANCE_CHAIN_ROLES.has(otherRole)) return true;
+  if (viewerRole === 'finance' || otherRole === 'finance') {
+    return ['procurement', 'admin'].includes(viewerRole === 'finance' ? otherRole : viewerRole);
+  }
+  if (viewerRole === 'head_of_department' && otherRole === 'supervisor') return true;
+  if (viewerRole === 'supervisor' && otherRole === 'head_of_department') return true;
   if (MANAGER_ROLES.has(viewerRole)) {
     return ['supervisor', 'requestor', 'storekeeper'].includes(otherRole);
   }
@@ -390,6 +412,7 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
        m.recipient_id AS recipientId, recipient.name AS recipientName,
        recipient.profile_photo AS recipientPhoto,
        m.requisition_id AS requisitionId, rr.reference AS requisitionReference,
+       m.reference_type AS referenceType, m.reference_id AS referenceId, m.reference_label AS referenceLabel,
        m.is_announcement AS isAnnouncement,
        CASE WHEN m.sender_id = ? THEN TRUE ELSE COALESCE(viewerReceipt.is_read, FALSE) END AS isRead,
        COALESCE(recipientReceipt.is_read, FALSE) AS recipientIsRead,
@@ -431,6 +454,9 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
         recipientPhoto: row.recipientPhoto,
         requisitionId: row.requisitionId ? Number(row.requisitionId) : null,
         requisitionReference: row.requisitionReference || '',
+        referenceType: row.referenceType || '',
+        referenceId: row.referenceId ? Number(row.referenceId) : null,
+        referenceLabel: row.referenceLabel || '',
         isAnnouncement: bool(row.isAnnouncement),
         isRead: mine || bool(row.isRead),
         deliveryStatus: mine && !row.isAnnouncement
@@ -528,17 +554,26 @@ async function saveAttachments(connection, messageId, attachments) {
   }
 }
 
-function messageLink(user, messageId, requisitionId) {
-  if (user.role === 'supervisor') {
-    return `#/requester/Messages?userId=${user.id}&request=${requisitionId || ''}&message=${messageId}`;
+function messageLink(role, messageId, requisitionId) {
+  if (role === 'supervisor') {
+    return `#/requester/Messages?message=${messageId}`;
   }
-  if (user.role === 'requestor') {
-    return `#/supervisor/Department%20Messages?userId=${user.id}&request=${requisitionId || ''}&message=${messageId}`;
+  if (role === 'requestor') {
+    return `#/supervisor/Department%20Messages?message=${messageId}`;
   }
-  if (user.role === 'storekeeper') {
-    return `#/stockkeeper/Messages?userId=${user.id}&message=${messageId}`;
+  if (role === 'storekeeper') {
+    return `#/stockkeeper/Messages?message=${messageId}`;
   }
-  return `#/admin/Messages?userId=${user.id}&message=${messageId}`;
+  if (role === 'head_of_department') {
+    return `#/hod/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
+  }
+  if (role === 'finance') {
+    return `#/finance/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
+  }
+  if (role === 'petty_cash') {
+    return `#/petty-cash/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
+  }
+  return `#/admin/Messages?message=${messageId}`;
 }
 
 export async function createMessage(user, payload, connection = pool) {
@@ -561,21 +596,124 @@ export async function createMessage(user, payload, connection = pool) {
   if (payload.requisitionId) {
     requisitionId = parseId(payload.requisitionId);
     if (!requisitionId) throw httpError(400, 'Invalid request reference.');
-    if (!['supervisor', 'requestor'].includes(user.role)) {
+    const scopedRoles = ['supervisor', 'requestor', 'head_of_department', 'finance'];
+    if (!scopedRoles.includes(user.role)) {
       throw httpError(403, 'You cannot link a message to this procurement request.');
     }
-    const where = user.role === 'requestor' ? 'id = ? AND requester_id = ?' : 'id = ? AND department_id = ?';
+    let where;
+    let params;
+    if (user.role === 'requestor') {
+      where = 'id = ? AND requester_id = ?';
+      params = [requisitionId, user.id];
+    } else if (user.role === 'supervisor') {
+      where = 'id = ? AND department_id = ?';
+      params = [requisitionId, departmentId];
+    } else if (user.role === 'head_of_department') {
+      where = `id = ? AND (department_id = ? OR EXISTS (
+        SELECT 1 FROM hod_department_assignments hda
+         WHERE hda.user_id = ? AND hda.department_id = requisitions.department_id))`;
+      params = [requisitionId, departmentId, user.id];
+    } else {
+      where = "id = ? AND hod_destination = 'Finance' AND finance_forwarded_at IS NOT NULL";
+      params = [requisitionId];
+    }
     const [requests] = await connection.execute(
-      `SELECT id FROM requisitions WHERE ${where} LIMIT 1`,
-      [requisitionId, user.role === 'requestor' ? user.id : departmentId]
+      `SELECT id FROM requisitions WHERE ${where} LIMIT 1`, params
     );
     if (!requests.length) throw httpError(403, 'The message must relate to one of your authorized requests.');
   }
 
+  const referenceType = text(payload.referenceType, 40) || (requisitionId ? 'requisition' : '');
+  const referenceId = payload.referenceId ? parseId(payload.referenceId) : null;
+  const referenceLabel = text(payload.referenceLabel, 190);
+  if (referenceId && !referenceType) throw httpError(400, 'A reference type is required when linking a record.');
+  if (referenceType === 'payment_request') {
+    if (!referenceId || !participant) throw httpError(400, 'Choose a valid payment request and recipient for this conversation.');
+    const [paymentRows] = await connection.execute(
+      `SELECT pr.id, pr.department_id AS departmentId, pr.requester_id AS requesterId,
+          pr.supervisor_id AS supervisorId, pr.hod_id AS hodId,
+          r.hod_destination AS hodDestination, r.finance_forwarded_at AS financeForwardedAt
+         FROM payment_requests pr LEFT JOIN requisitions r ON r.id = pr.requisition_id
+        WHERE pr.id = ? LIMIT 1`,
+      [referenceId]
+    );
+    const payment = paymentRows[0];
+    if (!payment || payment.hodDestination !== 'Finance' || !payment.financeForwardedAt) {
+      throw httpError(403, 'The conversation must relate to an authorized payment request.');
+    }
+    const canView = async (person) => {
+      if (person.role === 'finance') return true;
+      if (person.role === 'petty_cash') {
+        const [instructions] = await connection.execute(
+          `SELECT 1 FROM petty_cash_instructions
+            WHERE payment_request_id = ? AND assigned_to = ? LIMIT 1`,
+          [referenceId, person.id]
+        );
+        return instructions.length > 0;
+      }
+      if (person.role === 'head_of_department') {
+        if (Number(person.id) === Number(payment.hodId)) return true;
+        const [assignments] = await connection.execute(
+          `SELECT 1 FROM hod_department_assignments
+            WHERE user_id = ? AND department_id = ? LIMIT 1`,
+          [person.id, payment.departmentId]
+        );
+        return assignments.length > 0;
+      }
+      if (person.role === 'requestor') return Number(person.id) === Number(payment.requesterId);
+      if (person.role === 'supervisor') return Number(person.id) === Number(payment.supervisorId);
+      return false;
+    };
+    const recipient = { id: participant.id, role: participant.role };
+    if (!(await canView(user)) || !(await canView(recipient))) {
+      throw httpError(403, 'The conversation participants are not authorized for this payment request.');
+    }
+  }
+  if (referenceType === 'requisition' && referenceId) {
+    const [requestRows] = await connection.execute(
+      `SELECT id, department_id AS departmentId, requester_id AS requesterId,
+          supervisor_id AS supervisorId, hod_id AS hodId, hod_destination AS hodDestination,
+          finance_forwarded_at AS financeForwardedAt
+         FROM requisitions WHERE id = ? LIMIT 1`,
+      [referenceId]
+    );
+    const request = requestRows[0];
+    if (!request) throw httpError(404, 'The linked procurement request was not found.');
+    const canView = async (person) => {
+      if (person.role === 'requestor') return Number(person.id) === Number(request.requesterId);
+      if (person.role === 'supervisor') return Number(person.id) === Number(request.supervisorId);
+      if (person.role === 'head_of_department') {
+        if (Number(person.id) === Number(request.hodId)) return true;
+        const [assignments] = await connection.execute(
+          'SELECT 1 FROM hod_department_assignments WHERE user_id = ? AND department_id = ? LIMIT 1',
+          [person.id, request.departmentId]
+        );
+        return assignments.length > 0;
+      }
+      if (person.role === 'finance') return request.hodDestination === 'Finance' && Boolean(request.financeForwardedAt);
+      return false;
+    };
+    if (!participant || !(await canView(user)) || !(await canView({ id: participant.id, role: participant.role }))) {
+      throw httpError(403, 'The conversation participants are not authorized for this procurement request.');
+    }
+  }
+  if (['purchase_order', 'invoice'].includes(referenceType)) {
+    if (!referenceId || !participant) throw httpError(400, 'Choose a valid financial record and recipient for this conversation.');
+    if (!['admin', 'procurement', 'finance'].includes(user.role)
+      || !['admin', 'procurement', 'finance'].includes(participant.role)) {
+      throw httpError(403, 'Only Finance and Procurement users can discuss purchase orders or invoices.');
+    }
+    const table = referenceType === 'purchase_order' ? 'purchase_orders' : 'invoices';
+    const [records] = await connection.execute(`SELECT id FROM ${table} WHERE id = ? LIMIT 1`, [referenceId]);
+    if (!records.length) throw httpError(404, 'The linked financial record was not found.');
+  }
+
   const [result] = await connection.execute(
-    `INSERT INTO messages (department_id, requisition_id, sender_id, recipient_id, body, is_announcement)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [departmentId, requisitionId, user.id, participant?.id || null, body, announcement ? 1 : 0]
+    `INSERT INTO messages (department_id, requisition_id, reference_type, reference_id, reference_label,
+       sender_id, recipient_id, body, is_announcement)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [departmentId, requisitionId, referenceType || null, referenceId, referenceLabel || null,
+      user.id, participant?.id || null, body, announcement ? 1 : 0]
   );
   const messageId = Number(result.insertId);
   let recipients = [];
@@ -594,10 +732,14 @@ export async function createMessage(user, payload, connection = pool) {
   await saveAttachments(connection, messageId, attachments);
   await writeAudit(connection, user.id, announcement ? 'department_announcement' : 'message_sent',
     'message', messageId, { departmentId, recipientCount: recipients.length, requisitionId });
-  const link = announcement
-    ? `#/requester/Messages?message=${messageId}`
-    : messageLink(user, messageId, requisitionId);
   for (const recipientId of recipients) {
+    const [recipientRows] = await connection.execute(
+      'SELECT role FROM users WHERE id = ? LIMIT 1', [recipientId]
+    );
+    const recipientRole = recipientRows[0]?.role || '';
+    const link = announcement
+      ? '#/requester/Messages'
+      : messageLink(recipientRole, messageId, requisitionId);
     await createNotification(connection, recipientId, announcement ? 'Department announcement' : 'New message',
       `${user.name}: ${body || 'A document was attached.'}`, link, 'message');
   }

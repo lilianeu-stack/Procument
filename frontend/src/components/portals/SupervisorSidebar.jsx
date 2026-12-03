@@ -1,5 +1,5 @@
 import {
-  Bell, Boxes, Building2, ClipboardList, LayoutDashboard,
+  Bell, Boxes, Building2, ClipboardCheck, ClipboardList, LayoutDashboard,
   MessageSquare, UserRound
 } from 'lucide-react';
 import PortalSidebarFrame from './PortalSidebarFrame.jsx';
@@ -10,6 +10,7 @@ const groups = [
     { name: SUPERVISOR_PAGES[0], icon: LayoutDashboard },
     { name: SUPERVISOR_PAGES[2], icon: Building2 },
     { name: SUPERVISOR_PAGES[4], label: 'Requests', icon: ClipboardList },
+    { name: SUPERVISOR_PAGES[5], label: 'Review Requests', icon: ClipboardCheck },
     { name: SUPERVISOR_PAGES[6], icon: Boxes }
   ] },
   { section: 'COMMUNICATION', links: [

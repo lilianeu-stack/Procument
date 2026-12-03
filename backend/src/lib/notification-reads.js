@@ -21,12 +21,23 @@ export const READ_NOTIFICATION_SQL = `(
 // QA cleanup could otherwise leave a Stock Keeper badge pointing at a deleted
 // record, which is indistinguishable from a real unread route in the UI.
 export const VALID_NOTIFICATION_SQL = `(
-  n.category <> 'stock_routing'
-  OR n.link IS NULL
-  OR n.link NOT LIKE '%request=%'
-  OR EXISTS (
-    SELECT 1 FROM store_requests sr
-     WHERE CAST(sr.id AS CHAR) = SUBSTRING_INDEX(SUBSTRING_INDEX(n.link, 'request=', -1), '&', 1)
+  (
+    n.category <> 'stock_routing'
+    OR n.link IS NULL
+    OR n.link NOT LIKE '%request=%'
+    OR EXISTS (
+      SELECT 1 FROM store_requests sr
+       WHERE CAST(sr.id AS CHAR) = SUBSTRING_INDEX(SUBSTRING_INDEX(n.link, 'request=', -1), '&', 1)
+    )
+  )
+  AND (
+    n.category <> 'stock_issuance'
+    OR n.related_record_id IS NULL
+    OR EXISTS (
+      SELECT 1 FROM inventory_movements im
+       WHERE im.reference_no = n.related_record_id
+          OR im.reference_no LIKE CONCAT(n.related_record_id, '-%')
+    )
   )
 )`;
 

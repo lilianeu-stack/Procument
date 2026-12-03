@@ -52,9 +52,19 @@ export async function verifyDatabaseConnection() {
 // Idempotent schema extensions for existing installations. Fresh installs get
 // these columns from backend/database/schema.sql as well.
 const REQUISITION_STATUSES = [
-  'Draft', 'Submitted', 'Pending Supervisor Approval', 'Information Required',
-  'Approved by Supervisor', 'Rejected by Supervisor', 'Forwarded to Procurement',
-  'Under Procurement Review', 'Procurement Approved', 'Procurement Rejected',
+  'Draft', 'Submitted', 'Pending Supervisor Review', 'Pending Supervisor Approval', 'Information Required',
+  'Approved by Supervisor', 'Rejected by Supervisor',
+  'Forwarded to Head of Department', 'Pending HOD Review',
+  'Returned by HOD for Clarification',
+  'HOD Approved - Sent to Procurement', 'HOD Approved - Sent to Finance',
+  'HOD Rejected',
+  'Forwarded to Procurement',
+  'Under Procurement Review', 'Under Finance Review',
+  'Pending Finance Review', 'Returned for Clarification',
+  'Finance Approved', 'Finance Rejected',
+  'Sent to Petty Cash', 'Pending Petty Cash Acceptance', 'Petty Cash Accepted',
+  'Payment in Progress', 'Partially Paid', 'Payment Completed', 'Petty Cash Rejected',
+  'Procurement Approved', 'Procurement Rejected',
   'Processing', 'Awaiting Stock Issue', 'Partially Issued', 'Returned to Supervisor',
   'Completed', 'Cancelled',
   // Legacy statuses are retained so existing procurement records keep working.
@@ -285,10 +295,27 @@ export async function applySchemaMigrations() {
     { table: 'requisitions', column: 'forwarded_by_supervisor', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_by_supervisor INT UNSIGNED NULL AFTER forwarded_at' },
     // Supervisor routing decision metadata. The destination is independent of
     // the legacy approval decision; `Split` records a controlled partial issue.
-    { table: 'requisitions', column: 'routing_destination', ddl: "ALTER TABLE requisitions ADD COLUMN routing_destination ENUM('Procurement','Stock Keeper','Split') NULL AFTER forwarded_by_supervisor" },
+    { table: 'requisitions', column: 'routing_destination', ddl: "ALTER TABLE requisitions ADD COLUMN routing_destination ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL AFTER forwarded_by_supervisor" },
     { table: 'requisitions', column: 'routing_comments', ddl: 'ALTER TABLE requisitions ADD COLUMN routing_comments TEXT NULL AFTER routing_destination' },
     { table: 'requisitions', column: 'routed_by_supervisor', ddl: 'ALTER TABLE requisitions ADD COLUMN routed_by_supervisor INT UNSIGNED NULL AFTER routing_comments' },
     { table: 'requisitions', column: 'routed_at', ddl: 'ALTER TABLE requisitions ADD COLUMN routed_at DATETIME NULL AFTER routed_by_supervisor' },
+    // Head of Department approval metadata. These columns are append-only in
+    // normal workflow use; the full decision trail is also written to
+    // requisition_activity and audit_logs.
+    { table: 'requisitions', column: 'forwarded_to_hod_by', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_to_hod_by INT UNSIGNED NULL AFTER routed_at' },
+    { table: 'requisitions', column: 'forwarded_to_hod_at', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_to_hod_at DATETIME NULL AFTER forwarded_to_hod_by' },
+    { table: 'requisitions', column: 'hod_id', ddl: 'ALTER TABLE requisitions ADD COLUMN hod_id INT UNSIGNED NULL AFTER forwarded_to_hod_at' },
+    { table: 'requisitions', column: 'hod_decision', ddl: "ALTER TABLE requisitions ADD COLUMN hod_decision ENUM('Approved','Rejected','Returned for Clarification') NULL AFTER hod_id" },
+    { table: 'requisitions', column: 'hod_decision_at', ddl: 'ALTER TABLE requisitions ADD COLUMN hod_decision_at DATETIME NULL AFTER hod_decision' },
+    { table: 'requisitions', column: 'hod_comments', ddl: 'ALTER TABLE requisitions ADD COLUMN hod_comments TEXT NULL AFTER hod_decision_at' },
+    { table: 'requisitions', column: 'hod_rejection_reason', ddl: 'ALTER TABLE requisitions ADD COLUMN hod_rejection_reason TEXT NULL AFTER hod_comments' },
+    { table: 'requisitions', column: 'hod_destination', ddl: "ALTER TABLE requisitions ADD COLUMN hod_destination ENUM('Procurement','Finance') NULL AFTER hod_rejection_reason" },
+    { table: 'requisitions', column: 'finance_forwarded_by', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_forwarded_by INT UNSIGNED NULL AFTER hod_destination' },
+    { table: 'requisitions', column: 'finance_forwarded_at', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_forwarded_at DATETIME NULL AFTER finance_forwarded_by' },
+    { table: 'requisitions', column: 'finance_review_status', ddl: "ALTER TABLE requisitions ADD COLUMN finance_review_status ENUM('Pending','Under Review','Completed') NULL AFTER finance_forwarded_at" },
+    { table: 'requisitions', column: 'finance_reviewed_by', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_reviewed_by INT UNSIGNED NULL AFTER finance_review_status' },
+    { table: 'requisitions', column: 'finance_reviewed_at', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_reviewed_at DATETIME NULL AFTER finance_reviewed_by' },
+    { table: 'requisitions', column: 'finance_notes', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_notes TEXT NULL AFTER finance_reviewed_at' },
     { table: 'store_requests', column: 'requisition_id', ddl: 'ALTER TABLE store_requests ADD COLUMN requisition_id INT UNSIGNED NULL AFTER department_id' },
     { table: 'store_requests', column: 'routed_by_supervisor', ddl: 'ALTER TABLE store_requests ADD COLUMN routed_by_supervisor INT UNSIGNED NULL AFTER reviewed_by' },
     { table: 'store_requests', column: 'routed_at', ddl: 'ALTER TABLE store_requests ADD COLUMN routed_at DATETIME NULL AFTER routed_by_supervisor' },
@@ -401,6 +428,7 @@ export async function applySchemaMigrations() {
     { table: 'goods_receipts', column: 'supplier_id', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supplier_id INT UNSIGNED NULL AFTER updated_at' },
     { table: 'goods_receipts', column: 'supplied_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supplied_by VARCHAR(190) NULL AFTER supplier_id' },
     { table: 'goods_receipts', column: 'receiving_department', ddl: 'ALTER TABLE goods_receipts ADD COLUMN receiving_department VARCHAR(180) NULL AFTER supplied_by' },
+    { table: 'goods_receipts', column: 'delivery_location', ddl: 'ALTER TABLE goods_receipts ADD COLUMN delivery_location VARCHAR(500) NULL AFTER receiving_department' },
     { table: 'goods_receipts', column: 'received_by_name', ddl: 'ALTER TABLE goods_receipts ADD COLUMN received_by_name VARCHAR(150) NULL AFTER receiving_department' },
     { table: 'goods_receipts', column: 'verified_by_name', ddl: 'ALTER TABLE goods_receipts ADD COLUMN verified_by_name VARCHAR(150) NULL AFTER received_by_name' },
     // Signature photos are normalised to compact WebP data URLs before storage.
@@ -410,12 +438,15 @@ export async function applySchemaMigrations() {
     { table: 'goods_receipt_items', column: 'comment', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN comment TEXT NULL AFTER quantity' },
     { table: 'goods_receipts', column: 'comments', ddl: 'ALTER TABLE goods_receipts ADD COLUMN comments TEXT NULL AFTER updated_at' },
     { table: 'goods_receipts', column: 'idempotency_key', ddl: 'ALTER TABLE goods_receipts ADD COLUMN idempotency_key VARCHAR(80) NULL AFTER comments' },
+    { table: 'goods_receipts', column: 'receipt_method', ddl: "ALTER TABLE goods_receipts ADD COLUMN receipt_method ENUM('supplier_grn','procurement','manual') NOT NULL DEFAULT 'supplier_grn' AFTER idempotency_key" },
     { table: 'goods_receipt_items', column: 'delivered_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN delivered_quantity INT UNSIGNED NULL AFTER quantity' },
     { table: 'goods_receipt_items', column: 'damaged_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN damaged_quantity INT UNSIGNED NOT NULL DEFAULT 0 AFTER delivered_quantity' },
     { table: 'goods_receipt_items', column: 'condition', ddl: "ALTER TABLE goods_receipt_items ADD COLUMN `condition` VARCHAR(40) NULL AFTER damaged_quantity" },
     { table: 'goods_receipt_items', column: 'comments', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN comments TEXT NULL AFTER `condition`' },
     { table: 'goods_receipt_items', column: 'department_id', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN department_id INT UNSIGNED NULL AFTER comments' },
     { table: 'goods_receipt_items', column: 'storage_location', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN storage_location VARCHAR(150) NULL AFTER department_id' },
+    { table: 'goods_receipt_items', column: 'purchase_order_item_id', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN purchase_order_item_id INT UNSIGNED NULL AFTER goods_receipt_id' },
+    { table: 'goods_receipt_items', column: 'description', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN description TEXT NULL AFTER item_id' },
     { table: 'invoices', column: 'invoice_date', ddl: 'ALTER TABLE invoices ADD COLUMN invoice_date DATE NULL AFTER status' },
     { table: 'invoices', column: 'due_date', ddl: 'ALTER TABLE invoices ADD COLUMN due_date DATE NULL AFTER invoice_date' },
     { table: 'invoices', column: 'submitted_at', ddl: 'ALTER TABLE invoices ADD COLUMN submitted_at DATETIME NULL AFTER reviewed_by' },
@@ -462,6 +493,11 @@ export async function applySchemaMigrations() {
     return Boolean(row);
   };
 
+  if (!(await migrationApplied('stock-issuance-notification-body-text'))) {
+    await pool.query('ALTER TABLE notifications MODIFY COLUMN body TEXT NOT NULL');
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('stock-issuance-notification-body-text')");
+  }
+
   if (!(await migrationApplied('stockkeeper-decision-backfill'))) {
     // Historical routed requests were already accepted by workflow convention.
     // Backfill them once so their Bin Card history remains readable; requests
@@ -490,36 +526,39 @@ export async function applySchemaMigrations() {
   await pool.query("UPDATE inventory_movements SET direction = 'Out' WHERE movement_type = 'Issue'");
   await pool.query("UPDATE inventory_movements SET reference_no = CONCAT('LEGACY-', id) WHERE reference_no IS NULL");
 
-  // Supervisor approval now hands the request to Procurement in the same
-  // transaction. Recover records approved before that change so they are not
-  // missing from the received queue, while keeping the old activity intact.
-  await pool.query(
-    `INSERT INTO requisition_activity (requisition_id, user_id, action, details, previous_status, new_status)
-     SELECT r.id, r.supervisor_id, 'forwarded_to_procurement',
-            JSON_OBJECT('destination', 'Procurement', 'supervisorId', r.supervisor_id),
-            r.status, 'Forwarded to Procurement'
-       FROM requisitions r
-      WHERE r.forwarded_by_supervisor IS NULL
-        AND r.forwarded_at IS NULL
-        AND r.supervisor_decision = 'Approved'
-        AND r.status = 'Approved by Supervisor'
-        AND r.supervisor_id IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM requisition_activity a
-           WHERE a.requisition_id = r.id AND a.action = 'forwarded_to_procurement'
-        )`
-  );
-  await pool.query(
-    `UPDATE requisitions
-        SET forwarded_by_supervisor = supervisor_id,
-            forwarded_at = COALESCE(supervisor_decision_at, NOW()),
-            status = 'Forwarded to Procurement'
-      WHERE forwarded_by_supervisor IS NULL
-        AND forwarded_at IS NULL
-        AND supervisor_decision = 'Approved'
-        AND status = 'Approved by Supervisor'
-        AND supervisor_id IS NOT NULL`
-  );
+  if (!(await migrationApplied('supervisor-approval-procurement-backfill'))) {
+    // Preserve historical approvals made before destination routing existed.
+    // New approvals remain unforwarded until a Supervisor explicitly chooses
+    // Procurement or Stock Keeper.
+    await pool.query(
+      `INSERT INTO requisition_activity (requisition_id, user_id, action, details, previous_status, new_status)
+       SELECT r.id, r.supervisor_id, 'forwarded_to_procurement',
+              JSON_OBJECT('destination', 'Procurement', 'supervisorId', r.supervisor_id),
+              r.status, 'Forwarded to Procurement'
+         FROM requisitions r
+        WHERE r.forwarded_by_supervisor IS NULL
+          AND r.forwarded_at IS NULL
+          AND r.supervisor_decision = 'Approved'
+          AND r.status = 'Approved by Supervisor'
+          AND r.supervisor_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM requisition_activity a
+             WHERE a.requisition_id = r.id AND a.action = 'forwarded_to_procurement'
+          )`
+    );
+    await pool.query(
+      `UPDATE requisitions
+          SET forwarded_by_supervisor = supervisor_id,
+              forwarded_at = COALESCE(supervisor_decision_at, NOW()),
+              status = 'Forwarded to Procurement'
+        WHERE forwarded_by_supervisor IS NULL
+          AND forwarded_at IS NULL
+          AND supervisor_decision = 'Approved'
+          AND status = 'Approved by Supervisor'
+          AND supervisor_id IS NOT NULL`
+    );
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('supervisor-approval-procurement-backfill')");
+  }
 
   const foreignKeys = [
     { table: 'rfq_committee_reviews', name: 'fk_rfq_committee_review_supplier', ddl: 'ALTER TABLE rfq_committee_reviews ADD CONSTRAINT fk_rfq_committee_review_supplier FOREIGN KEY (recommended_supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL' },
@@ -528,6 +567,10 @@ export async function applySchemaMigrations() {
     { table: 'requisitions', name: 'fk_req_supervisor', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_supervisor FOREIGN KEY (supervisor_id) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'requisitions', name: 'fk_req_forwarded_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_forwarded_by FOREIGN KEY (forwarded_by_supervisor) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'requisitions', name: 'fk_req_routed_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_routed_by FOREIGN KEY (routed_by_supervisor) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'requisitions', name: 'fk_req_forwarded_to_hod_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_forwarded_to_hod_by FOREIGN KEY (forwarded_to_hod_by) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'requisitions', name: 'fk_req_hod', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_hod FOREIGN KEY (hod_id) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'requisitions', name: 'fk_req_finance_forwarded_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_finance_forwarded_by FOREIGN KEY (finance_forwarded_by) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'requisitions', name: 'fk_req_finance_reviewed_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_finance_reviewed_by FOREIGN KEY (finance_reviewed_by) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'store_requests', name: 'fk_store_request_requisition', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_requisition FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE SET NULL' },
     { table: 'store_requests', name: 'fk_store_request_routed_by', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_routed_by FOREIGN KEY (routed_by_supervisor) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'store_requests', name: 'fk_store_request_decided_by', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_decided_by FOREIGN KEY (stockkeeper_decision_by) REFERENCES users(id) ON DELETE SET NULL' },
@@ -548,6 +591,7 @@ export async function applySchemaMigrations() {
   const indexes = [
     { table: 'requisitions', name: 'idx_req_requester_status', ddl: 'CREATE INDEX idx_req_requester_status ON requisitions (requester_id, status)' },
     { table: 'requisitions', name: 'idx_req_department_status', ddl: 'CREATE INDEX idx_req_department_status ON requisitions (department_id, status)' },
+    { table: 'requisitions', name: 'idx_req_hod_department_status', ddl: 'CREATE INDEX idx_req_hod_department_status ON requisitions (hod_id, department_id, status)' },
     { table: 'requisition_activity', name: 'idx_req_activity_date', ddl: 'CREATE INDEX idx_req_activity_date ON requisition_activity (requisition_id, created_at)' },
     { table: 'messages', name: 'idx_messages_thread', ddl: 'CREATE INDEX idx_messages_thread ON messages (department_id, sender_id, recipient_id, created_at)' },
     { table: 'message_recipients', name: 'idx_msg_recipient_unread', ddl: 'CREATE INDEX idx_msg_recipient_unread ON message_recipients (user_id, is_read, message_id)' },
@@ -576,6 +620,7 @@ export async function applySchemaMigrations() {
   const enumUpdates = [
     { table: 'users', column: 'role', values: USER_ROLES, required: "'storekeeper'", definition: `ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'requestor'` },
     { table: 'requisitions', column: 'status', values: REQUISITION_STATUSES, required: "'Awaiting Stock Issue'", definition: `ENUM(${REQUISITION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
+    { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
     { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }
   ];
   for (const update of enumUpdates) {
@@ -585,7 +630,11 @@ export async function applySchemaMigrations() {
       [update.table, update.column]
     );
     const columnType = rows[0]?.columnType || '';
-    if (columnType && !columnType.includes(update.required)) {
+    // Check every declared value, not only one sentinel. New workflow values
+    // can be added without silently skipping an existing installation whose
+    // ENUM already contains the old sentinel.
+    const missingValue = update.values.some((value) => !columnType.includes(`'${value}'`));
+    if (columnType && (missingValue || !columnType.includes(update.required))) {
       await pool.query(`ALTER TABLE ${update.table} MODIFY COLUMN ${update.column} ${update.definition}`);
     }
   }
@@ -705,6 +754,21 @@ export async function applySchemaMigrations() {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )`,
+    // A HOD can be responsible for more than one Department. The user's own
+    // department_id remains the default assignment for existing accounts; this
+    // table is additive and is used when an Administrator needs an explicit
+    // multi-Department scope.
+    `CREATE TABLE IF NOT EXISTS hod_department_assignments (
+      user_id INT UNSIGNED NOT NULL,
+      department_id INT UNSIGNED NOT NULL,
+      assigned_by INT UNSIGNED NULL,
+      assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, department_id),
+      CONSTRAINT fk_hod_assignment_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_hod_assignment_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE CASCADE,
+      CONSTRAINT fk_hod_assignment_creator FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_hod_assignment_department (department_id, user_id)
+    )`,
     `CREATE TABLE IF NOT EXISTS requisition_attachments (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       requisition_id INT UNSIGNED NOT NULL,
@@ -731,6 +795,9 @@ export async function applySchemaMigrations() {
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       department_id INT UNSIGNED NULL,
       requisition_id INT UNSIGNED NULL,
+      reference_type VARCHAR(40) NULL,
+      reference_id BIGINT UNSIGNED NULL,
+      reference_label VARCHAR(190) NULL,
       sender_id INT UNSIGNED NOT NULL,
       recipient_id INT UNSIGNED NULL,
       body TEXT NOT NULL,
@@ -1120,9 +1187,277 @@ export async function applySchemaMigrations() {
       CONSTRAINT uq_grn_supplier_decision_order UNIQUE (purchase_order_id),
       CONSTRAINT fk_grn_supplier_decision_order FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
       CONSTRAINT fk_grn_supplier_decision_user FOREIGN KEY (decided_by) REFERENCES users(id) ON DELETE SET NULL
+    )`,
+    // A payment request is the Finance-side financial record created when a
+    // Head of Department forwards a request to Finance. The original
+    // requisition, purchase order and invoice remain the source documents; this
+    // table adds the amount, currency, Finance decision and payment method
+    // without duplicating the originating record.
+    `CREATE TABLE IF NOT EXISTS payment_requests (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      reference VARCHAR(40) NOT NULL UNIQUE,
+      requisition_id INT UNSIGNED NULL,
+      purchase_order_id INT UNSIGNED NULL,
+      invoice_id INT UNSIGNED NULL,
+      original_document_ref VARCHAR(190) NULL,
+      department_id INT UNSIGNED NULL,
+      requester_id INT UNSIGNED NULL,
+      supervisor_id INT UNSIGNED NULL,
+      hod_id INT UNSIGNED NULL,
+      title VARCHAR(180) NULL,
+      purpose TEXT NULL,
+      amount DECIMAL(14,2) NOT NULL DEFAULT 0,
+      currency VARCHAR(10) NOT NULL DEFAULT 'RWF',
+      required_payment_date DATE NULL,
+      supplier_id INT UNSIGNED NULL,
+      supplier_name VARCHAR(190) NULL,
+      recipient_name VARCHAR(190) NULL,
+      status ENUM('Pending Finance Review','Returned for Clarification','Finance Approved','Finance Rejected','Sent to Petty Cash','Pending Petty Cash Acceptance','Petty Cash Accepted','Payment in Progress','Partially Paid','Payment Completed','Petty Cash Rejected','Cancelled') NOT NULL DEFAULT 'Pending Finance Review',
+      finance_decision ENUM('Approved','Rejected','Returned for Clarification') NULL,
+      finance_decision_at DATETIME NULL,
+      finance_decided_by INT UNSIGNED NULL,
+      finance_reason TEXT NULL,
+      finance_comments TEXT NULL,
+      payment_method VARCHAR(40) NULL,
+      payment_method_selected_by INT UNSIGNED NULL,
+      payment_method_selected_at DATETIME NULL,
+      forwarded_to_petty_cash_by INT UNSIGNED NULL,
+      forwarded_to_petty_cash_at DATETIME NULL,
+      amount_paid DECIMAL(14,2) NOT NULL DEFAULT 0,
+      completed_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_payment_req_requisition FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_po FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_requester FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_supervisor FOREIGN KEY (supervisor_id) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_hod FOREIGN KEY (hod_id) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_finance_by FOREIGN KEY (finance_decided_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_method_by FOREIGN KEY (payment_method_selected_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_req_petty_by FOREIGN KEY (forwarded_to_petty_cash_by) REFERENCES users(id) ON DELETE SET NULL,
+      UNIQUE KEY uq_payment_request_requisition (requisition_id),
+      INDEX idx_payment_req_status (status, created_at),
+      INDEX idx_payment_req_department (department_id, status),
+      INDEX idx_payment_req_method (payment_method, status)
+    )`,
+    `CREATE TABLE IF NOT EXISTS payment_activity (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      payment_request_id BIGINT UNSIGNED NULL,
+      instruction_id BIGINT UNSIGNED NULL,
+      payment_id BIGINT UNSIGNED NULL,
+      user_id INT UNSIGNED NULL,
+      user_role VARCHAR(40) NULL,
+      action VARCHAR(100) NOT NULL,
+      comments TEXT NULL,
+      previous_status VARCHAR(80) NULL,
+      new_status VARCHAR(80) NULL,
+      destination VARCHAR(40) NULL,
+      details JSON NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_payment_activity_request FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+      CONSTRAINT fk_payment_activity_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_payment_activity_request (payment_request_id, created_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS payment_documents (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      payment_request_id BIGINT UNSIGNED NULL,
+      instruction_id BIGINT UNSIGNED NULL,
+      payment_id BIGINT UNSIGNED NULL,
+      source_requisition_attachment_id BIGINT UNSIGNED NULL,
+      document_type ENUM('Supporting','Payment Proof','Receipt','Other') NOT NULL DEFAULT 'Supporting',
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(150) NOT NULL,
+      file_size INT UNSIGNED NOT NULL,
+      file_data LONGBLOB NOT NULL,
+      uploaded_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_payment_doc_request FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+      CONSTRAINT fk_payment_doc_source_attachment FOREIGN KEY (source_requisition_attachment_id) REFERENCES requisition_attachments(id) ON DELETE SET NULL,
+      CONSTRAINT fk_payment_doc_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_payment_doc_request (payment_request_id, document_type)
+    )`,
+    // One instruction per payment request. The unique key is the database-level
+    // guard against accidentally forwarding the same approved payment twice.
+    `CREATE TABLE IF NOT EXISTS petty_cash_instructions (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      reference VARCHAR(40) NOT NULL UNIQUE,
+      payment_request_id BIGINT UNSIGNED NOT NULL,
+      requisition_id INT UNSIGNED NULL,
+      department_id INT UNSIGNED NULL,
+      amount DECIMAL(14,2) NOT NULL,
+      currency VARCHAR(10) NOT NULL DEFAULT 'RWF',
+      required_payment_date DATE NULL,
+      recipient_name VARCHAR(190) NULL,
+      purpose TEXT NULL,
+      status ENUM('Pending','Accepted','Rejected','Clarification Requested','In Progress','Partially Paid','Completed','Cancelled') NOT NULL DEFAULT 'Pending',
+      forwarded_by INT UNSIGNED NOT NULL,
+      assigned_to INT UNSIGNED NULL,
+      forwarded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      accepted_by INT UNSIGNED NULL,
+      accepted_at DATETIME NULL,
+      rejected_by INT UNSIGNED NULL,
+      rejected_at DATETIME NULL,
+      rejection_reason TEXT NULL,
+      started_by INT UNSIGNED NULL,
+      started_at DATETIME NULL,
+      notes TEXT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_petty_instruction_payment (payment_request_id),
+      CONSTRAINT fk_petty_instruction_payment FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+      CONSTRAINT fk_petty_instruction_requisition FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_instruction_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_instruction_forwarded_by FOREIGN KEY (forwarded_by) REFERENCES users(id),
+      CONSTRAINT fk_petty_instruction_assigned_to FOREIGN KEY (assigned_to) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_instruction_accepted_by FOREIGN KEY (accepted_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_instruction_rejected_by FOREIGN KEY (rejected_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_instruction_started_by FOREIGN KEY (started_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_petty_instruction_status (status, forwarded_at),
+      INDEX idx_petty_instruction_assignee_status (assigned_to, status, forwarded_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS petty_cash_payments (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      instruction_id BIGINT UNSIGNED NOT NULL,
+      payment_request_id BIGINT UNSIGNED NULL,
+      idempotency_key VARCHAR(64) NULL,
+      amount DECIMAL(14,2) NOT NULL,
+      payment_date DATE NOT NULL,
+      recipient_name VARCHAR(190) NULL,
+      purpose TEXT NULL,
+      payment_reference VARCHAR(120) NULL,
+      remarks TEXT NULL,
+      paid_by INT UNSIGNED NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_petty_payment_instruction FOREIGN KEY (instruction_id) REFERENCES petty_cash_instructions(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_petty_payment_request FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_payment_officer FOREIGN KEY (paid_by) REFERENCES users(id),
+      UNIQUE KEY uq_petty_payment_idempotency (idempotency_key),
+      UNIQUE KEY uq_petty_payment_reference (instruction_id, payment_reference),
+      INDEX idx_petty_payment_instruction (instruction_id, payment_date)
+    )`,
+    `CREATE TABLE IF NOT EXISTS petty_cash_ledger (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      entry_type ENUM('Fund','Payment','Adjustment','Reversal') NOT NULL,
+      direction ENUM('In','Out') NOT NULL,
+      amount DECIMAL(14,2) NOT NULL,
+      balance_after DECIMAL(14,2) NOT NULL DEFAULT 0,
+      instruction_id BIGINT UNSIGNED NULL,
+      payment_id BIGINT UNSIGNED NULL,
+      reference VARCHAR(120) NULL,
+      description TEXT NULL,
+      created_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_petty_ledger_instruction FOREIGN KEY (instruction_id) REFERENCES petty_cash_instructions(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_ledger_payment FOREIGN KEY (payment_id) REFERENCES petty_cash_payments(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_ledger_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_petty_ledger_date (created_at)
     )`
   ];
   for (const ddl of tables) await pool.query(ddl);
+
+  // Conversations can be linked to a Purchase Order, invoice, payment request
+  // or Petty Cash instruction in addition to the original requisition.
+  const messageReferenceAdditions = [
+    { column: 'reference_type', ddl: 'ALTER TABLE messages ADD COLUMN reference_type VARCHAR(40) NULL AFTER requisition_id' },
+    { column: 'reference_id', ddl: 'ALTER TABLE messages ADD COLUMN reference_id BIGINT UNSIGNED NULL AFTER reference_type' },
+    { column: 'reference_label', ddl: 'ALTER TABLE messages ADD COLUMN reference_label VARCHAR(190) NULL AFTER reference_id' }
+  ];
+  for (const migration of messageReferenceAdditions) {
+    if (!(await columnExists('messages', migration.column))) await pool.query(migration.ddl);
+  }
+  if (!(await indexExists('messages', 'idx_messages_reference'))) {
+    await pool.query('CREATE INDEX idx_messages_reference ON messages (reference_type, reference_id)');
+  }
+
+  const paymentColumns = [
+    { table: 'payment_documents', column: 'source_requisition_attachment_id', ddl: 'ALTER TABLE payment_documents ADD COLUMN source_requisition_attachment_id BIGINT UNSIGNED NULL AFTER payment_id' },
+    { table: 'petty_cash_payments', column: 'idempotency_key', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN idempotency_key VARCHAR(64) NULL AFTER payment_request_id' },
+    { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' }
+  ];
+  for (const migration of paymentColumns) {
+    if (!(await columnExists(migration.table, migration.column))) await pool.query(migration.ddl);
+  }
+  if (!(await indexExists('petty_cash_payments', 'uq_petty_payment_idempotency'))) {
+    await pool.query('CREATE UNIQUE INDEX uq_petty_payment_idempotency ON petty_cash_payments (idempotency_key)');
+  }
+  await pool.query(
+    `UPDATE petty_cash_instructions
+        SET assigned_to = (SELECT u.id FROM users u WHERE u.role = 'petty_cash' AND u.active = TRUE ORDER BY u.id LIMIT 1)
+      WHERE assigned_to IS NULL
+        AND EXISTS (SELECT 1 FROM users u WHERE u.role = 'petty_cash' AND u.active = TRUE)`
+  );
+  if (!(await indexExists('petty_cash_instructions', 'idx_petty_instruction_assignee_status'))) {
+    await pool.query('CREATE INDEX idx_petty_instruction_assignee_status ON petty_cash_instructions (assigned_to, status, forwarded_at)');
+  }
+
+  const paymentConstraints = [
+    { table: 'payment_documents', name: 'fk_payment_doc_instruction', ddl: 'ALTER TABLE payment_documents ADD CONSTRAINT fk_payment_doc_instruction FOREIGN KEY (instruction_id) REFERENCES petty_cash_instructions(id) ON DELETE CASCADE' },
+    { table: 'payment_documents', name: 'fk_payment_doc_payment', ddl: 'ALTER TABLE payment_documents ADD CONSTRAINT fk_payment_doc_payment FOREIGN KEY (payment_id) REFERENCES petty_cash_payments(id) ON DELETE CASCADE' },
+    { table: 'payment_documents', name: 'fk_payment_doc_source_attachment', ddl: 'ALTER TABLE payment_documents ADD CONSTRAINT fk_payment_doc_source_attachment FOREIGN KEY (source_requisition_attachment_id) REFERENCES requisition_attachments(id) ON DELETE SET NULL' },
+    { table: 'petty_cash_instructions', name: 'fk_petty_instruction_assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD CONSTRAINT fk_petty_instruction_assigned_to FOREIGN KEY (assigned_to) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'payment_activity', name: 'fk_payment_activity_instruction', ddl: 'ALTER TABLE payment_activity ADD CONSTRAINT fk_payment_activity_instruction FOREIGN KEY (instruction_id) REFERENCES petty_cash_instructions(id) ON DELETE CASCADE' },
+    { table: 'payment_activity', name: 'fk_payment_activity_payment', ddl: 'ALTER TABLE payment_activity ADD CONSTRAINT fk_payment_activity_payment FOREIGN KEY (payment_id) REFERENCES petty_cash_payments(id) ON DELETE CASCADE' }
+  ];
+  for (const constraint of paymentConstraints) {
+    if (!(await constraintExists(constraint.table, constraint.name))) await pool.query(constraint.ddl);
+  }
+
+  const publicRfqAdditions = [
+    { table: 'quotations', column: 'validity_days', ddl: 'ALTER TABLE quotations ADD COLUMN validity_days INT UNSIGNED NULL AFTER delivery_days' },
+    { table: 'rfq_link_tokens', column: 'expires_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN expires_at DATETIME NULL AFTER supplier_id' },
+    { table: 'rfq_link_tokens', column: 'revoked_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN revoked_at DATETIME NULL AFTER expires_at' }
+  ];
+  for (const migration of publicRfqAdditions) {
+    if (!(await columnExists(migration.table, migration.column))) await pool.query(migration.ddl);
+  }
+  if (!(await indexExists('rfq_link_tokens', 'idx_rfq_link_token_status'))) {
+    await pool.query(
+      'CREATE INDEX idx_rfq_link_token_status ON rfq_link_tokens (rfq_id, supplier_id, revoked_at, expires_at)'
+    );
+  }
+  const deliveryAdditions = [
+    { column: 'item_category', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN item_category VARCHAR(100) NULL AFTER item_name' },
+    { column: 'delivery_location', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN delivery_location VARCHAR(500) NULL AFTER delivery_date' },
+    { column: 'assigned_user_id', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN assigned_user_id INT UNSIGNED NULL AFTER inventory_movement_id' },
+    { column: 'procurement_remarks', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN procurement_remarks TEXT NULL AFTER assigned_user_id' },
+    { column: 'received_quantity', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN received_quantity INT UNSIGNED NOT NULL DEFAULT 0 AFTER procurement_remarks' },
+    { column: 'rejected_quantity', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN rejected_quantity INT UNSIGNED NOT NULL DEFAULT 0 AFTER received_quantity' },
+    { column: 'last_receipt_reference', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN last_receipt_reference VARCHAR(30) NULL AFTER rejected_quantity' },
+    { column: 'last_receipt_at', ddl: 'ALTER TABLE purchase_order_delivery_items ADD COLUMN last_receipt_at DATETIME NULL AFTER last_receipt_reference' }
+  ];
+  for (const migration of deliveryAdditions) {
+    if (!(await columnExists('purchase_order_delivery_items', migration.column))) {
+      await pool.query(migration.ddl);
+    }
+  }
+  await pool.query(
+    `ALTER TABLE purchase_order_delivery_items
+       MODIFY status ENUM('Pending','Accepted','Rejected','Partially received','Received') NOT NULL DEFAULT 'Pending'`
+  );
+  const newConstraints = [
+    {
+      table: 'purchase_order_delivery_items',
+      name: 'fk_po_delivery_assigned_user',
+      ddl: 'ALTER TABLE purchase_order_delivery_items ADD CONSTRAINT fk_po_delivery_assigned_user FOREIGN KEY (assigned_user_id) REFERENCES users(id) ON DELETE SET NULL'
+    },
+    {
+      table: 'goods_receipt_items',
+      name: 'fk_grn_item_po_line',
+      ddl: 'ALTER TABLE goods_receipt_items ADD CONSTRAINT fk_grn_item_po_line FOREIGN KEY (purchase_order_item_id) REFERENCES purchase_order_items(id) ON DELETE SET NULL'
+    }
+  ];
+  for (const constraint of newConstraints) {
+    if (!(await constraintExists(constraint.table, constraint.name))) await pool.query(constraint.ddl);
+  }
+  if (!(await indexExists('purchase_order_delivery_items', 'idx_po_delivery_assignee_status'))) {
+    await pool.query('CREATE INDEX idx_po_delivery_assignee_status ON purchase_order_delivery_items (assigned_user_id, status, created_at)');
+  }
+  if (!(await indexExists('goods_receipt_items', 'idx_grn_item_po_line'))) {
+    await pool.query('CREATE INDEX idx_grn_item_po_line ON goods_receipt_items (purchase_order_item_id, goods_receipt_id)');
+  }
   await seedDepartmentHierarchy();
 
   if (!(await migrationApplied('stock-location-backfill'))) {

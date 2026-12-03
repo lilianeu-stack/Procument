@@ -3,7 +3,7 @@ import { Router } from 'express';
 import pool from '../config/db.js';
 import { allowRoles } from '../middleware/auth.js';
 import { writeAudit } from '../lib/events.js';
-import { normalizeEmail, validEmail } from '../utils/email-config.js';
+import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-config.js';
 import { buildRequestedItemsEmail } from '../utils/email-reply.js';
 import { normalizeSignature } from '../utils/signature.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -20,13 +20,17 @@ const router = Router();
 const managers = ['admin', 'procurement'];
 
 function clientInboxUrl(result) {
-  let origin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+  const baseUrl = emailConfigStatus().appBaseUrl;
   try {
-    origin = new URL(origin).origin;
+    const url = new URL(baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported frontend URL scheme.');
+    return `${url.origin}/#/admin/Email%20Inbox?google=${encodeURIComponent(result)}`;
   } catch {
-    origin = 'http://localhost:5173';
+    const error = new Error('The public frontend URL is unavailable. Start the response tunnel before connecting Google.');
+    error.status = 503;
+    error.code = 'PUBLIC_FRONTEND_UNAVAILABLE';
+    throw error;
   }
-  return `${origin}/#/admin/Email%20Inbox?google=${encodeURIComponent(result)}`;
 }
 
 async function consumeOAuthState(rawState) {
@@ -165,7 +169,10 @@ async function requisitionFormEmail(connection, requisitionId, { token, recipien
        FROM requisitions r
        LEFT JOIN departments d ON d.id = r.department_id
        LEFT JOIN users u ON u.id = r.requester_id
-      WHERE r.id = ? AND r.forwarded_by_supervisor IS NOT NULL LIMIT 1`,
+      WHERE r.id = ?
+        AND ((r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
+          OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL))
+      LIMIT 1`,
     [requisitionId]
   );
   if (!requisition) return null;
@@ -203,7 +210,10 @@ router.get('/email/requisitions/:id/forms', allowRoles(...managers), async (req,
     }
     const [[requisition]] = await pool.execute(
       `SELECT r.id, r.reference, ${REQUISITION_DISPLAY_SQL}
-         FROM requisitions r WHERE r.id = ? AND r.forwarded_by_supervisor IS NOT NULL LIMIT 1`,
+         FROM requisitions r WHERE r.id = ?
+           AND ((r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
+             OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL))
+         LIMIT 1`,
       [requisitionId]
     );
     if (!requisition) return res.status(404).json({ message: 'Forwarded request not found.' });
@@ -300,7 +310,10 @@ router.post('/email/requisitions/:id/send', allowRoles(...managers), async (req,
          FROM requisitions r
          LEFT JOIN departments d ON d.id = r.department_id
          LEFT JOIN users u ON u.id = r.requester_id
-        WHERE r.id = ? AND r.forwarded_by_supervisor IS NOT NULL LIMIT 1`,
+        WHERE r.id = ?
+          AND ((r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
+            OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL))
+        LIMIT 1`,
       [requisitionId]
     );
     if (!requisition) {

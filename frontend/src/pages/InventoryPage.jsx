@@ -47,17 +47,20 @@ export default function InventoryPage({ page, items, movements, user, search, qu
       description={`${movements.length} recent ${movements.length === 1 ? 'movement' : 'movements'} · Receipts, issues, and adjustments`}
     >
       {movements.length ? <div className="overflow-x-auto">
-        <table className="w-full min-w-[920px] table-fixed text-left text-xs">
+        <table className="w-full min-w-[1260px] table-fixed text-left text-xs">
           <colgroup>
+            <col style={{ width: '10%' }} />
+            <col style={{ width: '17%' }} />
+            <col style={{ width: '11%' }} />
             <col style={{ width: '14%' }} />
-            <col style={{ width: '23%' }} />
-            <col style={{ width: '15%' }} />
-            <col style={{ width: '12%' }} />
-            <col style={{ width: '21%' }} />
-            <col style={{ width: '15%' }} />
+            <col style={{ width: '8%' }} />
+            <col style={{ width: '16%' }} />
+            <col style={{ width: '11%' }} />
+            <col style={{ width: '8%' }} />
+            <col style={{ width: '5%' }} />
           </colgroup>
           <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
-            <tr>{['Date', 'Item', 'Movement', 'Quantity', 'Source', 'Balance'].map((cell) =>
+            <tr>{['Date', 'Item', 'Movement', 'Stock reference', 'Quantity', 'ISSUED FROM', 'GOING TO', 'Issued by', 'Balance'].map((cell) =>
               <th key={cell} className="whitespace-nowrap px-5 py-3.5 font-bold">{cell}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-subtle">
@@ -75,8 +78,19 @@ export default function InventoryPage({ page, items, movements, user, search, qu
                     {entry.type || 'Movement'}
                   </span>
                 </td>
+                <td className="break-words px-5 py-4 align-middle font-semibold">{entry.referenceNo || '—'}</td>
                 <td className="whitespace-nowrap px-5 py-4 align-middle font-bold tabular-nums">{entry.quantity}</td>
-                <td className="break-words px-5 py-4 align-middle">{entry.source || '—'}</td>
+                <td className="break-words px-5 py-4 align-middle">
+                  <span className="block font-semibold">{[entry.sourceDepartment, entry.sourceLocation].filter(Boolean).join(' / ') || '—'}</span>
+                  {entry.source && <span className="mt-1 block text-[10px]">Request {entry.requestReference || entry.source}</span>}
+                  {entry.description && <span className="mt-1 block text-[10px]">{entry.description}</span>}
+                </td>
+                <td className="break-words px-5 py-4 align-middle">
+                  <span className="block font-semibold">{entry.destinationDepartment || '—'}</span>
+                  {entry.requesterName && <span className="mt-1 block text-[10px]">Requested by {entry.requesterName}</span>}
+                  {entry.receivedBy && <span className="mt-1 block text-[10px]">Received by {entry.receivedBy}</span>}
+                </td>
+                <td className="break-words px-5 py-4 align-middle">{entry.issuedBy || entry.recordedBy || '—'}</td>
                 <td className="whitespace-nowrap px-5 py-4 align-middle">
                   <span className="inline-flex rounded-lg border border-brand bg-white px-2.5 py-1.5 font-semibold tabular-nums">{entry.balance}</span>
                 </td>

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, AlertTriangle, Bell, Check, CheckCheck, Info, Trash2
+  AlertCircle, AlertTriangle, Bell, Check, CheckCheck, Info, PackageMinus, Trash2
 } from 'lucide-react';
 import { dateTimeLabel } from '../utils/format.js';
 import { normalizeType } from './NotificationProvider.jsx';
+import StockIssuanceNotification from './StockIssuanceNotification.jsx';
 
 const FILTERS = [
   ['all', 'All'],
@@ -11,14 +12,16 @@ const FILTERS = [
   ['error', 'Errors'],
   ['warning', 'Warnings'],
   ['success', 'Success'],
-  ['information', 'Information']
+  ['information', 'Information'],
+  ['stock_issuance', 'Stock Issuance Notifications']
 ];
 
 const TYPE_META = {
   error: { label: 'Error', icon: AlertCircle, background: '#FEF2F2', border: 'rgba(185, 28, 28, 0.24)' },
   warning: { label: 'Warning', icon: AlertTriangle, background: '#FFFBEB', border: 'rgba(180, 83, 9, 0.24)' },
   success: { label: 'Success', icon: Check, background: '#F0FDF4', border: 'rgba(21, 128, 61, 0.24)' },
-  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: 'rgba(29, 78, 216, 0.22)' }
+  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: 'rgba(29, 78, 216, 0.22)' },
+  stock_issuance: { label: 'STOCK ISSUANCE', icon: PackageMinus, background: '#FFFFFF', border: 'rgba(75, 85, 99, 0.35)' }
 };
 
 function noticeType(notice) {
@@ -96,6 +99,21 @@ export default function NotificationCenter({
       <div className="max-h-[340px] overflow-y-auto">
         {visible.length ? visible.map((notice) => {
           const type = noticeType(notice);
+          if (type === 'stock_issuance') {
+            return <div key={notice.id} className="border-b border-subtle p-2 last:border-b-0">
+              <StockIssuanceNotification compact notification={notice} onView={onNotification}
+                actions={<div className="flex items-center gap-2">
+                  {!notice.isRead && <button type="button" disabled={busy} onClick={() => onMarkRead?.(notice.id)}
+                    className="rounded-md border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black disabled:cursor-not-allowed">
+                    Mark read
+                  </button>}
+                  <button type="button" disabled={busy} onClick={() => onDelete?.(notice.id)} aria-label={`Dismiss ${notice.title}`}
+                    className="rounded-md border border-brand bg-white p-1 text-black disabled:cursor-not-allowed">
+                    <Trash2 size={12} aria-hidden="true" />
+                  </button>
+                </div>} />
+            </div>;
+          }
           const meta = TYPE_META[type];
           const Icon = meta.icon;
           return <article key={notice.id} className={`border-b border-subtle p-3 last:border-b-0 ${notice.isRead ? 'bg-white' : 'bg-accent-row'}`}>

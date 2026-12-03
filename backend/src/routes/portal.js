@@ -4,12 +4,12 @@ import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { allowRoles } from '../middleware/auth.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
-import { normalizeSignature } from '../utils/signature.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import {
   PROCUREMENT_READY_STATUSES, REQUISITION_STATUS, statusLabel
 } from '../utils/requisition-status.js';
 import { getSettings } from '../services/settings.js';
+import { eligibleStockkeepers } from '../services/stockkeeper-scope.js';
 
 const router = Router();
 
@@ -74,7 +74,16 @@ function normalizeStatuses(value) {
   const lower = raw.toLowerCase();
   if (lower === 'all') return [];
   if (['approved', 'approved group', 'approved forwarded', 'approved or forwarded'].includes(lower)) {
-    return [REQUISITION_STATUS.APPROVED, REQUISITION_STATUS.FORWARDED];
+    return [
+      REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT, REQUISITION_STATUS.HOD_APPROVED_FINANCE,
+      REQUISITION_STATUS.APPROVED, REQUISITION_STATUS.FORWARDED
+    ];
+  }
+  if (lower === 'rejected') {
+    return [REQUISITION_STATUS.HOD_REJECTED, REQUISITION_STATUS.REJECTED];
+  }
+  if (lower === 'pending supervisor review') {
+    return [REQUISITION_STATUS.PENDING, 'Pending Supervisor Approval'];
   }
   if (STATUS_ALIASES[lower] !== undefined) return [STATUS_ALIASES[lower]];
   return [raw];
@@ -188,6 +197,52 @@ async function activeSupervisor(connection, departmentId) {
   return rows[0] || null;
 }
 
+// A Department can have more than one active HOD by explicit assignment. The
+// most specific assignment (the HOD's own Department) wins, otherwise the
+// longest-standing explicitly assigned HOD is used as the request owner.
+async function activeHod(connection, departmentId) {
+  const [rows] = await connection.execute(
+    `SELECT u.id, u.name, u.email
+       FROM users u
+      WHERE u.role = 'head_of_department' AND u.active = TRUE
+        AND (
+          u.department_id = ?
+          OR EXISTS (
+            SELECT 1 FROM hod_department_assignments hda
+             WHERE hda.user_id = u.id AND hda.department_id = ?
+          )
+        )
+      ORDER BY (u.department_id = ?) DESC, u.id
+      LIMIT 1`,
+    [departmentId, departmentId, departmentId]
+  );
+  return rows[0] || null;
+}
+
+async function hodDepartments(userId, primaryDepartmentId) {
+  const [rows] = await pool.execute(
+    `SELECT d.id, d.name, d.description
+       FROM departments d
+      WHERE d.id = ?
+         OR EXISTS (
+           SELECT 1 FROM hod_department_assignments hda
+            WHERE hda.user_id = ? AND hda.department_id = d.id
+         )
+      ORDER BY (d.id = ?) DESC, d.name`,
+    [primaryDepartmentId || 0, userId, primaryDepartmentId || 0]
+  );
+  return rows;
+}
+
+async function notifyFinance(connection, title, body, link) {
+  const [users] = await connection.execute(
+    "SELECT id FROM users WHERE active = TRUE AND role = 'finance'"
+  );
+  for (const user of users) {
+    await createNotification(connection, user.id, title, body, link, 'finance_request');
+  }
+}
+
 async function notifyRoles(connection, roles, title, body, link) {
   if (!roles.length) return;
   const placeholders = roles.map(() => '?').join(',');
@@ -217,7 +272,21 @@ function requisitionQuery(where = '') {
       r.required_by AS requiredBy, r.priority, r.status, r.status AS statusLabel,
       r.submitted_at AS submittedAt, r.created_at AS createdAt, r.forwarded_at AS forwardedAt,
       r.forwarded_by_supervisor AS forwardedBySupervisor, fwd.name AS forwardedByName,
+      r.routing_destination AS routingDestination, r.routing_comments AS routingComments,
+      r.routed_by_supervisor AS routedBySupervisor, r.routed_at AS routedAt,
+      router.name AS routedByName,
       fwd_d.name AS supervisorDepartment,
+      r.forwarded_to_hod_by AS forwardedToHodBy, hodfwd.name AS forwardedToHodByName,
+      r.forwarded_to_hod_at AS forwardedToHodAt,
+      r.hod_id AS hodId, hod.name AS hodName,
+      r.hod_decision AS hodDecision, r.hod_decision_at AS hodDecisionAt,
+      r.hod_comments AS hodComments, r.hod_rejection_reason AS hodRejectionReason,
+      r.hod_destination AS hodDestination,
+      r.finance_forwarded_by AS financeForwardedBy, finfwd.name AS financeForwardedByName,
+      r.finance_forwarded_at AS financeForwardedAt,
+      r.finance_review_status AS financeReviewStatus,
+      r.finance_reviewed_by AS financeReviewedBy, finrev.name AS financeReviewedByName,
+      r.finance_reviewed_at AS financeReviewedAt, r.finance_notes AS financeNotes,
       r.department_id AS departmentId, d.name AS department,
       r.requester_id AS requesterId, u.name AS requester, u.email AS requesterEmail,
       u.phone AS requesterPhone,
@@ -239,6 +308,11 @@ function requisitionQuery(where = '') {
     LEFT JOIN departments d ON d.id = r.department_id
     LEFT JOIN users su ON su.id = r.supervisor_id
     LEFT JOIN users fwd ON fwd.id = r.forwarded_by_supervisor
+    LEFT JOIN users router ON router.id = r.routed_by_supervisor
+    LEFT JOIN users hodfwd ON hodfwd.id = r.forwarded_to_hod_by
+    LEFT JOIN users hod ON hod.id = r.hod_id
+    LEFT JOIN users finfwd ON finfwd.id = r.finance_forwarded_by
+    LEFT JOIN users finrev ON finrev.id = r.finance_reviewed_by
     LEFT JOIN departments fwd_d ON fwd_d.id = fwd.department_id
     LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
     LEFT JOIN requisition_attachments ra ON ra.requisition_id = r.id
@@ -258,7 +332,12 @@ function mapRequisition(row) {
     departmentId: row.departmentId ?? null,
     requesterId: Number(row.requesterId),
     supervisorId: row.supervisorId ?? null,
-    forwardedBySupervisor: row.forwardedBySupervisor == null ? null : Number(row.forwardedBySupervisor)
+    forwardedBySupervisor: row.forwardedBySupervisor == null ? null : Number(row.forwardedBySupervisor),
+    routedBySupervisor: row.routedBySupervisor == null ? null : Number(row.routedBySupervisor),
+    forwardedToHodBy: row.forwardedToHodBy == null ? null : Number(row.forwardedToHodBy),
+    hodId: row.hodId == null ? null : Number(row.hodId),
+    financeForwardedBy: row.financeForwardedBy == null ? null : Number(row.financeForwardedBy),
+    financeReviewedBy: row.financeReviewedBy == null ? null : Number(row.financeReviewedBy)
   };
 }
 
@@ -271,6 +350,18 @@ async function loadRequisition(connection, id, req) {
   } else if (req.user.role === 'supervisor') {
     where += ' AND r.department_id = ?';
     params.push(parseId(req.user.departmentId) || 0);
+  } else if (req.user.role === 'head_of_department') {
+    // A Head of Department is scoped to the Department on their account plus
+    // any explicit multi-Department assignment. The check is repeated in every
+    // HOD query so a direct URL cannot widen access.
+    where += ` AND (r.department_id = ? OR EXISTS (
+      SELECT 1 FROM hod_department_assignments hda
+      WHERE hda.user_id = ? AND hda.department_id = r.department_id
+    ))`;
+    params.push(parseId(req.user.departmentId) || 0, req.user.id);
+  } else if (req.user.role === 'finance') {
+    // Finance only ever sees requests explicitly routed to Finance by a HOD.
+    where += " AND r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL";
   }
   const [rows] = await connection.execute(requisitionQuery(where), params);
   if (!rows[0]) throw httpError(404, 'Request not found or you do not have access to it.');
@@ -320,6 +411,95 @@ async function loadRequisitionParts(connection, id) {
   };
 }
 
+async function loadRoutingStock(connection, requisitionId, departmentId) {
+  const [[storesDepartment]] = await connection.execute(
+    "SELECT id FROM departments WHERE LOWER(name) = 'stores' LIMIT 1"
+  );
+  const storesDepartmentId = storesDepartment?.id == null ? null : Number(storesDepartment.id);
+  const [rows] = await connection.execute(
+    `SELECT ri.id AS requisitionItemId, ri.item_name AS itemName, ri.quantity, ri.unit,
+        matched.id AS itemId, COALESCE(matched.quantity, 0) AS availableQuantity
+       FROM requisition_items ri
+       JOIN requisitions r ON r.id = ri.requisition_id
+       LEFT JOIN items matched ON matched.id = (
+         SELECT candidate.id
+           FROM items candidate
+          WHERE LOWER(TRIM(candidate.name)) = LOWER(TRIM(ri.item_name))
+             AND (candidate.department_id = ? OR candidate.department_id = ? OR candidate.department_id IS NULL)
+           ORDER BY (candidate.department_id = ?) DESC,
+                    (candidate.department_id = ?) DESC, candidate.id
+          LIMIT 1
+       )
+      WHERE ri.requisition_id = ?
+      ORDER BY ri.id`,
+    [departmentId, storesDepartmentId, departmentId, storesDepartmentId, requisitionId]
+  );
+  return rows.map((row) => {
+    const availableQuantity = Number(row.availableQuantity) || 0;
+    const quantity = Number(row.quantity) || 0;
+    const matched = row.itemId != null;
+    return {
+      ...row,
+      itemId: row.itemId == null ? null : Number(row.itemId),
+      quantity,
+      availableQuantity,
+      matched,
+      status: !matched ? 'Unmatched'
+        : availableQuantity === 0 ? 'Unavailable'
+          : availableQuantity < quantity ? 'Insufficient' : 'Available'
+    };
+  });
+}
+
+async function loadRoutingHistory(connection, requisitionId, routingDestination, routingComments, routedBySupervisor, routedAt) {
+  const [lines] = await connection.execute(
+    `SELECT id, requisition_item_id AS requisitionItemId, item_id AS itemId,
+        destination, quantity, available_quantity AS availableQuantity,
+        issued_quantity AS issuedQuantity, returned_quantity AS returnedQuantity, status
+       FROM requisition_routing_lines
+      WHERE requisition_id = ?
+      ORDER BY id`,
+    [requisitionId]
+  );
+  const [returns] = await connection.execute(
+    `SELECT id, store_request_id AS storeRequestId, requisition_item_id AS requisitionItemId,
+        item_id AS itemId, available_quantity AS availableQuantity,
+        unavailable_quantity AS unavailableQuantity, reason, reported_by AS reportedBy,
+        status, forwarded_by AS forwardedBy, forwarded_at AS forwardedAt, created_at AS createdAt
+       FROM requisition_routing_returns
+      WHERE requisition_id = ?
+      ORDER BY id`,
+    [requisitionId]
+  );
+  return {
+    destination: routingDestination || null,
+    comments: routingComments || null,
+    routedBySupervisor: routedBySupervisor == null ? null : Number(routedBySupervisor),
+    routedAt: routedAt || null,
+    lines: lines.map((line) => ({
+      ...line,
+      id: Number(line.id),
+      requisitionItemId: Number(line.requisitionItemId),
+      itemId: line.itemId == null ? null : Number(line.itemId),
+      quantity: Number(line.quantity),
+      availableQuantity: Number(line.availableQuantity),
+      issuedQuantity: Number(line.issuedQuantity),
+      returnedQuantity: Number(line.returnedQuantity)
+    })),
+    returns: returns.map((item) => ({
+      ...item,
+      id: Number(item.id),
+      storeRequestId: Number(item.storeRequestId),
+      requisitionItemId: Number(item.requisitionItemId),
+      itemId: item.itemId == null ? null : Number(item.itemId),
+      availableQuantity: Number(item.availableQuantity),
+      unavailableQuantity: Number(item.unavailableQuantity),
+      reportedBy: item.reportedBy == null ? null : Number(item.reportedBy),
+      forwardedBy: item.forwardedBy == null ? null : Number(item.forwardedBy)
+    }))
+  };
+}
+
 async function saveAttachments(connection, table, ownerColumn, ownerId, uploaderId, attachments) {
   for (const attachment of attachments) {
     if (table === 'requisition_attachments') {
@@ -340,10 +520,11 @@ async function saveAttachments(connection, table, ownerColumn, ownerId, uploader
 }
 
 async function submitRequisition(connection, requisition, req, response = '', attachments = []) {
-  if (requisition.status !== REQUISITION_STATUS.DRAFT && requisition.status !== REQUISITION_STATUS.INFORMATION) {
-    throw httpError(409, 'Only a draft or a request needing information can be submitted.');
+  const resubmittable = [REQUISITION_STATUS.DRAFT, REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD];
+  if (!resubmittable.includes(requisition.status)) {
+    throw httpError(409, 'Only a draft, a request needing information, or a request returned by the HOD can be submitted.');
   }
-  if (requisition.status === REQUISITION_STATUS.INFORMATION && !response) {
+  if ([REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD].includes(requisition.status) && !response) {
     throw httpError(400, 'Describe how you addressed the requested information before resubmitting.');
   }
   const departmentId = parseId(requisition.departmentId);
@@ -362,20 +543,25 @@ async function submitRequisition(connection, requisition, req, response = '', at
     `UPDATE requisitions
        SET status = ?, submitted_at = NOW(), supervisor_id = ?, supervisor_decision = NULL,
          supervisor_decision_at = NULL, supervisor_signature = NULL, forwarded_at = NULL, forwarded_by_supervisor = NULL,
+         forwarded_to_hod_by = NULL, forwarded_to_hod_at = NULL, hod_id = NULL, hod_decision = NULL,
+         hod_decision_at = NULL, hod_comments = NULL, hod_rejection_reason = NULL, hod_destination = NULL,
+         finance_forwarded_by = NULL, finance_forwarded_at = NULL, finance_review_status = NULL,
+         finance_reviewed_by = NULL, finance_reviewed_at = NULL, finance_notes = NULL,
          information_response = CASE WHEN ? = '' THEN information_response ELSE ? END
      WHERE id = ?`,
     [REQUISITION_STATUS.PENDING, supervisor.id, response, response, requisition.id]
   );
   await saveAttachments(connection, 'requisition_attachments', 'requisition_id', requisition.id, req.user.id, attachments);
   await recordActivity(connection, requisition.id, req.user.id,
-    requisition.status === REQUISITION_STATUS.INFORMATION ? 'resubmitted' : 'submitted',
+    requisition.status === REQUISITION_STATUS.INFORMATION ? 'resubmitted'
+      : requisition.status === REQUISITION_STATUS.RETURNED_BY_HOD ? 'resubmitted_after_hod_return' : 'submitted',
     { supervisorId: supervisor.id, supervisorName: supervisor.name, response: response || null },
     { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING });
   const link = `#/supervisor/Approvals?request=${requisition.id}`;
-  await createNotification(connection, supervisor.id, 'New request awaiting approval',
-    `${requisition.displayReference || requisitionDisplayReference(requisition)} was submitted by ${req.user.name} and routed to you.`, link);
+  await createNotification(connection, supervisor.id, 'New request awaiting review',
+    `${requisition.displayReference || requisitionDisplayReference(requisition)} was submitted by ${req.user.name} and routed to you for review.`, link);
   await createNotification(connection, req.user.id, 'Request submitted',
-    `${requisition.displayReference || requisitionDisplayReference(requisition)} was submitted to ${supervisor.name} for approval.`,
+    `${requisition.displayReference || requisitionDisplayReference(requisition)} was submitted to ${supervisor.name} for review.`,
     `#/requester/My%20Procurement%20Requests?request=${requisition.id}`);
   return {
     id: requisition.id,
@@ -393,11 +579,12 @@ async function summaryStats(connection, scope, departmentId) {
       COUNT(*) AS total,
       SUM(status = 'Draft') AS draft,
       SUM(status = 'Submitted') AS submitted,
-      SUM(status = 'Pending Supervisor Approval') AS pending,
+      SUM(status IN ('Pending Supervisor Review', 'Pending Supervisor Approval')) AS pending,
       SUM(status = 'Information Required') AS informationRequired,
-      SUM(status IN ('Approved by Supervisor', 'Forwarded to Procurement')) AS approved,
-      SUM(status = 'Rejected by Supervisor') AS rejected,
-      SUM(status = 'Forwarded to Procurement') AS forwarded,
+      SUM(status IN ('HOD Approved - Sent to Procurement', 'HOD Approved - Sent to Finance',
+        'Approved by Supervisor', 'Forwarded to Procurement')) AS approved,
+      SUM(status IN ('HOD Rejected', 'Rejected by Supervisor')) AS rejected,
+      SUM(routed_by_supervisor IS NOT NULL AND routed_at IS NOT NULL) AS forwarded,
       SUM(status = 'Under Procurement Review') AS underReview,
       SUM(status IN ('Completed', 'Procurement Approved')) AS completed
      FROM requisitions WHERE ${where}`,
@@ -596,7 +783,15 @@ function getRequisitionDetail(role) {
       if (!department) return;
       return await transaction(async (connection) => {
         const requisition = await loadRequisition(connection, id, { ...req, user: { ...req.user, role } });
-        return { body: { requisition: { ...requisition, ...await loadRequisitionParts(connection, id) } } };
+        const parts = await loadRequisitionParts(connection, id);
+        const routingStock = role === 'supervisor'
+          ? await loadRoutingStock(connection, id, requisition.departmentId)
+          : [];
+        const routing = await loadRoutingHistory(
+          connection, id, requisition.routingDestination, requisition.routingComments,
+          requisition.routedBySupervisor, requisition.routedAt
+        );
+        return { body: { requisition: { ...requisition, ...parts, routingStock, routing } } };
       }, res, next);
     } catch (error) { return next(error); }
   };
@@ -763,7 +958,7 @@ router.post('/requester/requisitions/:id/resubmit', allowRoles('requestor'), asy
   try {
     return await transaction(async (connection) => {
       const requisition = await loadRequisition(connection, id, req);
-      if (requisition.status !== REQUISITION_STATUS.INFORMATION) {
+      if (![REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD].includes(requisition.status)) {
         throw httpError(409, 'This request is not waiting for additional information.');
       }
       return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments)) };
@@ -775,20 +970,15 @@ router.post('/supervisor/requisitions/:id/decision', allowRoles('supervisor'), a
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   const decision = req.body.decision;
-  if (!['Approve', 'Reject', 'Request Information'].includes(decision)) {
-    return res.status(400).json({ message: 'Choose approve, reject, or request information.' });
+  if (decision !== 'Request Information') {
+    return res.status(403).json({ message: 'Supervisors may request clarification, but cannot approve or reject requests.' });
   }
   const reason = text(req.body.reason, 2000);
   if (decision !== 'Approve' && !reason) {
     return res.status(400).json({ message: 'A reason is required when rejecting or requesting information.' });
   }
-  const decisionValue = {
-    Approve: 'Approved', Reject: 'Rejected', 'Request Information': 'Information Required'
-  }[decision];
+  const decisionValue = 'Information Required';
   try {
-    const signature = decision === 'Approve' && req.body.signature
-      ? await normalizeSignature(req.body.signature, 'Approved by')
-      : null;
     const department = await assignedDepartment(req, res);
     if (!department) return;
     return await transaction(async (connection) => {
@@ -803,153 +993,693 @@ router.post('/supervisor/requisitions/:id/decision', allowRoles('supervisor'), a
       if (!requisition) throw httpError(404, 'Request not found in your Department.');
       requisition.displayReference = requisitionDisplayReference(requisition);
       if (requisition.status !== REQUISITION_STATUS.PENDING) {
-        throw httpError(409, 'This request has already been decided and cannot be actioned again.');
+        throw httpError(409, 'This request is not awaiting Supervisor review.');
       }
-      let status;
-      if (decision === 'Approve') status = REQUISITION_STATUS.FORWARDED;
-      else if (decision === 'Reject') status = REQUISITION_STATUS.REJECTED;
-      else status = REQUISITION_STATUS.INFORMATION;
-
-      // Approval delivers the request to Procurement in the same transaction.
-      // The /forward endpoint stays available for legacy approved records that
-      // were saved before this automatic hand-off was introduced.
-      const forwardedBy = decision === 'Approve' ? req.user.id : null;
-      const forwardedAt = decision === 'Approve' ? new Date() : null;
+      const status = REQUISITION_STATUS.INFORMATION;
       await connection.execute(
         `UPDATE requisitions
            SET status = ?, supervisor_id = ?, supervisor_decision = ?, supervisor_decision_at = NOW(),
-             supervisor_signature = ?, supervisor_notes = ?,
-             forwarded_by_supervisor = ?, forwarded_at = ?
+             supervisor_signature = NULL, supervisor_notes = ?
          WHERE id = ?`,
-        [status, req.user.id, decisionValue, signature, reason || null, forwardedBy, forwardedAt, id]
+        [status, req.user.id, decisionValue, reason || null, id]
       );
-      if (decision === 'Approve') {
-        await recordActivity(connection, id, req.user.id, 'approved_by_supervisor',
-          { decision, reason: reason || null },
-          { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.APPROVED });
-        await recordActivity(connection, id, req.user.id, 'forwarded_to_procurement',
-          { destination: 'Procurement', supervisorId: req.user.id, supervisorName: req.user.name, department: department.name },
-          { previousStatus: REQUISITION_STATUS.APPROVED, newStatus: status });
-      } else {
-        await recordActivity(connection, id, req.user.id,
-          decision === 'Reject' ? 'rejected_by_supervisor' : 'information_requested',
-          { decision, reason: reason || null },
-          { previousStatus: requisition.status, newStatus: status });
-      }
-
+      await recordActivity(connection, id, req.user.id, 'information_requested',
+        { decision, reason },
+        { previousStatus: requisition.status, newStatus: status });
       const requesterLink = `#/requester/My%20Procurement%20Requests?request=${id}`;
-      if (decision === 'Approve') {
-        await createNotification(connection, requisition.requesterId, 'Request forwarded to Procurement',
-          `${requisition.displayReference} was approved and forwarded to Procurement by ${req.user.name}.`, requesterLink);
-        await notifyRoles(connection, ['admin', 'procurement'], 'Department request forwarded to Procurement',
-          `${requisition.displayReference} from ${requisition.requesterName} was approved and forwarded by ${req.user.name}.`,
-          `#/admin/Requests%20Received%20from%20Departments?request=${id}`);
-      } else if (decision === 'Reject') {
-        await createNotification(connection, requisition.requesterId, 'Request rejected by Supervisor',
-          `${requisition.displayReference} was rejected. Reason: ${reason}`, requesterLink);
-      } else {
-        await createNotification(connection, requisition.requesterId, 'Additional information requested',
-          `${requisition.displayReference} needs more information. ${reason}`, `#/requester/Messages?userId=${req.user.id}&request=${id}`);
-      }
+      await createNotification(connection, requisition.requesterId, 'Additional information requested',
+        `${requisition.displayReference} needs more information. ${reason}`, `#/requester/Messages?userId=${req.user.id}&request=${id}`);
       return {
         body: {
           id,
           reference: requisition.reference,
-          message: decision === 'Approve' ? 'Request approved and forwarded to Procurement.'
-            : decision === 'Reject' ? 'Request rejected.' : 'Information request sent to the Requester.',
+          message: 'Information request sent to the Requester.',
           status,
           statusLabel: statusLabel(status),
-          forwardedAt: decision === 'Approve' ? forwardedAt.toISOString() : null,
-          forwardedBySupervisor: decision === 'Approve' ? req.user.id : null
+          forwardedAt: null,
+          forwardedBySupervisor: null,
+          forwardedToHodBy: null,
+          hodId: null,
+          hodName: null
         }
       };
     }, res, next);
   } catch (error) { return next(error); }
 });
 
-// Legacy single-use forwarding. Normal approvals now forward in the decision
-// transaction; this endpoint still clears approved-but-unforwarded records.
-router.post('/supervisor/requisitions/:id/forward', allowRoles('supervisor'), async (req, res, next) => {
+router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), async (req, res, next) => {
   const id = parseId(req.params.id);
+  const destination = text(req.body.destination, 30);
+  const comments = text(req.body.comments, 2000);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  if (!['Stock Keeper', 'Head of Department'].includes(destination)) {
+    return res.status(400).json({ message: 'Choose Stock Keeper or Head of Department as the request destination.' });
+  }
   try {
     const department = await assignedDepartment(req, res);
     if (!department) return;
     return await transaction(async (connection) => {
       const [rows] = await connection.execute(
-        `SELECT r.id, r.reference, r.requester_id AS requesterId, r.status, r.department_id AS departmentId,
-          r.supervisor_id AS supervisorId, r.supervisor_decision AS supervisorDecision,
-          r.forwarded_by_supervisor AS forwardedBySupervisor, r.forwarded_at AS forwardedAt,
-          r.title, u.name AS requesterName, ${REQUISITION_DISPLAY_SQL}
-         FROM requisitions r JOIN users u ON u.id = r.requester_id
-         WHERE r.id = ? AND r.department_id = ? FOR UPDATE`,
+        `SELECT r.id, r.reference, r.status, r.department_id AS departmentId,
+            r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
+            r.supervisor_decision AS supervisorDecision,
+            r.routing_destination AS routingDestination, r.routed_by_supervisor AS routedBySupervisor,
+            r.routed_at AS routedAt, r.forwarded_by_supervisor AS forwardedBySupervisor,
+            r.forwarded_at AS forwardedAt, r.title, r.justification, r.required_by AS requiredBy,
+            r.submitted_at AS submittedAt, u.name AS requesterName, d.name AS departmentName
+           FROM requisitions r
+           JOIN users u ON u.id = r.requester_id
+           LEFT JOIN departments d ON d.id = r.department_id
+          WHERE r.id = ? AND r.department_id = ?
+          FOR UPDATE`,
         [id, department.id]
       );
       const requisition = rows[0];
       if (!requisition) throw httpError(404, 'Request not found in your Department.');
       requisition.displayReference = requisitionDisplayReference(requisition);
-
-      // Duplicate forwarding is impossible: the marker and the status are both
-      // checked, so a retry, a double-click, or a direct API call cannot resend.
-      if (requisition.forwardedBySupervisor != null || requisition.forwardedAt != null
-          || requisition.status === REQUISITION_STATUS.FORWARDED) {
-        throw httpError(409, 'This request has already been forwarded to Procurement.');
-      }
-      if (requisition.status !== REQUISITION_STATUS.APPROVED) {
-        const message = requisition.status === REQUISITION_STATUS.REJECTED
-          ? 'A rejected request cannot be forwarded.'
-          : requisition.status === REQUISITION_STATUS.INFORMATION
-            ? 'A request awaiting additional information cannot be forwarded.'
-            : 'Only an approved request can be forwarded to Procurement.';
-        throw httpError(409, message);
-      }
-      if (requisition.supervisorDecision !== 'Approved') {
-        throw httpError(409, 'The request must be approved by a Supervisor before it can be forwarded.');
-      }
       if (Number(requisition.supervisorId) !== Number(req.user.id)) {
-        throw httpError(403, 'Only the Supervisor who approved this request can forward it.');
+        throw httpError(403, 'Only the Supervisor assigned to this request can forward it.');
       }
       const [supervisors] = await connection.execute(
-        `SELECT id FROM users WHERE id = ? AND role = 'supervisor' AND active = TRUE AND department_id = ? LIMIT 1`,
+        `SELECT id FROM users
+          WHERE id = ? AND role = 'supervisor' AND active = TRUE AND department_id = ? LIMIT 1`,
         [req.user.id, department.id]
       );
       if (!supervisors.length) throw httpError(403, 'Your Supervisor assignment is no longer active.');
+      if (requisition.routingDestination || requisition.routedBySupervisor != null || requisition.routedAt != null
+          || requisition.forwardedBySupervisor != null || requisition.forwardedAt != null) {
+        throw httpError(409, 'This request has already been routed and cannot be forwarded again.');
+      }
+      if (![REQUISITION_STATUS.PENDING, 'Pending Supervisor Approval'].includes(requisition.status)) {
+        throw httpError(409, 'Only a request awaiting Supervisor review can be routed.');
+      }
 
-      await connection.execute(
-        'UPDATE requisitions SET status = ?, forwarded_by_supervisor = ?, forwarded_at = NOW() WHERE id = ?',
-        [REQUISITION_STATUS.FORWARDED, req.user.id, id]
+      if (destination === 'Head of Department') {
+        const hod = await activeHod(connection, department.id);
+        if (!hod) throw httpError(409, 'No active Head of Department is assigned to this Department.');
+        await connection.execute(
+          `UPDATE requisitions
+              SET status = ?, supervisor_id = ?, supervisor_decision = NULL,
+                  supervisor_decision_at = NULL, supervisor_signature = NULL,
+                  supervisor_notes = ?, routing_destination = 'Head of Department',
+                  routing_comments = ?, routed_by_supervisor = ?, routed_at = NOW(),
+                  forwarded_to_hod_by = ?, forwarded_to_hod_at = NOW(), hod_id = ?
+            WHERE id = ?`,
+          [REQUISITION_STATUS.PENDING_HOD_REVIEW, req.user.id, comments || null, comments || null,
+            req.user.id, req.user.id, hod.id, id]
+        );
+        await recordActivity(connection, id, req.user.id, 'forwarded_to_hod', {
+          destination, reference: requisition.reference, supervisorId: req.user.id,
+          supervisorName: req.user.name, department: requisition.departmentName,
+          hodId: hod.id, hodName: hod.name, comments: comments || null
+        }, { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING_HOD_REVIEW });
+        await createNotification(connection, hod.id, 'Request from Supervisor',
+          `${requisition.displayReference} from ${requisition.departmentName} was forwarded by ${req.user.name} for your review.`,
+          `#/hod/Requests%20from%20Supervisors?request=${id}`);
+        await createNotification(connection, requisition.requesterId, 'Request forwarded to Head of Department',
+          `${requisition.displayReference} was forwarded to the Head of Department by ${req.user.name}.`,
+          `#/requester/My%20Procurement%20Requests?request=${id}`);
+        return {
+          body: {
+            id, reference: requisition.reference, destination,
+            status: REQUISITION_STATUS.PENDING_HOD_REVIEW,
+            statusLabel: statusLabel(REQUISITION_STATUS.PENDING_HOD_REVIEW),
+            routedBySupervisor: req.user.id, routedAt: new Date().toISOString(),
+            forwardedToHodBy: req.user.id, hodId: hod.id, hodName: hod.name,
+            message: `Request forwarded to ${hod.name}, Head of Department.`
+          }
+        };
+      }
+
+      const requestItems = await loadRoutingStock(connection, id, department.id);
+      if (!requestItems.length) throw httpError(409, 'This request has no items to route.');
+      for (const item of requestItems) {
+        if (item.itemId == null) {
+          throw httpError(409, `${item.itemName} is not matched to an inventory item. Route this request to the Head of Department.`);
+        }
+        const [[currentStock]] = await connection.execute(
+          'SELECT quantity FROM items WHERE id = ? FOR UPDATE',
+          [item.itemId]
+        );
+        item.availableQuantity = Number(currentStock?.quantity) || 0;
+        item.status = item.availableQuantity === 0 ? 'Unavailable'
+          : item.availableQuantity < item.quantity ? 'Insufficient' : 'Available';
+        if (item.availableQuantity < item.quantity) {
+          throw httpError(409, `Insufficient stock for ${item.itemName}: ${item.availableQuantity} available, ${item.quantity} requested. Route this request to the Head of Department.`);
+        }
+      }
+
+      const stockkeepers = await eligibleStockkeepers(connection, department.id);
+      if (!stockkeepers.length) {
+        throw httpError(409, 'No active Stock Keeper is assigned to this Department or central Stores.');
+      }
+
+      const allocations = requestItems.map((item) => ({ ...item, stockQuantity: item.quantity }));
+      const storeReference = `SR-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+      const [storeResult] = await connection.execute(
+        `INSERT INTO store_requests
+          (reference, requester_id, department_id, requisition_id, purpose, status,
+           stockkeeper_decision, routed_by_supervisor, routed_at, submitted_at, approved_at, required_by)
+         VALUES (?, ?, ?, ?, ?, 'Approved', 'Pending', ?, NOW(), ?, NOW(), ?)`,
+        [
+          storeReference, requisition.requesterId, department.id, id,
+          requisition.justification || requisition.title || requisition.reference,
+          req.user.id, requisition.submittedAt, requisition.requiredBy
+        ]
       );
-      await recordActivity(connection, id, req.user.id, 'forwarded_to_procurement', {
-        destination: 'Procurement',
-        reference: requisition.reference,
-        supervisorId: req.user.id,
-        supervisorName: req.user.name,
-        department: department.name
-      }, { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.FORWARDED });
+      const storeRequestId = Number(storeResult.insertId);
+      for (const item of allocations) {
+        await connection.execute(
+          `INSERT INTO requisition_routing_lines
+            (requisition_id, requisition_item_id, item_id, destination, quantity, available_quantity)
+           VALUES (?, ?, ?, 'Stock Keeper', ?, ?)`,
+          [id, item.requisitionItemId, item.itemId, item.stockQuantity, item.availableQuantity]
+        );
+        await connection.execute(
+          `INSERT INTO store_request_items
+            (store_request_id, item_id, requisition_item_id, requested_item_name, requested_unit, quantity)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            storeRequestId, item.itemId, item.requisitionItemId, item.itemName,
+            item.unit || 'unit', item.stockQuantity
+          ]
+        );
+      }
+      for (const stockkeeper of stockkeepers) {
+        await connection.execute(
+          'INSERT INTO store_request_assignments (store_request_id, user_id) VALUES (?, ?)',
+          [storeRequestId, stockkeeper.id]
+        );
+      }
 
-      const requesterLink = `#/requester/My%20Procurement%20Requests?request=${id}`;
-      await createNotification(connection, requisition.requesterId, 'Request forwarded to Procurement',
-        `${requisition.displayReference} was approved by ${req.user.name} and forwarded to Procurement.`, requesterLink);
-      await notifyRoles(connection, ['admin', 'procurement'], 'Department request forwarded to Procurement',
-        `${requisition.displayReference} from ${requisition.requesterName} was approved and forwarded by ${req.user.name}.`,
-        `#/admin/Requests%20Received%20from%20Departments?request=${id}`);
+      const nextStatus = REQUISITION_STATUS.AWAITING_STOCK_ISSUE;
+      await connection.execute(
+        `UPDATE requisitions
+            SET status = ?, routing_destination = ?, routing_comments = ?,
+                routed_by_supervisor = ?, routed_at = NOW(), supervisor_notes = ?,
+                supervisor_decision = NULL,
+                supervisor_decision_at = NULL, supervisor_signature = NULL
+          WHERE id = ?`,
+        [nextStatus, destination, comments || null, req.user.id, comments || null, id]
+      );
 
-      const [[updated]] = await connection.execute('SELECT forwarded_at AS forwardedAt FROM requisitions WHERE id = ?', [id]);
+      await recordActivity(connection, id, req.user.id, 'routed_to_stockkeeper', {
+        destination, reference: requisition.reference, supervisorId: req.user.id,
+        supervisorName: req.user.name, department: requisition.departmentName,
+        comments: comments || null, storeRequestId,
+        assignedStockkeepers: stockkeepers.map((user) => user.id)
+      }, { previousStatus: requisition.status, newStatus: nextStatus });
+      for (const stockkeeper of stockkeepers) {
+        await createNotification(connection, stockkeeper.id, 'Supervisor request received',
+          `${requisition.reference} from ${requisition.departmentName} (${requisition.requesterName}) was routed to you by ${req.user.name}.`,
+          `#/stockkeeper/Requests%20from%20Supervisors?request=${storeRequestId}`, 'stock_routing');
+      }
+      await createNotification(connection, requisition.requesterId, 'Request sent to Stock Keeper',
+        `${requisition.reference} was routed to the Stock Keeper by ${req.user.name}.`,
+        `#/requester/My%20Procurement%20Requests?request=${id}`);
+
       return {
         body: {
           id,
           reference: requisition.reference,
-          status: REQUISITION_STATUS.FORWARDED,
-          statusLabel: statusLabel(REQUISITION_STATUS.FORWARDED),
-          forwardedAt: updated?.forwardedAt || null,
-          message: 'Request forwarded to Procurement.'
+          destination,
+          storeRequestId,
+          status: nextStatus,
+          statusLabel: statusLabel(nextStatus),
+          routedBySupervisor: req.user.id,
+          routedAt: new Date().toISOString(),
+          message: 'Request forwarded to the Stock Keeper.'
         }
       };
     }, res, next);
   } catch (error) { return next(error); }
 });
 
-router.get('/requisitions/:id/attachments/:attachmentId', allowRoles('requestor', 'supervisor', 'admin'), async (req, res, next) => {
+// ---------------------------------------------------------------------------
+// Head of Department approval
+//
+// Supervisor routing creates a Pending HOD Review task when the Department
+// needs purchasing or payment. The HOD must choose Procurement or Finance before a request
+// can move on; rejection and clarification returns require a reason. Every
+// transition is written to requisition_activity and audit_logs.
+// ---------------------------------------------------------------------------
+
+async function hodScope(user) {
+  const primary = parseId(user.departmentId);
+  const departments = await hodDepartments(user.id, primary);
+  return { primary, departments, ids: departments.map((row) => Number(row.id)) };
+}
+
+const HOD_ACTIVE_STATUSES = [
+  REQUISITION_STATUS.FORWARDED_TO_HOD,
+  REQUISITION_STATUS.PENDING_HOD_REVIEW
+];
+
+function placeholders(values) {
+  return values.map(() => '?').join(',');
+}
+
+router.get('/hod/summary', allowRoles('head_of_department'), async (req, res, next) => {
+  try {
+    const scope = await hodScope(req.user);
+    if (!scope.ids.length) {
+      return res.status(403).json({ message: 'Your account is not assigned to a Department.' });
+    }
+    const list = placeholders(scope.ids);
+    const [[stats]] = await pool.execute(
+      `SELECT
+         COUNT(*) AS total,
+         COALESCE(SUM(status IN (${HOD_ACTIVE_STATUSES.map(() => '?').join(',')})), 0) AS pending,
+         COALESCE(SUM(status IN (?, ?)), 0) AS approved,
+         COALESCE(SUM(status = ?), 0) AS rejected,
+         COALESCE(SUM(status = ?), 0) AS returned,
+         COALESCE(SUM(status IN (?, ?, ?, ?)), 0) AS inProgress
+       FROM requisitions
+       WHERE department_id IN (${list})
+         AND (forwarded_to_hod_at IS NOT NULL OR hod_id IS NOT NULL)`,
+      [
+        ...HOD_ACTIVE_STATUSES,
+        REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT, REQUISITION_STATUS.HOD_APPROVED_FINANCE,
+        REQUISITION_STATUS.HOD_REJECTED,
+        REQUISITION_STATUS.RETURNED_BY_HOD,
+        REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT, REQUISITION_STATUS.HOD_APPROVED_FINANCE,
+        REQUISITION_STATUS.UNDER_REVIEW,
+        REQUISITION_STATUS.UNDER_FINANCE_REVIEW,
+        ...scope.ids
+      ]
+    );
+    const [recent] = await pool.execute(
+      `SELECT * FROM (${requisitionQuery()}) q
+        WHERE q.departmentId IN (${list})
+          AND (q.forwardedToHodAt IS NOT NULL OR q.hodId IS NOT NULL)
+        ORDER BY q.forwardedToHodAt DESC, q.id DESC LIMIT 5`,
+      scope.ids
+    );
+    return res.json({
+      portal: 'hod',
+      user: req.user,
+      departments: scope.departments,
+      stats: {
+        ...Object.fromEntries(Object.entries(stats || {}).map(([key, value]) => [key, Number(value) || 0])),
+        unreadNotifications: await unreadNotifications(req.user.id),
+        unreadMessages: await unreadMessages(req.user.id)
+      },
+      recent: recent.map(mapRequisition)
+    });
+  } catch (error) { return next(error); }
+});
+
+router.get('/hod/requisitions', allowRoles('head_of_department'), async (req, res, next) => {
+  try {
+    const scope = await hodScope(req.user);
+    if (!scope.ids.length) {
+      return res.status(403).json({ message: 'Your account is not assigned to a Department.' });
+    }
+    const page = positiveInt(req.query.page, 1);
+    const limit = Math.min(positiveInt(req.query.limit, 10), 100);
+    const where = [`q.departmentId IN (${placeholders(scope.ids)})`,
+      '(q.forwardedToHodAt IS NOT NULL OR q.hodId IS NOT NULL)'];
+    const params = [...scope.ids];
+    const status = text(req.query.status, 100);
+    if (status && status.toLowerCase() !== 'all') {
+      const statuses = status.split(',').map((value) => value.trim()).filter(Boolean);
+      if (statuses.length === 1) { where.push('q.status = ?'); params.push(statuses[0]); }
+      else if (statuses.length > 1) {
+        where.push(`q.status IN (${placeholders(statuses)})`);
+        params.push(...statuses);
+      }
+    }
+    const search = text(req.query.search, 120);
+    if (search) {
+      const pattern = `%${search}%`;
+      where.push(`(q.reference LIKE ? OR q.title LIKE ? OR q.requester LIKE ? OR q.itemsSummary LIKE ?
+        OR q.justification LIKE ? OR q.department LIKE ?)`);
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+    }
+    const columns = {
+      submitted: 'q.submittedAt', created: 'q.createdAt',
+      forwarded: 'q.forwardedToHodAt', decided: 'q.hodDecisionAt'
+    };
+    const filter = parseDateFilter(req.query, columns, { defaultField: 'forwarded' });
+    if (filter.error) return res.status(400).json({ message: filter.error });
+    const dateClause = dateFilterClause(filter, columns, params);
+    const base = `SELECT * FROM (${requisitionQuery()}) q WHERE ${where.join(' AND ')}${dateClause}`;
+    const [[countRow]] = await pool.execute(`SELECT COUNT(*) AS total FROM (${base}) counted`, params);
+    const [rows] = await pool.execute(
+      `${base} ORDER BY q.forwardedToHodAt DESC, q.id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, (page - 1) * limit]
+    );
+    const total = Number(countRow?.total) || 0;
+    return res.json({
+      requisitions: rows.map(mapRequisition),
+      pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) }
+    });
+  } catch (error) { return next(error); }
+});
+
+router.get('/hod/requisitions/:id', allowRoles('head_of_department'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  try {
+    return await transaction(async (connection) => {
+      const requisition = await loadRequisition(connection, id, req);
+      const parts = await loadRequisitionParts(connection, id);
+      const routing = await loadRoutingHistory(
+        connection, id, requisition.routingDestination, requisition.routingComments,
+        requisition.routedBySupervisor, requisition.routedAt
+      );
+      return { body: { requisition: { ...requisition, ...parts, routing } } };
+    }, res, next);
+  } catch (error) { return next(error); }
+});
+
+router.post('/hod/requisitions/:id/decision', allowRoles('head_of_department'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  const decision = text(req.body.decision, 30);
+  const destination = text(req.body.destination, 30);
+  const reason = text(req.body.reason ?? req.body.comments, 2000);
+  if (!['Approve', 'Reject', 'Return'].includes(decision)) {
+    return res.status(400).json({ message: 'Choose Approve, Reject, or Return for Clarification.' });
+  }
+  if (decision === 'Approve' && !['Procurement', 'Finance'].includes(destination)) {
+    return res.status(400).json({ message: 'Select Procurement or Finance as the destination before approving.' });
+  }
+  if (decision !== 'Approve' && !reason) {
+    return res.status(400).json({ message: 'A reason is required when rejecting or returning a request.' });
+  }
+  try {
+    return await transaction(async (connection) => {
+      const [rows] = await connection.execute(
+        `SELECT r.id, r.reference, r.title, r.status, r.department_id AS departmentId,
+           r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
+           r.forwarded_to_hod_by AS forwardedToHodBy, r.forwarded_to_hod_at AS forwardedToHodAt,
+           r.hod_id AS hodId, r.required_by AS requiredBy, u.name AS requesterName, su.name AS supervisorName,
+           d.name AS departmentName, ${REQUISITION_DISPLAY_SQL}
+         FROM requisitions r
+         JOIN users u ON u.id = r.requester_id
+         LEFT JOIN users su ON su.id = r.supervisor_id
+         LEFT JOIN departments d ON d.id = r.department_id
+         WHERE r.id = ? FOR UPDATE`,
+        [id]
+      );
+      const requisition = rows[0];
+      if (!requisition) throw httpError(404, 'Request not found.');
+      requisition.displayReference = requisitionDisplayReference(requisition);
+      const scope = await hodScope(req.user);
+      if (!scope.ids.includes(Number(requisition.departmentId))) {
+        throw httpError(403, 'You are not authorized to review requests from this Department.');
+      }
+      if (!HOD_ACTIVE_STATUSES.includes(requisition.status)) {
+        throw httpError(409, 'This request is not waiting for Head of Department review.');
+      }
+      if (requisition.hodId != null && Number(requisition.hodId) !== Number(req.user.id)) {
+        // A second HOD may act only if they are also explicitly responsible for
+        // this Department. The original owner is recorded but not locked out of
+        // a shared Department.
+      }
+
+      const requesterLink = `#/requester/My%20Procurement%20Requests?request=${id}`;
+      const supervisorLink = `#/supervisor/Procurement%20Requests?request=${id}`;
+      let paymentRequestId = null;
+      let status;
+      if (decision === 'Approve') {
+        status = destination === 'Procurement'
+          ? REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT : REQUISITION_STATUS.HOD_APPROVED_FINANCE;
+        if (destination === 'Procurement') {
+          await connection.execute(
+            `UPDATE requisitions
+                SET status = ?, hod_id = ?, hod_decision = 'Approved', hod_decision_at = NOW(),
+                    hod_comments = ?, hod_rejection_reason = NULL, hod_destination = 'Procurement',
+                    routing_destination = 'Procurement',
+                    forwarded_by_supervisor = NULL,
+                    forwarded_at = NOW()
+              WHERE id = ?`,
+            [status, req.user.id, reason || null, id]
+          );
+        } else {
+          const [[estimate]] = await connection.execute(
+            `SELECT COALESCE(SUM(quantity * estimated_unit_cost), 0) AS amount
+               FROM requisition_items WHERE requisition_id = ?`,
+            [id]
+          );
+          const amountInput = req.body.amount === undefined || req.body.amount === ''
+            ? Number(estimate?.amount) || 0 : Number(req.body.amount);
+          if (!Number.isFinite(amountInput) || amountInput <= 0 || amountInput > 999999999999.99) {
+            throw httpError(400, 'Enter a valid payment amount greater than zero before sending this request to Finance.');
+          }
+          const currency = text(req.body.currency || 'RWF', 10).toUpperCase();
+          if (!/^[A-Z]{3,10}$/.test(currency)) throw httpError(400, 'Enter a valid payment currency.');
+          const recipientName = text(req.body.recipientName || requisition.requesterName, 190);
+          const purpose = text(req.body.purpose || requisition.title, 5000);
+          if (!recipientName || !purpose) {
+            throw httpError(400, 'A payment recipient and purpose are required before sending this request to Finance.');
+          }
+          const originalDocumentRef = requisition.displayReference;
+          const paymentReference = `PAY-${String(requisition.reference).slice(0, 35)}`;
+          const [paymentRows] = await connection.execute(
+            `INSERT INTO payment_requests
+              (reference, requisition_id, original_document_ref, department_id, requester_id,
+               supervisor_id, hod_id, title, purpose, amount, currency, required_payment_date,
+               recipient_name, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Finance Review')`,
+            [
+              paymentReference, id, originalDocumentRef, requisition.departmentId,
+              requisition.requesterId, requisition.supervisorId, req.user.id,
+              requisition.title, purpose, amountInput.toFixed(2), currency,
+              req.body.requiredPaymentDate || requisition.requiredBy || null, recipientName
+            ]
+          );
+          paymentRequestId = Number(paymentRows.insertId);
+          await connection.execute(
+            `INSERT INTO payment_activity
+              (payment_request_id, user_id, user_role, action, comments, previous_status, new_status, destination)
+             VALUES (?, ?, ?, 'HOD forwarded payment request', ?, NULL, 'Pending Finance Review', 'Finance')`,
+            [paymentRequestId, req.user.id, req.user.role, reason || null]
+          );
+          await connection.execute(
+            `UPDATE requisitions
+                SET status = ?, hod_id = ?, hod_decision = 'Approved', hod_decision_at = NOW(),
+                    hod_comments = ?, hod_rejection_reason = NULL, hod_destination = 'Finance',
+                    forwarded_by_supervisor = NULL, forwarded_at = NULL,
+                    finance_forwarded_by = ?, finance_forwarded_at = NOW(),
+                    finance_review_status = 'Pending', finance_reviewed_by = NULL,
+                    finance_reviewed_at = NULL, finance_notes = NULL
+              WHERE id = ?`,
+            [status, req.user.id, reason || null, req.user.id, id]
+          );
+        }
+        await recordActivity(connection, id, req.user.id, 'hod_approved', {
+          decision, destination, reason: reason || null, reference: requisition.reference,
+          department: requisition.departmentName, requesterName: requisition.requesterName,
+          supervisorName: requisition.supervisorName
+        }, { previousStatus: requisition.status, newStatus: status });
+        if (destination === 'Procurement') {
+          await notifyRoles(connection, ['admin', 'procurement'], 'HOD approved request for Procurement',
+            `${requisition.displayReference} from ${requisition.departmentName} was approved by ${req.user.name} and sent to Procurement.`,
+            `#/admin/Requests%20Received%20from%20Departments?request=${id}`);
+        } else {
+          await notifyFinance(connection, 'HOD approved request for Finance',
+            `${requisition.displayReference} from ${requisition.departmentName} was approved by ${req.user.name} and sent to Finance.`,
+            `#/finance/Payment%20Requests?request=${paymentRequestId}`);
+        }
+        await createNotification(connection, requisition.requesterId, 'Request approved by Head of Department',
+          `${requisition.displayReference} was approved by ${req.user.name} and sent to ${destination}.`, requesterLink);
+        if (requisition.supervisorId) {
+          await createNotification(connection, requisition.supervisorId, 'Request approved by Head of Department',
+            `${requisition.displayReference} was approved by ${req.user.name} and sent to ${destination}.`, supervisorLink);
+        }
+      } else {
+        status = decision === 'Reject' ? REQUISITION_STATUS.HOD_REJECTED : REQUISITION_STATUS.RETURNED_BY_HOD;
+        await connection.execute(
+          `UPDATE requisitions
+              SET status = ?, hod_id = ?, hod_decision = ?, hod_decision_at = NOW(),
+                  hod_comments = ?, hod_rejection_reason = ?
+            WHERE id = ?`,
+          [status, req.user.id,
+            decision === 'Reject' ? 'Rejected' : 'Returned for Clarification',
+            reason, reason, id]
+        );
+        await recordActivity(connection, id, req.user.id,
+          decision === 'Reject' ? 'hod_rejected' : 'returned_by_hod',
+          {
+            decision, reason, reference: requisition.reference,
+            department: requisition.departmentName
+          }, { previousStatus: requisition.status, newStatus: status });
+        const title = decision === 'Reject'
+          ? 'Request rejected by Head of Department' : 'Request returned for clarification';
+        const body = decision === 'Reject'
+          ? `${requisition.displayReference} was rejected by ${req.user.name}. Reason: ${reason}`
+          : `${requisition.displayReference} was returned by ${req.user.name} for clarification. ${reason}`;
+        await createNotification(connection, requisition.requesterId, title, body, requesterLink);
+        if (requisition.supervisorId) {
+          await createNotification(connection, requisition.supervisorId, title, body, supervisorLink);
+        }
+      }
+
+      return {
+        body: {
+          id,
+          reference: requisition.reference,
+          decision,
+          destination: decision === 'Approve' ? destination : null,
+          paymentRequestId,
+          status,
+          statusLabel: statusLabel(status),
+          message: decision === 'Approve'
+            ? `Request approved and sent to ${destination}.`
+            : decision === 'Reject' ? 'Request rejected.' : 'Request returned to the Requester for clarification.'
+        }
+      };
+    }, res, next);
+  } catch (error) { return next(error); }
+});
+
+// ---------------------------------------------------------------------------
+// Finance receiving workflow
+//
+// Finance only sees requests a HOD explicitly sent to Finance. It cannot see
+// Procurement-routed requests and it never participates in stock issuance.
+// ---------------------------------------------------------------------------
+
+router.get('/finance/summary', allowRoles('finance'), async (req, res, next) => {
+  try {
+    const [[stats]] = await pool.execute(
+      `SELECT COUNT(*) AS total,
+         COALESCE(SUM(status = ?), 0) AS pending,
+         COALESCE(SUM(status = ?), 0) AS underReview,
+         COALESCE(SUM(status = ?), 0) AS completed
+       FROM requisitions
+       WHERE hod_destination = 'Finance' AND finance_forwarded_at IS NOT NULL`,
+      [REQUISITION_STATUS.HOD_APPROVED_FINANCE, REQUISITION_STATUS.UNDER_FINANCE_REVIEW, REQUISITION_STATUS.COMPLETED]
+    );
+    return res.json({
+      portal: 'admin',
+      user: req.user,
+      stats: {
+        ...Object.fromEntries(Object.entries(stats || {}).map(([key, value]) => [key, Number(value) || 0])),
+        unreadNotifications: await unreadNotifications(req.user.id),
+        unreadMessages: await unreadMessages(req.user.id)
+      }
+    });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/requisitions', allowRoles('finance'), async (req, res, next) => {
+  try {
+    const page = positiveInt(req.query.page, 1);
+    const limit = Math.min(positiveInt(req.query.limit, 10), 100);
+    const where = ["q.hodDestination = 'Finance'", 'q.financeForwardedAt IS NOT NULL'];
+    const params = [];
+    const status = text(req.query.status, 100);
+    if (status && status.toLowerCase() !== 'all') {
+      const statuses = status.split(',').map((value) => value.trim()).filter(Boolean);
+      if (statuses.length === 1) { where.push('q.status = ?'); params.push(statuses[0]); }
+      else if (statuses.length > 1) {
+        where.push(`q.status IN (${placeholders(statuses)})`);
+        params.push(...statuses);
+      }
+    }
+    const search = text(req.query.search, 120);
+    if (search) {
+      const pattern = `%${search}%`;
+      where.push(`(q.reference LIKE ? OR q.title LIKE ? OR q.requester LIKE ? OR q.department LIKE ?
+        OR q.itemsSummary LIKE ? OR q.justification LIKE ?)`);
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+    }
+    const columns = { submitted: 'q.submittedAt', forwarded: 'q.financeForwardedAt', decided: 'q.financeReviewedAt' };
+    const filter = parseDateFilter(req.query, columns, { defaultField: 'forwarded' });
+    if (filter.error) return res.status(400).json({ message: filter.error });
+    const dateClause = dateFilterClause(filter, columns, params);
+    const base = `SELECT * FROM (${requisitionQuery()}) q WHERE ${where.join(' AND ')}${dateClause}`;
+    const [[countRow]] = await pool.execute(`SELECT COUNT(*) AS total FROM (${base}) counted`, params);
+    const [rows] = await pool.execute(
+      `${base} ORDER BY q.financeForwardedAt DESC, q.id DESC LIMIT ? OFFSET ?`,
+      [...params, limit, (page - 1) * limit]
+    );
+    const total = Number(countRow?.total) || 0;
+    return res.json({
+      requisitions: rows.map(mapRequisition),
+      pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) }
+    });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/requisitions/:id', allowRoles('finance'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  try {
+    return await transaction(async (connection) => {
+      const requisition = await loadRequisition(connection, id, req);
+      const parts = await loadRequisitionParts(connection, id);
+      return { body: { requisition: { ...requisition, ...parts } } };
+    }, res, next);
+  } catch (error) { return next(error); }
+});
+
+router.post('/finance/requisitions/:id/review', allowRoles('finance'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  const action = text(req.body.action, 40);
+  const notes = text(req.body.notes ?? req.body.comments, 3000);
+  if (action !== 'Start Review') {
+    return res.status(400).json({ message: 'Finance review completion must be recorded through the authorized payment workflow.' });
+  }
+  try {
+    return await transaction(async (connection) => {
+      const [rows] = await connection.execute(
+        `SELECT r.id, r.reference, r.status, r.hod_destination AS hodDestination,
+           r.finance_forwarded_at AS financeForwardedAt, r.requester_id AS requesterId,
+           r.supervisor_id AS supervisorId, r.hod_id AS hodId,
+           u.name AS requesterName, ${REQUISITION_DISPLAY_SQL}
+         FROM requisitions r JOIN users u ON u.id = r.requester_id
+         WHERE r.id = ? FOR UPDATE`,
+        [id]
+      );
+      const requisition = rows[0];
+      if (!requisition || requisition.hodDestination !== 'Finance' || !requisition.financeForwardedAt) {
+        throw httpError(404, 'Finance request not found.');
+      }
+      requisition.displayReference = requisitionDisplayReference(requisition);
+      const allowedFrom = [REQUISITION_STATUS.HOD_APPROVED_FINANCE];
+      if (!allowedFrom.includes(requisition.status)) {
+        throw httpError(409, 'This request cannot be actioned in its current status.');
+      }
+      const status = REQUISITION_STATUS.UNDER_FINANCE_REVIEW;
+      await connection.execute(
+        `UPDATE requisitions
+            SET status = ?, finance_review_status = ?, finance_reviewed_by = ?,
+                finance_reviewed_at = NOW(), finance_notes = COALESCE(?, finance_notes)
+          WHERE id = ?`,
+        [status, 'Under Review', req.user.id, notes || null, id]
+      );
+      await recordActivity(connection, id, req.user.id,
+        'finance_review_started',
+        { notes: notes || null, reference: requisition.reference },
+        { previousStatus: requisition.status, newStatus: status });
+      const title = 'Finance review started';
+      const body = `${requisition.displayReference} is now under Finance review.${notes ? ` ${notes}` : ''}`;
+      await createNotification(connection, requisition.requesterId, title, body,
+        `#/requester/My%20Procurement%20Requests?request=${id}`);
+      if (requisition.supervisorId) {
+        await createNotification(connection, requisition.supervisorId, title, body,
+          `#/supervisor/Procurement%20Requests?request=${id}`);
+      }
+      if (requisition.hodId) {
+        await createNotification(connection, requisition.hodId, title, body,
+          `#/hod/Requests?request=${id}`);
+      }
+      return {
+        body: {
+          id, reference: requisition.reference, status, statusLabel: statusLabel(status),
+          message: 'Finance review started.'
+        }
+      };
+    }, res, next);
+  } catch (error) { return next(error); }
+});
+
+router.get('/requisitions/:id/attachments/:attachmentId', allowRoles('requestor', 'supervisor', 'admin', 'head_of_department', 'finance'), async (req, res, next) => {
   try {
     const requisitionId = parseId(req.params.id);
     const attachmentId = parseId(req.params.attachmentId);

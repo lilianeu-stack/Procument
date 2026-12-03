@@ -10,6 +10,7 @@ import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-co
 import { businessDate } from '../utils/dates.js';
 import { roundMoney } from '../utils/money.js';
 import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
+import { eligibleStockkeepers } from '../services/stockkeeper-scope.js';
 import {
   createSupplierPricingToken, hashSupplierPricingToken,
   isValidSupplierPricingTokenFormat
@@ -113,59 +114,105 @@ const DELIVERY_PAGE_LINK = '#/stockkeeper/Display%20before%20delivery';
 // the Storekeeper owns each ordered line until it is accepted into stock or
 // explicitly rejected. INSERT IGNORE makes resends safe and preserves any
 // decision already recorded by the Storekeeper.
-async function queuePurchaseOrderDelivery(connection, purchaseOrderId, user) {
+async function queuePurchaseOrderDelivery(connection, purchaseOrderId, user, {
+  deliveryLocation, deliveryDate, procurementRemarks, itemCategories, assignedStockkeeperId
+}) {
   const [lines] = await connection.execute(
     `SELECT poi.id AS purchaseOrderItemId, poi.item_name AS itemName, poi.description,
         poi.quantity, poi.unit, poi.unit_price AS unitPrice, poi.line_total AS lineTotal,
         p.id AS purchaseOrderId, p.reference AS poReference, p.delivery_date AS deliveryDate,
-        s.name AS supplierName, s.email AS supplierEmail,
+        p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
+        s.name AS supplierName, s.email AS supplierEmail, s.phone AS supplierPhone,
+        s.contact_name AS supplierContactName,
         r.id AS requisitionId, r.reference AS requisitionReference,
-        r.department_id AS departmentId, d.name AS departmentName
+        r.department_id AS departmentId, d.name AS departmentName,
+        (SELECT i.category FROM items i WHERE LOWER(i.name) = LOWER(poi.item_name)
+          ORDER BY i.id LIMIT 1) AS itemCategory
        FROM purchase_order_items poi
        JOIN purchase_orders p ON p.id = poi.purchase_order_id
        JOIN suppliers s ON s.id = p.supplier_id
-       JOIN rfqs f ON f.id = p.rfq_id
-       JOIN requisitions r ON r.id = f.requisition_id
+       LEFT JOIN rfqs f ON f.id = p.rfq_id
+       LEFT JOIN requisitions r ON r.id = f.requisition_id
        LEFT JOIN departments d ON d.id = r.department_id
       WHERE poi.purchase_order_id = ?
       ORDER BY poi.id`,
     [purchaseOrderId]
   );
+  if (!lines.length) throw httpError(409, 'The purchase order has no item lines to hand off.');
   for (const line of lines) {
+    const assigned = await eligibleStockkeepers(connection, line.departmentId);
+    if (!assigned.length) {
+      throw httpError(409, `No active Stock Keeper is available for ${line.departmentName || 'this department'}.`);
+    }
+    const assignedUser = assignedStockkeeperId
+      ? assigned.find((candidate) => candidate.id === assignedStockkeeperId)
+      : assigned[0];
+    if (!assignedUser) {
+      throw httpError(400, `${line.itemName} cannot be assigned to the selected Stock Keeper.`);
+    }
+    const itemCategory = itemCategories.get(Number(line.purchaseOrderItemId)) || line.itemCategory || null;
     await connection.execute(
       `INSERT IGNORE INTO purchase_order_delivery_items
          (purchase_order_id, purchase_order_item_id, po_reference, supplier_name,
           supplier_email, requisition_id, requisition_reference, department_id,
-          department_name, item_name, description, quantity, unit, unit_price,
-          line_total, delivery_date, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
+          department_name, item_name, item_category, description, quantity, unit, unit_price,
+          line_total, delivery_date, delivery_location, assigned_user_id,
+          procurement_remarks, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
       [
         line.purchaseOrderId, line.purchaseOrderItemId, line.poReference,
         line.supplierName, line.supplierEmail || null, line.requisitionId || null,
         line.requisitionReference || null, line.departmentId || null, line.departmentName || null,
-        line.itemName, line.description || null, line.quantity, line.unit,
-        line.unitPrice, line.lineTotal, line.deliveryDate || null
+        line.itemName, itemCategory, line.description || null, line.quantity, line.unit,
+        line.unitPrice, line.lineTotal, deliveryDate || line.deliveryDate || null,
+        deliveryLocation, assignedUser.id, procurementRemarks || null
       ]
+    );
+    const [[queued]] = await connection.execute(
+      `SELECT id, assigned_user_id AS assignedUserId FROM purchase_order_delivery_items
+        WHERE purchase_order_item_id = ?`,
+      [line.purchaseOrderItemId]
+    );
+    if (!queued?.assignedUserId) {
+      throw httpError(409, `The receiving Stock Keeper could not be assigned to ${line.itemName}.`);
+    }
+    await createNotification(
+      connection,
+      queued.assignedUserId,
+      'Procurement delivery information received',
+      [
+        `Purchase order: ${line.poReference}`,
+        `Supplier: ${line.supplierName}`,
+        `Supplier contact: ${line.supplierContactName || line.supplierContact || 'Not recorded'}`,
+        `Supplier email: ${line.supplierEmail || 'Not recorded'}`,
+        `Supplier phone: ${line.supplierPhone || 'Not recorded'}`,
+        `Supplier address: ${line.supplierAddress || 'Not recorded'}`,
+        `Item: ${line.itemName}`,
+        `Category: ${itemCategory || 'Not recorded'}`,
+        `Quantity: ${line.quantity} ${line.unit}`,
+        `Department: ${line.departmentName || 'Not specified'}`,
+        `Expected delivery date: ${line.deliveryDate ? String(line.deliveryDate).slice(0, 10) : 'To be confirmed'}`,
+        `Delivery location/store: ${deliveryLocation}`,
+        `Procurement officer: ${user.name || 'Not recorded'}`,
+        procurementRemarks ? `Remarks: ${procurementRemarks}` : ''
+      ].filter(Boolean).join('\n'),
+      DELIVERY_PAGE_LINK,
+      'purchase_order_delivery',
+      {
+        dedupeKey: `purchase-order-delivery:${queued.id}:${queued.assignedUserId}`,
+        module: 'Stock In',
+        relatedRecordId: String(queued.id),
+        actionUrl: DELIVERY_PAGE_LINK,
+        recommendedAction: 'Review expected delivery'
+      }
     );
   }
   await writeAudit(connection, user.id, 'purchase_order_delivery_queued', 'purchase_order', purchaseOrderId, {
     reference: lines[0]?.poReference || null,
-    lines: lines.length
+    lines: lines.length,
+    deliveryLocation,
+    procurementRemarks
   });
-  const [storekeepers] = await connection.execute(
-    "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
-  );
-  const reference = lines[0]?.poReference || `PO-${purchaseOrderId}`;
-  for (const storekeeper of storekeepers) {
-    await createNotification(
-      connection,
-      storekeeper.id,
-      'Purchase order ready for delivery review',
-      `${reference} has been sent to ${lines[0]?.supplierName || 'the supplier'}. Review ${lines.length} item${lines.length === 1 ? '' : 's'} before accepting them into stock.`,
-      DELIVERY_PAGE_LINK,
-      'purchase_order_delivery'
-    );
-  }
   return lines.length;
 }
 
@@ -443,11 +490,53 @@ async function persistQuotation(connection, response, lines, totals, body, statu
 // Protected Procurement / Committee APIs
 // ---------------------------------------------------------------------------
 
+protectedRouter.get('/purchase-orders/:id/stock-keepers', allowRoles(...procurementRoles), async (req, res, next) => {
+  try {
+    const purchaseOrderId = positiveId(req.params.id);
+    if (!purchaseOrderId) throw httpError(400, 'Invalid purchase order identifier.');
+    const [lines] = await pool.execute(
+      `SELECT DISTINCT r.department_id AS departmentId
+         FROM purchase_order_items poi
+         JOIN purchase_orders p ON p.id = poi.purchase_order_id
+         LEFT JOIN rfqs f ON f.id = p.rfq_id
+         LEFT JOIN requisitions r ON r.id = f.requisition_id
+        WHERE p.id = ?`,
+      [purchaseOrderId]
+    );
+    if (!lines.length) throw httpError(404, 'Purchase order items were not found.');
+    const departmentIds = [...new Set(lines.map((line) => positiveId(line.departmentId)))];
+    const eligibleByDepartment = await Promise.all(
+      departmentIds.map((departmentId) => eligibleStockkeepers(pool, departmentId))
+    );
+    const first = eligibleByDepartment[0] || [];
+    const stockkeepers = first.filter((candidate) =>
+      eligibleByDepartment.every((eligible) => eligible.some((entry) => entry.id === candidate.id))
+    ).map(({ id, name }) => ({ id, name }));
+    return res.json({ stockkeepers });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    return next(error);
+  }
+});
+
 protectedRouter.post('/purchase-orders/:id/send-to-supplier', allowRoles(...procurementRoles), async (req, res, next) => {
   try {
     const purchaseOrderId = positiveId(req.params.id);
     if (!purchaseOrderId) throw httpError(400, 'Invalid purchase order identifier.');
     const message = boundedText(req.body.message, 1000, 'Message');
+    const deliveryLocation = boundedText(req.body.deliveryLocation, 500, 'Delivery location/store');
+    if (!deliveryLocation) throw httpError(400, 'Enter the delivery location or receiving store.');
+    const rawDeliveryDate = boundedText(req.body.deliveryDate, 10, 'Expected delivery date');
+    const deliveryDate = rawDeliveryDate
+      ? businessDate(rawDeliveryDate, 'Expected delivery date')
+      : '';
+    const assignedStockkeeperId = positiveId(req.body.assignedStockkeeperId);
+    if (!assignedStockkeeperId) throw httpError(400, 'Select the assigned Stock Keeper.');
+    const itemCategories = new Map(
+      (Array.isArray(req.body.itemCategories) ? req.body.itemCategories : [])
+        .filter((entry) => positiveId(entry.purchaseOrderItemId) && boundedText(entry.category, 100))
+        .map((entry) => [positiveId(entry.purchaseOrderItemId), boundedText(entry.category, 100)])
+    );
 
     // Reuse the exact record and renderer behind Download official PDF, so the
     // supplier receives the created purchase order with its signatures rather
@@ -479,7 +568,13 @@ protectedRouter.post('/purchase-orders/:id/send-to-supplier', allowRoles(...proc
     const deliveryConnection = await pool.getConnection();
     try {
       await deliveryConnection.beginTransaction();
-      await queuePurchaseOrderDelivery(deliveryConnection, purchaseOrderId, req.user);
+      await queuePurchaseOrderDelivery(deliveryConnection, purchaseOrderId, req.user, {
+        deliveryLocation,
+        deliveryDate,
+        procurementRemarks: message,
+        itemCategories,
+        assignedStockkeeperId
+      });
       await deliveryConnection.commit();
     } catch (error) {
       await deliveryConnection.rollback();

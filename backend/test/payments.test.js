@@ -1,0 +1,372 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import app from '../src/app.js';
+import pool, { applySchemaMigrations } from '../src/config/db.js';
+
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-with-at-least-thirty-two-characters';
+const PASSWORD = 'QaPaymentsTest!2026';
+let server;
+let baseUrl;
+let departmentId;
+let requisitionId;
+const userIds = [];
+const paymentRequestIds = [];
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function tokenFor(user) {
+  return jwt.sign({ id: user.id }, process.env.JWT_SECRET);
+}
+
+async function request(path, { method = 'GET', user, body } = {}) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      ...(user ? { Authorization: `Bearer ${tokenFor(user)}` } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {})
+    },
+    ...(body ? { body: JSON.stringify(body) } : {})
+  });
+  return { status: response.status, data: await response.json().catch(() => ({})) };
+}
+
+async function createUser(name, role) {
+  const passwordHash = await bcrypt.hash(PASSWORD, 4);
+  const email = `qa.payment.${role}.${Date.now()}.${userIds.length}@example.org`;
+  const [result] = await pool.execute(
+    `INSERT INTO users (name, email, password_hash, role, department_id, active)
+     VALUES (?, ?, ?, ?, ?, TRUE)`,
+    [name, email, passwordHash, role, departmentId]
+  );
+  const user = { id: Number(result.insertId), name, role, email, departmentId };
+  userIds.push(user.id);
+  return user;
+}
+
+before(async () => {
+  await applySchemaMigrations();
+  const [department] = await pool.execute(
+    'INSERT INTO departments (name, description) VALUES (?, ?)',
+    [`QA Payments ${Date.now()}`, 'Payment workflow test']
+  );
+  departmentId = Number(department.insertId);
+  const port = await freePort();
+  server = app.listen(port, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://127.0.0.1:${port}/api`;
+});
+
+after(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  if (paymentRequestIds.length) {
+    const marks = paymentRequestIds.map(() => '?').join(',');
+    const [instructions] = await pool.execute(
+      `SELECT id FROM petty_cash_instructions WHERE payment_request_id IN (${marks})`,
+      paymentRequestIds
+    );
+    const instructionIds = instructions.map((row) => Number(row.id));
+    if (instructionIds.length) {
+      const instructionMarks = instructionIds.map(() => '?').join(',');
+      const [payments] = await pool.execute(
+        `SELECT id FROM petty_cash_payments WHERE instruction_id IN (${instructionMarks})`,
+        instructionIds
+      );
+      const paymentIds = payments.map((row) => Number(row.id));
+      await pool.execute(`DELETE FROM petty_cash_ledger WHERE instruction_id IN (${instructionMarks})`, instructionIds);
+      if (paymentIds.length) {
+        const paymentMarks = paymentIds.map(() => '?').join(',');
+        await pool.execute(`DELETE FROM payment_documents WHERE payment_id IN (${paymentMarks})`, paymentIds);
+      }
+      await pool.execute(`DELETE FROM payment_documents WHERE instruction_id IN (${instructionMarks})`, instructionIds);
+      await pool.execute(`DELETE FROM payment_activity WHERE payment_request_id IN (${marks})`, paymentRequestIds);
+      await pool.execute(`DELETE FROM petty_cash_payments WHERE instruction_id IN (${instructionMarks})`, instructionIds);
+      await pool.execute(`DELETE FROM petty_cash_instructions WHERE id IN (${instructionMarks})`, instructionIds);
+    }
+    await pool.execute(`DELETE FROM payment_documents WHERE payment_request_id IN (${marks})`, paymentRequestIds);
+    await pool.execute(`DELETE FROM payment_activity WHERE payment_request_id IN (${marks})`, paymentRequestIds);
+    await pool.execute(`DELETE FROM payment_requests WHERE id IN (${marks})`, paymentRequestIds);
+  }
+  if (requisitionId) {
+    await pool.execute('DELETE FROM requisition_activity WHERE requisition_id = ?', [requisitionId]);
+    await pool.execute('DELETE FROM requisition_attachments WHERE requisition_id = ?', [requisitionId]);
+    await pool.execute('DELETE FROM requisition_items WHERE requisition_id = ?', [requisitionId]);
+    await pool.execute('DELETE FROM requisitions WHERE id = ?', [requisitionId]);
+  }
+  if (userIds.length) {
+    const marks = userIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM messages WHERE sender_id IN (${marks}) OR recipient_id IN (${marks})`, [...userIds, ...userIds]);
+    await pool.execute(`DELETE FROM notifications WHERE user_id IN (${marks})`, userIds);
+    await pool.execute(`DELETE FROM users WHERE id IN (${marks})`, userIds);
+  }
+  if (departmentId) await pool.execute('DELETE FROM departments WHERE id = ?', [departmentId]);
+  await pool.end();
+});
+
+test('HOD, Finance and assigned Petty Cash officers complete an auditable partial-payment workflow', async () => {
+  const supervisor = await createUser('QA Payment Supervisor', 'supervisor');
+  const requester = await createUser('QA Payment Requester', 'requestor');
+  const hod = await createUser('QA Payment HOD', 'head_of_department');
+  const finance = await createUser('QA Finance One', 'finance');
+  const otherFinance = await createUser('QA Finance Two', 'finance');
+  const pettyCash = await createUser('QA Petty Cash Assigned', 'petty_cash');
+  const otherPettyCash = await createUser('QA Petty Cash Other', 'petty_cash');
+
+  const reference = `PAYQA-${Date.now()}`.slice(0, 30);
+  const [requisition] = await pool.execute(
+    `INSERT INTO requisitions
+      (reference, requester_id, department_id, title, location, justification, budget_code,
+       required_by, status, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', ?, ?, NOW(), ?)`,
+    [reference, requester.id, departmentId, 'QA payment request', 'Main office',
+      'Purchase required Department equipment', 'QA-PAY-01', supervisor.id, supervisor.id, hod.id]
+  );
+  requisitionId = Number(requisition.insertId);
+  await pool.execute(
+    `INSERT INTO requisition_items (requisition_id, item_name, description, quantity, unit, estimated_unit_cost)
+     VALUES (?, 'QA item', 'Payment workflow fixture', 2, 'unit', 50)`,
+    [requisitionId]
+  );
+  await pool.execute(
+    `INSERT INTO requisition_attachments (requisition_id, uploader_id, file_name, mime_type, file_size, file_data)
+     VALUES (?, ?, 'support.pdf', 'application/pdf', 7, ?)`,
+    [requisitionId, requester.id, Buffer.from('%PDF-QA')]
+  );
+
+  const decision = await request(`/portal/hod/requisitions/${requisitionId}/decision`, {
+    method: 'POST', user: hod,
+    body: {
+      decision: 'Approve', destination: 'Finance', amount: '100.00', currency: 'RWF',
+      recipientName: 'QA Equipment Supplier', purpose: 'Payment for approved equipment'
+    }
+  });
+  assert.equal(decision.status, 200, JSON.stringify(decision.data));
+  const paymentRequestId = Number(decision.data.paymentRequestId);
+  assert.ok(paymentRequestId);
+  paymentRequestIds.push(paymentRequestId);
+
+  const [financeNotices] = await pool.execute(
+    `SELECT id, user_id AS userId, is_read AS isRead FROM notifications
+      WHERE user_id IN (?, ?) AND title = 'HOD approved request for Finance'
+      ORDER BY user_id`,
+    [finance.id, otherFinance.id]
+  );
+  assert.equal(financeNotices.length, 2);
+  assert.notEqual(Number(financeNotices[0].userId), Number(financeNotices[1].userId));
+  assert.equal(Boolean(financeNotices[0].isRead), false);
+  assert.equal(Boolean(financeNotices[1].isRead), false);
+  const markedRead = await request(`/notifications/${financeNotices[0].id}/read`, {
+    method: 'PATCH', user: finance
+  });
+  assert.equal(markedRead.status, 200);
+  const [stillUnread] = await pool.execute(
+    'SELECT is_read AS isRead FROM notifications WHERE id = ?',
+    [financeNotices[1].id]
+  );
+  assert.equal(Boolean(stillUnread[0].isRead), false);
+
+  const financeList = await request('/payments/finance/requests', { user: finance });
+  assert.equal(financeList.status, 200);
+  assert.ok(financeList.data.requests.some((requestRow) => Number(requestRow.id) === paymentRequestId));
+  assert.equal(Number(financeList.data.requests[0].amount), 100);
+  const financeSummary = await request('/payments/finance/summary', { user: finance });
+  assert.equal(financeSummary.status, 200, JSON.stringify(financeSummary.data));
+  assert.ok(Number.isInteger(financeSummary.data.stats.total));
+  const forbidden = await request(`/payments/finance/requests/${paymentRequestId}`, { user: pettyCash });
+  assert.equal(forbidden.status, 403);
+
+  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: { decision: 'Approved' }
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
+    method: 'POST', user: finance, body: { method: 'Petty Cash' }
+  });
+  assert.equal(method.status, 200, JSON.stringify(method.data));
+  const forwarded = await request(`/payments/finance/requests/${paymentRequestId}/forward`, {
+    method: 'POST', user: finance, body: { assignedUserId: pettyCash.id }
+  });
+  assert.equal(forwarded.status, 200, JSON.stringify(forwarded.data));
+  const instructionId = Number(forwarded.data.instructionId);
+
+  const unassignedList = await request('/payments/petty-cash/instructions', { user: otherPettyCash });
+  assert.equal(unassignedList.status, 200);
+  assert.equal(unassignedList.data.instructions.length, 0);
+  const unassignedDetail = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: otherPettyCash });
+  assert.equal(unassignedDetail.status, 404);
+  const assignedDetail = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: pettyCash });
+  assert.equal(assignedDetail.status, 200, JSON.stringify(assignedDetail.data));
+  assert.equal(assignedDetail.data.instruction.documents.length, 0);
+  assert.equal(assignedDetail.data.instruction.sourceDocuments.length, 1);
+  assert.equal(assignedDetail.data.instruction.sourceDocuments[0].fileName, 'support.pdf');
+
+  const sourceUrl = `${baseUrl}/payments/petty-cash/instructions/${instructionId}/source-documents/${assignedDetail.data.instruction.sourceDocuments[0].id}`;
+  const sourceResponse = await fetch(sourceUrl, { headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` } });
+  assert.equal(sourceResponse.status, 200);
+  assert.equal(Buffer.from(await sourceResponse.arrayBuffer()).toString(), '%PDF-QA');
+  const hodSourceResponse = await fetch(
+    `${baseUrl}/payments/hod/requests/${paymentRequestId}/source-documents/${assignedDetail.data.instruction.sourceDocuments[0].id}`,
+    { headers: { Authorization: `Bearer ${tokenFor(hod)}` } }
+  );
+  assert.equal(hodSourceResponse.status, 200);
+  const privateSourceResponse = await fetch(sourceUrl, { headers: { Authorization: `Bearer ${tokenFor(otherPettyCash)}` } });
+  assert.equal(privateSourceResponse.status, 404);
+  const [corruptSource] = await pool.execute(
+    `INSERT INTO requisition_attachments (requisition_id, uploader_id, file_name, mime_type, file_size, file_data)
+     VALUES (?, ?, 'incomplete.pdf', 'application/pdf', 100, ?)`,
+    [requisitionId, requester.id, Buffer.from('short')]
+  );
+  const corruptResponse = await fetch(
+    `${baseUrl}/payments/petty-cash/instructions/${instructionId}/source-documents/${corruptSource.insertId}`,
+    { headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` } }
+  );
+  assert.equal(corruptResponse.status, 410);
+  assert.match((await corruptResponse.json()).message, /empty or incomplete/i);
+  const listedDocuments = await request('/payments/petty-cash/documents', { user: pettyCash });
+  assert.equal(listedDocuments.status, 200);
+  assert.equal(listedDocuments.data.documents.length, 2);
+  assert.ok(listedDocuments.data.documents.every((document) => Boolean(document.isSourceDocument)));
+
+  const clarification = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
+    method: 'POST', user: pettyCash,
+    body: { action: 'Clarification', reason: 'Please confirm the payment purpose.' }
+  });
+  assert.equal(clarification.status, 200, JSON.stringify(clarification.data));
+  assert.equal(clarification.data.instructionStatus, 'Clarification Requested');
+  const [linkedMessages] = await pool.execute(
+    `SELECT id, recipient_id AS recipientId, body, reference_type AS referenceType,
+        reference_id AS referenceId, reference_label AS referenceLabel
+       FROM messages WHERE sender_id = ? AND recipient_id = ? AND reference_type = 'payment_request'
+         AND reference_id = ?`,
+    [pettyCash.id, finance.id, paymentRequestId]
+  );
+  assert.equal(linkedMessages.length, 1);
+  assert.equal(linkedMessages[0].body, 'Please confirm the payment purpose.');
+  assert.equal(linkedMessages[0].referenceLabel, assignedDetail.data.instruction.instructionReference);
+  const [unreadMessageRecipients] = await pool.execute(
+    'SELECT is_read AS isRead FROM message_recipients WHERE message_id = ? AND user_id = ?',
+    [linkedMessages[0].id, finance.id]
+  );
+  assert.equal(unreadMessageRecipients.length, 1);
+  assert.equal(Boolean(unreadMessageRecipients[0].isRead), false);
+
+  const resubmitted = await request(`/payments/hod/requests/${paymentRequestId}/resubmit`, {
+    method: 'POST', user: hod,
+    body: {
+      amount: '100.00', currency: 'RWF', recipientName: 'QA Equipment Supplier',
+      purpose: 'Payment for approved equipment', comments: 'Clarification addressed.'
+    }
+  });
+  assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.data));
+  const reapproved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: { decision: 'Approved' }
+  });
+  assert.equal(reapproved.status, 200, JSON.stringify(reapproved.data));
+  const reforwarded = await request(`/payments/finance/requests/${paymentRequestId}/forward`, {
+    method: 'POST', user: finance, body: { assignedUserId: pettyCash.id }
+  });
+  assert.equal(reforwarded.status, 200, JSON.stringify(reforwarded.data));
+
+  const accepted = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
+    method: 'POST', user: pettyCash, body: { action: 'Accept' }
+  });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  const paymentBeforeStart = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10',
+      proof: { fileName: 'payment-proof.pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-proof').toString('base64') },
+      idempotencyKey: 'qa-payment-before-start-001'
+    }
+  });
+  assert.equal(paymentBeforeStart.status, 409);
+  const started = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
+    method: 'POST', user: pettyCash, body: { action: 'Start Payment' }
+  });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+
+  const proof = { fileName: 'payment-proof.pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-proof').toString('base64') };
+  const partial = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: { amount: '40.00', paymentDate: '2026-03-10', proof, idempotencyKey: 'qa-payment-unique-key-001' }
+  });
+  assert.equal(partial.status, 200, JSON.stringify(partial.data));
+  assert.equal(partial.data.payment.status, 'Partially Paid');
+  assert.equal(partial.data.payment.remaining, '60.00');
+  const [[partialNoticesBeforeFailure]] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM notifications
+      WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment recorded'`,
+    [finance.id, hod.id]
+  );
+  assert.equal(Number(partialNoticesBeforeFailure.count), 2);
+
+  const duplicate = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: { amount: '40.00', paymentDate: '2026-03-10', proof, idempotencyKey: 'qa-payment-unique-key-001' }
+  });
+  assert.equal(duplicate.status, 200, JSON.stringify(duplicate.data));
+  assert.equal(duplicate.data.duplicate, true);
+  const duplicateFromUnassignedOfficer = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: otherPettyCash,
+    body: { amount: '40.00', paymentDate: '2026-03-10', proof, idempotencyKey: 'qa-payment-unique-key-001' }
+  });
+  assert.equal(duplicateFromUnassignedOfficer.status, 404);
+
+  const overpayment = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: { amount: '61.00', paymentDate: '2026-03-11', proof, idempotencyKey: 'qa-payment-unique-key-002' }
+  });
+  assert.equal(overpayment.status, 400);
+  const noProof = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: { amount: '60.00', paymentDate: '2026-03-11', idempotencyKey: 'qa-payment-unique-key-003' }
+  });
+  assert.equal(noProof.status, 400);
+  const [[partialNoticesAfterFailure]] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM notifications
+      WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment recorded'`,
+    [finance.id, hod.id]
+  );
+  assert.equal(Number(partialNoticesAfterFailure.count), 2);
+
+  const finalPayment = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: { amount: '60.00', paymentDate: '2026-03-11', proof, idempotencyKey: 'qa-payment-unique-key-004' }
+  });
+  assert.equal(finalPayment.status, 200, JSON.stringify(finalPayment.data));
+  assert.equal(finalPayment.data.payment.status, 'Payment Completed');
+  assert.equal(finalPayment.data.payment.remaining, '0.00');
+
+  const [[requestState]] = await pool.execute(
+    'SELECT status, amount_paid AS amountPaid FROM payment_requests WHERE id = ?',
+    [paymentRequestId]
+  );
+  assert.equal(requestState.status, 'Payment Completed');
+  assert.equal(Number(requestState.amountPaid), 100);
+  const [[paymentCount]] = await pool.execute(
+    'SELECT COUNT(*) AS count FROM petty_cash_payments WHERE instruction_id = ?',
+    [instructionId]
+  );
+  assert.equal(Number(paymentCount.count), 2);
+  const completedDetail = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: pettyCash });
+  assert.equal(completedDetail.status, 200);
+  assert.equal(completedDetail.data.instruction.payments.length, 2);
+  assert.equal(completedDetail.data.instruction.instructionStatus, 'Completed');
+  const [[proofCount]] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM payment_documents
+      WHERE payment_request_id = ? AND document_type = 'Payment Proof'`,
+    [paymentRequestId]
+  );
+  assert.equal(Number(proofCount.count), 2);
+});

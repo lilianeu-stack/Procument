@@ -19,11 +19,11 @@ function OfficialSheet({ children, label }) {
 
 export default function MaterialRequestDocument({ requisition = {} }) {
   const items = Array.isArray(requisition.items) ? requisition.items : [];
-  const approved = requisition.supervisorDecision === 'Approved' && Boolean(requisition.supervisorDecisionAt);
   const requester = requisition.requester || requisition.requesterName || requisition.requestedBy || '';
   const requestedAt = requisition.submittedAt || requisition.createdAt;
   const displayReference = requisitionDisplayReference(requisition);
-  const supervisor = requisition.supervisorName || requisition.approvedBy || '';
+  const supervisor = requisition.routedByName || requisition.supervisorName || '';
+  const destination = requisition.hodDestination || requisition.routingDestination || '';
   const paddedItems = [
     ...items,
     ...Array.from({ length: Math.max(0, 8 - items.length) }, () => null)
@@ -108,20 +108,16 @@ export default function MaterialRequestDocument({ requisition = {} }) {
         <span className="official-value">{requestedAt ? dateLabel(requestedAt) : ''}</span>
       </div>
       <div>
-        <span className="official-label">Name(Approved by):</span>
-        <span className="official-value">{approved ? (supervisor || '—') : ''}</span>
+        <span className="official-label">Supervisor (routing only):</span>
+        <span className="official-value">{supervisor}</span>
       </div>
       <div>
-        <span className="official-label">Signature:</span>
-        <span className="official-value official-signature-line">
-          {approved && requisition.supervisorSignature
-            ? <img src={requisition.supervisorSignature} alt="Approved by signature" className="official-signature-image" />
-            : approved ? 'Digitally approved' : ''}
-        </span>
+        <span className="official-label">Routed to:</span>
+        <span className="official-value">{destination}</span>
       </div>
       <div>
-        <span className="official-label">Date:</span>
-        <span className="official-value">{approved ? dateLabel(requisition.supervisorDecisionAt) : ''}</span>
+        <span className="official-label">Routed at:</span>
+        <span className="official-value">{requisition.routedAt ? dateLabel(requisition.routedAt) : ''}</span>
       </div>
     </div>
   </OfficialSheet>;

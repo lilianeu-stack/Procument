@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle, AlertTriangle, Bell, Check, CheckCheck, Info, Trash2
+  AlertCircle, AlertTriangle, Bell, Check, CheckCheck, Info, PackageMinus, Trash2
 } from 'lucide-react';
 import PageCard from '../components/ui/PageCard.jsx';
 import { EmptyState, ErrorState, PortalBadge, primaryButtonClass } from '../components/portals/PortalUi.jsx';
 import { dateTimeLabel } from '../utils/format.js';
 import { parseRoute } from '../utils/routes.js';
 import { normalizeType } from './NotificationProvider.jsx';
+import StockIssuanceNotification from './StockIssuanceNotification.jsx';
 
 const FILTERS = [
   ['all', 'All'],
@@ -14,14 +15,16 @@ const FILTERS = [
   ['error', 'Errors'],
   ['warning', 'Warnings'],
   ['success', 'Success'],
-  ['information', 'Information']
+  ['information', 'Information'],
+  ['stock_issuance', 'Stock Issuance Notifications']
 ];
 
 const TYPE_META = {
   error: { label: 'Error', icon: AlertCircle, background: '#FEF2F2', border: 'rgba(185, 28, 28, 0.24)' },
   warning: { label: 'Warning', icon: AlertTriangle, background: '#FFFBEB', border: 'rgba(180, 83, 9, 0.24)' },
   success: { label: 'Success', icon: Check, background: '#F0FDF4', border: 'rgba(21, 128, 61, 0.24)' },
-  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: 'rgba(29, 78, 216, 0.22)' }
+  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: 'rgba(29, 78, 216, 0.22)' },
+  stock_issuance: { label: 'STOCK ISSUANCE', icon: PackageMinus, background: '#FFFFFF', border: 'rgba(75, 85, 99, 0.35)' }
 };
 
 function noticeType(notice) {
@@ -119,6 +122,23 @@ export default function NotificationsPage({
       {visible.length ? <div className="divide-y divide-subtle">
         {visible.map((notification) => {
           const type = noticeType(notification);
+          if (type === 'stock_issuance') {
+            return <div key={notification.id} className="p-3">
+              <StockIssuanceNotification notification={notification}
+                canOpen={Boolean(parseRoute(notification.link || notification.actionUrl || '').portal)}
+                onView={onOpenNotification}
+                actions={<div className="flex items-center gap-2">
+                  {!notification.isRead && <button type="button" disabled={busyId === notification.id} onClick={() => markRead(notification)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black disabled:cursor-not-allowed">
+                    <Check size={12} />{busyId === notification.id ? 'Saving…' : 'Mark read'}
+                  </button>}
+                  <button type="button" disabled={busyId === notification.id} onClick={() => remove(notification)} aria-label={`Dismiss ${notification.title}`}
+                    className="rounded-lg border border-brand bg-white p-1.5 text-black disabled:cursor-not-allowed">
+                    <Trash2 size={12} aria-hidden="true" />
+                  </button>
+                </div>} />
+            </div>;
+          }
           const meta = TYPE_META[type];
           const Icon = meta.icon;
           const canOpen = Boolean(parseRoute(notification.link || notification.actionUrl || '').portal);
