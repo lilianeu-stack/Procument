@@ -376,7 +376,6 @@ label:hover:where(:has(input, select, textarea), [class*='hover:bg-'], [class*='
 .official-table th, .official-table td { border: 1px solid var(--pims-document-rule); padding: 6px 7px; font-size: 9pt; vertical-align: top; color: var(--pims-document-navy); }
 .official-table th { background: var(--pims-document-stripe-strong); font-weight: 800; text-align: left; text-transform: none; }
 .official-table tbody tr:nth-child(even) td { background: var(--pims-document-stripe); }
-.official-blank-row td { height: 24px; }
 
 .official-purpose { margin-top: 14px; border: 1px solid var(--pims-border); }
 .official-purpose .official-label { padding: 6px 8px; border-bottom: 1px solid var(--pims-border); background: var(--pims-surface); }

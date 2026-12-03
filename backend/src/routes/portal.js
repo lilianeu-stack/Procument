@@ -91,7 +91,6 @@ function parseItems(value) {
   const seenIds = new Set();
   return items.map((item) => {
     const quantity = Number(item.quantity);
-    const estimatedUnitCost = Number(item.estimatedUnitCost);
     const itemName = text(item.itemName || item.name, 180);
     const id = item.id === undefined || item.id === null || item.id === ''
       ? null : Number(item.id);
@@ -102,9 +101,8 @@ function parseItems(value) {
       throw httpError(400, 'The same item cannot appear twice in a request.');
     }
     if (id !== null) seenIds.add(id);
-    if (!itemName || !Number.isInteger(quantity) || quantity < 1 ||
-        !Number.isFinite(estimatedUnitCost) || estimatedUnitCost < 0) {
-      throw httpError(400, 'Each item needs a name, a positive whole quantity, and a valid estimated unit cost.');
+    if (!itemName || !Number.isInteger(quantity) || quantity < 1) {
+      throw httpError(400, 'Each item needs a name and a positive whole quantity.');
     }
     return {
       id,
@@ -112,8 +110,7 @@ function parseItems(value) {
       description: text(item.description, 1000),
       remarks: text(item.remarks, 2000),
       quantity,
-      unit: text(item.unit, 30) || 'unit',
-      estimatedUnitCost: Math.round(estimatedUnitCost * 100) / 100
+      unit: text(item.unit, 30) || 'unit'
     };
   });
 }
@@ -231,7 +228,6 @@ function requisitionQuery(where = '') {
         WHERE rr.requester_id = r.requester_id
           AND rr.department_id <=> r.department_id
           AND rr.id <= r.id) AS departmentSequence,
-      COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS total,
       COUNT(DISTINCT ra.id) AS attachmentCount,
       GROUP_CONCAT(CONCAT(ri.item_name, ' × ', ri.quantity, ' ', ri.unit) ORDER BY ri.id SEPARATOR ', ') AS itemsSummary
     FROM requisitions r
@@ -253,7 +249,6 @@ function mapRequisition(row) {
     displayReference,
     title: row.title || `${displayReference} procurement request`,
     statusLabel: statusLabel(row.status),
-    total: Number(row.total) || 0,
     attachmentCount: Number(row.attachmentCount) || 0,
     departmentId: row.departmentId ?? null,
     requesterId: Number(row.requesterId),
@@ -292,8 +287,7 @@ async function loadRequisition(connection, id, req) {
 
 async function loadRequisitionParts(connection, id) {
   const [items] = await connection.execute(
-    `SELECT id, item_name AS itemName, description, remarks, quantity, unit,
-      estimated_unit_cost AS estimatedUnitCost
+    `SELECT id, item_name AS itemName, description, remarks, quantity, unit
      FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
     [id]
   );
@@ -311,7 +305,7 @@ async function loadRequisitionParts(connection, id) {
     [id]
   );
   return {
-    items: items.map((item) => ({ ...item, estimatedUnitCost: Number(item.estimatedUnitCost), lineTotal: Number(item.quantity) * Number(item.estimatedUnitCost) })),
+    items: items.map((item) => ({ ...item, quantity: Number(item.quantity) })),
     attachments,
     activity: activity.map((entry) => ({
       ...entry,
@@ -635,9 +629,9 @@ router.post('/requester/requisitions', allowRoles('requestor'), async (req, res,
         await connection.execute(
           `INSERT INTO requisition_items
             (requisition_id, item_name, description, remarks, quantity, unit, estimated_unit_cost)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, 0)`,
           [requisitionId, item.itemName, item.description || null, item.remarks || null,
-            item.quantity, item.unit, item.estimatedUnitCost]
+            item.quantity, item.unit]
         );
       }
       await saveAttachments(connection, 'requisition_attachments', 'requisition_id', requisitionId, req.user.id, attachments);
@@ -708,19 +702,19 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor'), async (req,
           await connection.execute(
             `UPDATE requisition_items
                 SET item_name = ?, description = ?, remarks = ?, quantity = ?,
-                  unit = ?, estimated_unit_cost = ?
+                  unit = ?, estimated_unit_cost = 0
               WHERE id = ? AND requisition_id = ?`,
             [item.itemName, item.description || null, item.remarks || null, item.quantity,
-              item.unit, item.estimatedUnitCost, item.id, id]
+              item.unit, item.id, id]
           );
           keptIds.push(item.id);
         } else {
           const [inserted] = await connection.execute(
             `INSERT INTO requisition_items
               (requisition_id, item_name, description, remarks, quantity, unit, estimated_unit_cost)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, 0)`,
             [id, item.itemName, item.description || null, item.remarks || null,
-              item.quantity, item.unit, item.estimatedUnitCost]
+              item.quantity, item.unit]
           );
           keptIds.push(Number(inserted.insertId));
         }

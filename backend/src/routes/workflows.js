@@ -137,39 +137,6 @@ function emailDate(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString().slice(0, 10);
 }
 
-function parsePurchaseOrderItems(value) {
-  let items = value;
-  if (typeof items === 'string') {
-    try { items = JSON.parse(items); }
-    catch { throw httpError(400, 'Purchase order items are not valid JSON.'); }
-  }
-  if (!Array.isArray(items) || !items.length) throw httpError(400, 'Add at least one item to the purchase order.');
-  if (items.length > 100) throw httpError(400, 'A purchase order can contain at most 100 items.');
-  const seenIds = new Set();
-  return items.map((item) => {
-    const id = item.id === undefined || item.id === null || item.id === ''
-      ? null : Number(item.id);
-    if (id !== null && (!Number.isInteger(id) || id < 1)) throw httpError(400, 'An item has an invalid identifier.');
-    if (id !== null && seenIds.has(id)) throw httpError(400, 'The same item cannot appear twice in a purchase order.');
-    if (id !== null) seenIds.add(id);
-    const itemName = text(item.itemName || item.name, 180);
-    const quantity = Number(item.quantity);
-    const unitPrice = Number(item.unitPrice);
-    if (!itemName || !Number.isInteger(quantity) || quantity < 1 ||
-        !Number.isFinite(unitPrice) || unitPrice < 0) {
-      throw httpError(400, 'Each item needs a name, a positive whole quantity, and a valid unit price.');
-    }
-    return {
-      id,
-      itemName,
-      description: text(item.description, 2000),
-      quantity,
-      unit: text(item.unit, 30) || 'unit',
-      unitPrice: Math.round(unitPrice * 10000) / 10000
-    };
-  });
-}
-
 async function loadLatestApproval(executor, purchaseOrderId) {
   const [rows] = await executor.execute(
     `SELECT a.id, a.status, a.sent_at AS sentAt, a.expires_at AS expiresAt,
@@ -908,8 +875,7 @@ async function rfqDetail(rfqId) {
   );
   if (!rfq) return null;
   const [items] = await pool.execute(
-    `SELECT id, item_name AS itemName, description, quantity, unit,
-      estimated_unit_cost AS estimatedUnitCost
+    `SELECT id, item_name AS itemName, description, quantity, unit
      FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
     [rfq.requisitionId]
   );
@@ -1128,9 +1094,7 @@ router.get('/rfqs/:id/quotations', async (req, res, next) => {
     if (!rfq) return res.status(404).json({ message: 'RFQ not found.' });
 
     const [requestedItems] = await pool.execute(
-      `SELECT item_name AS itemName, quantity, unit,
-        estimated_unit_cost AS estimatedUnitCost,
-        (quantity * estimated_unit_cost) AS lineTotal
+      `SELECT item_name AS itemName, quantity, unit
        FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
       [rfq.requisitionId]
     );
@@ -1165,9 +1129,7 @@ router.get('/rfqs/:id/quotations', async (req, res, next) => {
         requisitionDisplayReference: requisitionDisplayReference(rfq),
         requestedItems: requestedItems.map((item) => ({
           ...item,
-          quantity: Number(item.quantity) || 0,
-          estimatedUnitCost: Number(item.estimatedUnitCost) || 0,
-          lineTotal: Number(item.lineTotal) || 0
+          quantity: Number(item.quantity) || 0
         }))
       },
       quotations: quotations.map((quote) => ({
@@ -1178,39 +1140,9 @@ router.get('/rfqs/:id/quotations', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.post('/rfqs/:id/quotations', allowRoles(...committee, ...procurement), async (req, res, next) => {
-  const supplierId = Number(req.body.supplierId);
-  const amount = Number(req.body.amount);
-  const deliveryDays = Number(req.body.deliveryDays);
-  const qualityScore = Number(req.body.qualityScore);
-  const ratingScore = Number(req.body.ratingScore);
-  if (!Number.isInteger(supplierId) || !Number.isFinite(amount) || amount <= 0 ||
-      !Number.isInteger(deliveryDays) || deliveryDays < 1 ||
-      !Number.isFinite(qualityScore) || qualityScore < 0 || qualityScore > 5 ||
-      !Number.isFinite(ratingScore) || ratingScore < 0 || ratingScore > 5) {
-    return res.status(400).json({ message: 'Enter a positive amount and delivery time, plus quality and rating scores from 0 to 5.' });
-  }
-  try {
-    const [[rfq]] = await pool.execute(
-      "SELECT id FROM rfqs WHERE id = ? AND status IN ('Sent', 'Evaluating')",
-      [req.params.id]
-    );
-    if (!rfq) return res.status(404).json({ message: 'Open RFQ not found.' });
-    const [[invited]] = await pool.execute(
-      'SELECT supplier_id FROM rfq_suppliers WHERE rfq_id = ? AND supplier_id = ?',
-      [req.params.id, supplierId]
-    );
-    if (!invited) return res.status(400).json({ message: 'This supplier was not invited to the RFQ.' });
-    const [result] = await pool.execute(
-      `INSERT INTO quotations
-         (rfq_id, supplier_id, amount, delivery_days, quality_score, rating_score, notes, submitted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
-      [req.params.id, supplierId, amount, deliveryDays, qualityScore, ratingScore, String(req.body.notes || '').trim() || null]
-    );
-    await pool.execute("UPDATE rfqs SET status = 'Evaluating' WHERE id = ?", [req.params.id]);
-    return res.status(201).json({ id: result.insertId, message: 'Quotation recorded.' });
-  } catch (error) { return next(error); }
-});
+router.post('/rfqs/:id/quotations', allowRoles(...committee, ...procurement), (_req, res) =>
+  res.status(403).json({ message: 'Only invited suppliers can submit quotations through their RFQ link.' })
+);
 
 router.post('/rfqs/:id/award', allowRoles(...committee), async (req, res, next) => {
   const quotationId = Number(req.body.quotationId);
@@ -1373,44 +1305,39 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
       );
     }
 
-    const [requestLines] = await connection.execute(
-      `SELECT item_name AS itemName, description, quantity, unit,
-        estimated_unit_cost AS estimatedUnitCost
-       FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+    const [requestItems] = await connection.execute(
+      'SELECT id FROM requisition_items WHERE requisition_id = ? ORDER BY id',
       [rfq.requisition_id]
     );
-    if (!requestLines.length) {
+    if (!requestItems.length) {
       throw httpError(409, 'The requisition has no items to put on the purchase order.');
     }
-
-    // The awarded quotation is the authoritative subtotal. Its amount is
-    // distributed across the original requisition lines for the official
-    // document; VAT is read only from the configurable business settings.
-    const subtotal = roundMoney(rfq.amount);
-    const totalUnits = requestLines.reduce((sum, line) => sum + Number(line.quantity), 0);
-    const estimateTotal = requestLines.reduce(
-      (sum, line) => sum + Number(line.quantity) * Number(line.estimatedUnitCost), 0
+    const [quotationLines] = await connection.execute(
+      `SELECT qi.requisition_item_id AS requisitionItemId, qi.item_name AS itemName,
+          qi.description, qi.quantity, qi.unit, qi.unit_price AS unitPrice,
+          qi.line_total AS lineTotal
+       FROM quotation_items qi
+       JOIN requisition_items ri ON ri.id = qi.requisition_item_id
+       WHERE qi.quotation_id = ? AND ri.requisition_id = ?
+       ORDER BY ri.id`,
+      [rfq.selected_quotation_id, rfq.requisition_id]
     );
-    const totalCents = Math.round(subtotal * 100);
-    let remainingCents = totalCents;
-    const lines = requestLines.map((line, index) => {
-      const weight = estimateTotal > 0
-        ? Number(line.quantity) * Number(line.estimatedUnitCost) / estimateTotal
-        : Number(line.quantity) / totalUnits;
-      const lineCents = index === requestLines.length - 1
-        ? remainingCents
-        : Math.round(totalCents * weight);
-      remainingCents -= lineCents;
-      const lineTotal = lineCents / 100;
-      return {
-        itemName: line.itemName,
-        description: line.description,
-        quantity: Number(line.quantity),
-        unit: line.unit || 'unit',
-        unitPrice: lineTotal / Number(line.quantity),
-        lineTotal
-      };
-    });
+    if (quotationLines.length !== requestItems.length ||
+        quotationLines.some((line, index) => Number(line.requisitionItemId) !== Number(requestItems[index].id))) {
+      throw httpError(409, 'The selected supplier quotation must include itemized prices for every requested item.');
+    }
+    const lines = quotationLines.map((line) => ({
+      itemName: line.itemName,
+      description: line.description,
+      quantity: Number(line.quantity),
+      unit: line.unit || 'unit',
+      unitPrice: Number(line.unitPrice),
+      lineTotal: roundMoney(line.lineTotal)
+    }));
+    const subtotal = roundMoney(lines.reduce((sum, line) => sum + line.lineTotal, 0));
+    if (subtotal <= 0 || subtotal !== roundMoney(rfq.amount)) {
+      throw httpError(409, 'The selected supplier quotation total does not match its itemized prices.');
+    }
     const settings = await getSettings();
     const totals = calculatePurchaseTotals(lines, configuredVatRate(settings));
     const supplierContact = text([
@@ -1676,11 +1603,11 @@ router.get('/purchase-orders/:id', async (req, res, next) => {
 router.patch('/purchase-orders/:id', allowRoles(...procurement), async (req, res, next) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ message: 'Invalid purchase order identifier.' });
-  const itemsProvided = req.body.items !== undefined && req.body.items !== null;
-  let items = null;
+  if (Object.prototype.hasOwnProperty.call(req.body, 'items')) {
+    return res.status(400).json({ message: 'Purchase order items and supplier prices cannot be edited.' });
+  }
   let deliveryDate;
   try {
-    if (itemsProvided) items = parsePurchaseOrderItems(req.body.items);
     if (req.body.deliveryDate !== undefined && req.body.deliveryDate !== null && req.body.deliveryDate !== '') {
       deliveryDate = businessDate(req.body.deliveryDate, 'Delivery date', { allowPast: false });
     }
@@ -1708,15 +1635,7 @@ router.patch('/purchase-orders/:id', allowRoles(...procurement), async (req, res
        FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY id`,
       [id]
     );
-    const currentIds = new Set(currentRows.map((row) => Number(row.id)));
-    if (items) {
-      for (const item of items) {
-        if (item.id !== null && !currentIds.has(item.id)) {
-          throw httpError(400, 'An item does not belong to this purchase order.');
-        }
-      }
-    }
-    const finalLines = items || currentRows.map((row) => ({
+    const finalLines = currentRows.map((row) => ({
       id: Number(row.id),
       itemName: row.itemName,
       description: row.description,
@@ -1743,38 +1662,6 @@ router.patch('/purchase-orders/:id', allowRoles(...procurement), async (req, res
       [type, supplierContact, supplierAddress, totals.subtotal, totals.vatRate,
         totals.vatAmount, totals.amountInWords, totals.total, deliveryDate || null, id]
     );
-
-    if (items) {
-      const keptIds = [];
-      for (const item of items) {
-        const lineTotal = roundMoney(item.quantity * item.unitPrice);
-        if (item.id !== null) {
-          await connection.execute(
-            `UPDATE purchase_order_items
-                SET item_name = ?, description = ?, quantity = ?, unit = ?,
-                  unit_price = ?, line_total = ?
-              WHERE id = ? AND purchase_order_id = ?`,
-            [item.itemName, item.description || null, item.quantity, item.unit,
-              item.unitPrice, lineTotal, item.id, id]
-          );
-          keptIds.push(item.id);
-        } else {
-          const [inserted] = await connection.execute(
-            `INSERT INTO purchase_order_items
-              (purchase_order_id, item_name, description, quantity, unit, unit_price, line_total)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [id, item.itemName, item.description || null, item.quantity, item.unit,
-              item.unitPrice, lineTotal]
-          );
-          keptIds.push(Number(inserted.insertId));
-        }
-      }
-      const placeholders = keptIds.map(() => '?').join(',');
-      await connection.execute(
-        `DELETE FROM purchase_order_items WHERE purchase_order_id = ? AND id NOT IN (${placeholders})`,
-        [id, ...keptIds]
-      );
-    }
 
     await writeAudit(
       connection, req.user.id, 'updated', 'purchase_order', id,

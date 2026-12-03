@@ -9,7 +9,7 @@ import {
   EmptyState, ErrorState, LoadingState, PageHeader, PortalBadge,
   TableScroll, TextLink, secondaryButtonClass
 } from './PortalUi.jsx';
-import { currency, dateLabel } from '../../utils/format.js';
+import { dateLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
 function useDepartmentExtras(portalApi, includeRequests = true) {
@@ -121,7 +121,7 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
             <TableScroll minWidth={620}>
               <table className="w-full text-left text-xs">
                 <thead className="bg-white text-[10px] uppercase text-black">
-                  <tr>{['Reference', 'Requester', 'Title', 'Date', 'Cost', 'Status'].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}</tr>
+                  <tr>{['Reference', 'Requester', 'Title', 'Date', 'Status'].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y">
                   {extras.requests.slice(0, 6).map((request) => <tr key={request.id}>
@@ -131,7 +131,6 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
                     <td className="whitespace-nowrap px-4 py-3">{request.requester}</td>
                     <td className="max-w-[200px] truncate px-4 py-3">{request.title}</td>
                     <td className="whitespace-nowrap px-4 py-3">{dateLabel(request.submittedAt || request.createdAt)}</td>
-                    <td className="whitespace-nowrap px-4 py-3 font-bold">{currency(request.total)}</td>
                     <td className="whitespace-nowrap px-4 py-3"><StatusBadge value={request.status} /></td>
                   </tr>)}
                 </tbody>

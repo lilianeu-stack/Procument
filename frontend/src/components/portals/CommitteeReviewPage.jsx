@@ -147,15 +147,13 @@ export default function CommitteeReviewPage({ token }) {
           {(review.requestedItems || []).length ? <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] text-left text-xs">
               <thead className="bg-slate-50 text-[10px] uppercase text-black">
-                <tr>{['Item', 'Description', 'Quantity', 'Estimated unit price', 'Total'].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3">{heading}</th>)}</tr>
+                <tr>{['Item', 'Description', 'Quantity'].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3">{heading}</th>)}</tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {review.requestedItems.map((item, index) => <tr key={`${item.itemName}-${index}`}>
                   <td className="px-4 py-3 font-bold">{item.itemName}</td>
                   <td className="max-w-[280px] px-4 py-3 text-black">{item.description || '—'}</td>
                   <td className="whitespace-nowrap px-4 py-3">{item.quantity} {item.unit || 'unit'}</td>
-                  <td className="whitespace-nowrap px-4 py-3">{currency(item.estimatedUnitCost)}</td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right font-bold">{currency(Number(item.quantity) * Number(item.estimatedUnitCost || 0))}</td>
                 </tr>)}
               </tbody>
             </table>

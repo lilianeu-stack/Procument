@@ -425,6 +425,9 @@ test('requisition details use the HHR reference and requested-at details everywh
 
   assert.match(officialForm, /requisitionDisplayReference\(requisition\)/);
   assert.match(officialForm, /Requested At:/);
+  assert.doesNotMatch(officialForm, /paddedItems|official-blank-row/);
+  assert.match(officialForm, /items\.length > 0 && <table className="official-table">/);
+  assert.match(officialForm, /items\.some\(\(item, index\) => column\.hasValue\(item, index\)\)/);
 
   assert.match(register, /requisitionDisplayReference\(request\)/);
 });

@@ -170,9 +170,7 @@ async function requisitionFormEmail(connection, requisitionId, { token, recipien
   );
   if (!requisition) return null;
   const [items] = await connection.execute(
-    `SELECT item_name AS itemName, description, quantity, unit,
-        estimated_unit_cost AS estimatedUnitCost,
-        (quantity * estimated_unit_cost) AS lineTotal
+    `SELECT item_name AS itemName, description, quantity, unit
        FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
     [requisitionId]
   );
@@ -309,9 +307,7 @@ router.post('/email/requisitions/:id/send', allowRoles(...managers), async (req,
     }
 
     const [items] = await connection.execute(
-      `SELECT item_name AS itemName, description, quantity, unit,
-         estimated_unit_cost AS estimatedUnitCost,
-         (quantity * estimated_unit_cost) AS lineTotal
+      `SELECT item_name AS itemName, description, quantity, unit
         FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
       [requisitionId]
     );

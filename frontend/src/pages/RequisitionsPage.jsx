@@ -2,7 +2,7 @@ import { useState } from 'react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { canAccessPage } from '../utils/access.js';
-import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../utils/format.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 
 // Legacy approval queue. Creation now happens only in the official Material
@@ -26,7 +26,7 @@ export default function RequisitionsPage({ page, requisitions, user, search, onD
     {error && <div className="p-4"><ErrorMessage>{error}</ErrorMessage></div>}
     {visible.length ? <div className="overflow-x-auto">
       <table className="w-full min-w-[960px] text-left text-xs">
-        <thead className="bg-white text-[10px] uppercase tracking-wider text-black"><tr>{['Request', 'Requester', 'Supervisor decision', 'Items', 'Budget code', 'Est. total', 'Status', 'Actions'].map((cell) => <th key={cell} className="px-4 py-3">{cell}</th>)}</tr></thead>
+        <thead className="bg-white text-[10px] uppercase tracking-wider text-black"><tr>{['Request', 'Requester', 'Supervisor decision', 'Items', 'Budget code', 'Status', 'Actions'].map((cell) => <th key={cell} className="px-4 py-3">{cell}</th>)}</tr></thead>
         <tbody className="divide-y divide-subtle">{visible.map((request) => <tr key={request.id}>
           <td className="px-4 py-4"><strong>{requisitionDisplayReference(request)}</strong><div className="mt-1 text-[10px] text-black">{dateLabel(request.submittedAt || request.createdAt)}</div></td>
           <td className="px-4 py-4">{request.requester}<div className="mt-1 text-[10px] text-black">{request.department || '—'}</div></td>
@@ -38,7 +38,7 @@ export default function RequisitionsPage({ page, requisitions, user, search, onD
             {request.supervisorNotes && <div className="mt-1 break-words text-[10px] leading-4 text-black">Note: {request.supervisorNotes}</div>}
           </td>
           <td className="max-w-[200px] truncate px-4 py-4 text-black">{request.items}</td>
-          <td className="px-4 py-4">{request.budgetCode}</td><td className="px-4 py-4 font-bold">{currency(request.total)}</td>
+          <td className="px-4 py-4">{request.budgetCode}</td>
           <td className="px-4 py-4"><StatusBadge value={request.status} /></td>
           <td className="px-4 py-4">{approver && request.status === 'Pending' && <div className="flex gap-1">
             <button onClick={() => decide(request.id, 'Approved')} className="rounded bg-white px-2 py-1.5 font-bold text-black">Approve</button>

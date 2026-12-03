@@ -12,6 +12,7 @@ import {
 import { countUnreadMessages } from '../services/message-service.js';
 import { countNotifications } from '../services/notification-service.js';
 import { withPortalIdentity } from '../utils/roles.js';
+import { loadAuthorization } from '../lib/authorization.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { RECEIVED_STATUS_GROUPS } from '../utils/requisition-status.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -160,7 +161,8 @@ router.post('/auth/login', async (req, res, next) => {
     }
     // Never expose the stored hash to the client.
     const { password_hash: _passwordHash, ...safeAccount } = account;
-    const user = withPortalIdentity(safeAccount);
+    const authorization = await loadAuthorization(pool, account.id, account.role);
+    const user = withPortalIdentity({ ...safeAccount, ...authorization });
     if (!user.portal) {
       return next(apiError(403, 'Your role does not have an assigned portal. Contact an administrator.', 'FORBIDDEN'));
     }
@@ -384,13 +386,11 @@ router.get('/dashboard', async (req, res, next) => {
       ),
       pool.query(
         `SELECT r.id, r.reference, r.status, r.created_at AS createdAt, u.name AS requester,
-          d.name AS department,
-          COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS total
+          d.name AS department
          FROM requisitions r
          JOIN users u ON u.id = r.requester_id
          LEFT JOIN departments d ON d.id = r.department_id
-         LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
-         GROUP BY r.id ORDER BY r.created_at DESC LIMIT 6`
+         ORDER BY r.created_at DESC LIMIT 6`
       ),
       pool.query(
         `SELECT p.id, p.reference, p.status, p.created_at AS createdAt, p.total,
@@ -554,7 +554,6 @@ router.get('/requisitions', async (req, res, next) => {
            WHERE rr.requester_id = r.requester_id
              AND rr.department_id <=> r.department_id
              AND rr.id <= r.id) AS departmentSequence,
-        COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS total,
         GROUP_CONCAT(CONCAT(ri.item_name, ' (', ri.quantity, ')') ORDER BY ri.id SEPARATOR ', ') AS items
        FROM requisitions r JOIN users u ON u.id = r.requester_id
        LEFT JOIN departments d ON d.id = r.department_id
@@ -570,21 +569,18 @@ router.get('/requisitions', async (req, res, next) => {
   }
 });
 
-router.post('/requisitions', async (req, res, next) => {
+router.post('/requisitions', allowRoles('requestor'), async (req, res, next) => {
   const { justification, budgetCode } = req.body;
   const items = Array.isArray(req.body.items) ? req.body.items : [{
     itemName: req.body.itemName,
-    quantity: req.body.quantity,
-    estimatedUnitCost: req.body.estimatedUnitCost
+    quantity: req.body.quantity
   }];
   const validatedItems = items.map((item) => ({
     itemName: String(item.itemName || '').trim(),
-    quantity: Number(item.quantity),
-    estimatedUnitCost: Number(item.estimatedUnitCost || 0)
+    quantity: Number(item.quantity)
   }));
   if (!validatedItems.length || validatedItems.some((item) =>
-    !item.itemName || !Number.isInteger(item.quantity) || item.quantity < 1 ||
-    !Number.isFinite(item.estimatedUnitCost) || item.estimatedUnitCost < 0
+    !item.itemName || !Number.isInteger(item.quantity) || item.quantity < 1
   ) || !String(justification || '').trim() || !String(budgetCode || '').trim()) {
     return res.status(400).json({ message: 'Add an item, positive quantity, justification, and budget code.' });
   }
@@ -599,8 +595,8 @@ router.post('/requisitions', async (req, res, next) => {
     );
     for (const item of validatedItems) {
       await connection.execute(
-        'INSERT INTO requisition_items (requisition_id, item_name, quantity, estimated_unit_cost) VALUES (?, ?, ?, ?)',
-        [result.insertId, item.itemName, item.quantity, item.estimatedUnitCost]
+        'INSERT INTO requisition_items (requisition_id, item_name, quantity, estimated_unit_cost) VALUES (?, ?, ?, 0)',
+        [result.insertId, item.itemName, item.quantity]
       );
     }
     await writeAudit(connection, req.user.id, 'submitted', 'requisition', result.insertId, { reference });
@@ -696,8 +692,6 @@ function receivedListQuery() {
       r.routing_destination AS routingDestination, r.routing_comments AS routingComments,
       r.routed_by_supervisor AS routedBySupervisor, r.routed_at AS routedAt,
       router.name AS routedByName, fwd_d.name AS supervisorDepartment,
-      (SELECT COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0)
-         FROM requisition_items ri WHERE ri.requisition_id = r.id) AS total,
       (SELECT COUNT(*) FROM requisition_items ri WHERE ri.requisition_id = r.id) AS itemCount,
       (SELECT COUNT(*) FROM requisition_attachments ra WHERE ra.requisition_id = r.id) AS attachmentCount,
       (SELECT COUNT(*) FROM requisitions rr
@@ -718,7 +712,6 @@ function mapReceivedRow(row) {
   return {
     ...row,
     title: row.title || `${row.reference} procurement request`,
-    total: Number(row.total) || 0,
     itemCount: Number(row.itemCount) || 0,
     attachmentCount: Number(row.attachmentCount) || 0,
     forwardedBySupervisor: row.forwardedBySupervisor == null ? null : Number(row.forwardedBySupervisor),
@@ -857,16 +850,7 @@ router.get('/procurement/received-requests/:id', allowRoles(...procurementRoles)
             AND routed.requisition_item_id = ri.id
             AND routed.destination = 'Procurement'
         ), 0) ELSE ri.quantity END AS quantity,
-        ri.unit, ri.estimated_unit_cost AS estimatedUnitCost,
-        (CASE WHEN EXISTS (
-          SELECT 1 FROM requisition_routing_lines routed
-          WHERE routed.requisition_id = ri.requisition_id
-        ) THEN COALESCE((
-          SELECT SUM(routed.quantity) FROM requisition_routing_lines routed
-          WHERE routed.requisition_id = ri.requisition_id
-            AND routed.requisition_item_id = ri.id
-            AND routed.destination = 'Procurement'
-        ), 0) ELSE ri.quantity END * ri.estimated_unit_cost) AS lineTotal
+        ri.unit
        FROM requisition_items ri WHERE ri.requisition_id = ? ORDER BY ri.id`,
       [requisitionId]
     );
@@ -891,20 +875,18 @@ router.get('/procurement/received-requests/:id', allowRoles(...procurementRoles)
        WHERE requisition_id = ? ORDER BY received_at DESC, id DESC`,
       [requisitionId]
     );
-    const subtotal = items.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0);
     await connection.commit();
     return res.json({
       requisition: {
         ...mapReceivedRow(requisition),
         supervisorSignature: signatureRows[0]?.supervisorSignature || null,
-        items: items.map((item) => ({ ...item, estimatedUnitCost: Number(item.estimatedUnitCost), lineTotal: Number(item.lineTotal) })),
+        items: items.map((item) => ({ ...item, quantity: Number(item.quantity) })),
         attachments,
         activity: activity.map((entry) => ({
           ...entry,
           details: typeof entry.details === 'string' ? JSON.parse(entry.details) : (entry.details || {})
         })),
-        emailComments,
-        financials: { subtotal, taxes: 0, otherCosts: 0, grandTotal: subtotal }
+        emailComments
       }
     });
   } catch (error) {
