@@ -13,11 +13,14 @@ import { departmentDependencyText, requiresDepartmentReassignment } from '../uti
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 import { userCan } from '../utils/ability.js';
 
-const ROLES = ['supervisor', 'requestor', 'approver', 'procurement', 'committee', 'storekeeper', 'finance', 'admin'];
+const ROLES = ['supervisor', 'requestor', 'approver', 'procurement', 'committee', 'storekeeper', 'finance', 'head_of_department', 'petty_cash', 'admin'];
 const ROLE_LABELS = {
   supervisor: 'Department Supervisor',
   requestor: 'Requester',
   storekeeper: 'Stock Keeper',
+  finance: 'Finance Officer',
+  head_of_department: 'Head of Department',
+  petty_cash: 'Petty Cash Officer',
   admin: 'Administrator'
 };
 const TEMPLATE_HEADERS = ['First Name', 'Last Name', 'Email', 'Role', 'Subdepartment', 'Phone Number'];
@@ -81,17 +84,19 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
         <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
         <label className="block text-xs font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })} className="field">{ROLES.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}</select></label>
       </div>
-      <label className="block text-xs font-bold">Subdepartment<select required={['supervisor', 'requestor', 'storekeeper'].includes(form.role)} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })} className="field"><option value="">Select a subdepartment…</option>{Object.entries(departments.reduce((groups, department) => {
+      <label className="block text-xs font-bold">Subdepartment<select required={['supervisor', 'requestor', 'storekeeper', 'head_of_department'].includes(form.role)} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })} className="field"><option value="">Select a subdepartment…</option>{Object.entries(departments.reduce((groups, department) => {
         const parent = department.parentName || 'Other';
         (groups[parent] ||= []).push(department);
         return groups;
       }, {})).map(([parent, children]) => <optgroup key={parent} label={parent}>{children.map((department) => <option value={department.id} key={department.id}>{department.name}</option>)}</optgroup>)}</select></label>
-      {['supervisor', 'requestor', 'storekeeper'].includes(form.role) && <p className="-mt-2 text-[11px] text-black">
+      {['supervisor', 'requestor', 'storekeeper', 'head_of_department'].includes(form.role) && <p className="-mt-2 text-[11px] text-black">
         {form.role === 'supervisor'
           ? 'Each subdepartment can have only one active Supervisor. The Supervisor must belong to the subdepartment they oversee.'
           : form.role === 'requestor'
             ? 'The Requester must belong to the subdepartment where they work.'
-            : 'The Stock Keeper must be assigned to the subdepartment they support.'}
+            : form.role === 'storekeeper'
+              ? 'The Stock Keeper must be assigned to the subdepartment they support.'
+              : 'The Head of Department must belong to the subdepartment they oversee.'}
       </p>}
       {form.role === 'supervisor' && <label className="flex items-start gap-2 rounded-lg border border-brand bg-white p-3 text-[11px] text-black">
         <input type="checkbox" checked={form.replaceSupervisor} onChange={(event) => setForm({ ...form, replaceSupervisor: event.target.checked })} className="mt-0.5" />

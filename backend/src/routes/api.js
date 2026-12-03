@@ -32,6 +32,7 @@ import notifications from './notifications.js';
 import requestResponse from './request-response.js';
 import committeeReview from './committee-review.js';
 import profile from './profile.js';
+import payments from './payments.js';
 
 const router = Router();
 const procurementRoles = ['admin', 'procurement'];
@@ -75,6 +76,10 @@ const SIDEBAR_PAGES = {
   rfqs: 'RFQs',
   emailInbox: 'Email Inbox',
   purchaseOrders: 'Purchase orders',
+  financePayments: 'Payment Requests',
+  hodDepartmentRequests: 'Requests from Supervisors',
+  pettyCashInstructions: 'Instructions',
+  pettyCashPayments: 'Payment Records',
   supervisorApprovals: 'Approvals',
   supervisorRequests: 'Procurement Requests',
   requesterRequests: 'My Procurement Requests',
@@ -98,7 +103,19 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (['approver', 'finance', 'committee'].includes(role)) return [SIDEBAR_PAGES.rfqs];
+  if (['approver', 'committee'].includes(role)) return [SIDEBAR_PAGES.rfqs];
+  if (role === 'finance') return [
+    SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
+    SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
+  ];
+  if (role === 'head_of_department') return [
+    SIDEBAR_PAGES.hodDepartmentRequests, SIDEBAR_PAGES.financePayments,
+    SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
+  ];
+  if (role === 'petty_cash') return [
+    SIDEBAR_PAGES.pettyCashInstructions, SIDEBAR_PAGES.pettyCashPayments,
+    'Ledger', 'Reports', 'All Documents', SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
+  ];
   if (role === 'supervisor') {
     return [
       SIDEBAR_PAGES.supervisorApprovals, SIDEBAR_PAGES.supervisorRequests,
@@ -138,8 +155,19 @@ const MODULE_NOTIFICATION_CONDITIONS = {
   [SIDEBAR_PAGES.displayBeforeDelivery]: `n.link LIKE '#/stockkeeper/Display%20before%20delivery%'`,
   [SIDEBAR_PAGES.inventoryReports]: `n.link LIKE '#/stockkeeper/Inventory%20Reports%'`,
   [SIDEBAR_PAGES.binCard]: `n.link LIKE '#/stockkeeper/Bin%20Card%'`,
+  [SIDEBAR_PAGES.financePayments]: `(n.link LIKE '#/finance/Payment%20Requests%' OR n.link LIKE '#/finance/Payment Requests%'
+    OR n.link LIKE '#/hod/Payment%20Requests%' OR n.link LIKE '#/hod/Payment Requests%')`,
+  [SIDEBAR_PAGES.pettyCashInstructions]: `n.link LIKE '#/petty-cash/Instructions%'`,
+  [SIDEBAR_PAGES.pettyCashPayments]: `n.link LIKE '#/petty-cash/Payment%20Records%'`,
+  'All Documents': `(n.link LIKE '#/finance/All%20Documents%' OR n.link LIKE '#/petty-cash/All%20Documents%')`,
+  Reports: `(n.link LIKE '#/finance/Reports%' OR n.link LIKE '#/petty-cash/Reports%')`,
+  Ledger: `n.link LIKE '#/petty-cash/Ledger%'`,
   [SIDEBAR_PAGES.notifications]: `(COALESCE(n.category, '') <> 'message' AND (n.link IS NULL OR n.link NOT LIKE '%message=%'))`
 };
+const HOD_REQUESTS_NOTIFICATION_CONDITION = `(n.link LIKE '#/hod/Requests%20from%20Supervisors%'
+  OR n.link LIKE '#/hod/Requests from Supervisors%'
+  OR n.link LIKE '#/hod/Department%20Requests%'
+  OR n.link LIKE '#/hod/Department Requests%')`;
 
 router.post('/auth/login', async (req, res, next) => {
   try {
@@ -223,6 +251,15 @@ router.get('/sidebar-counts', async (req, res, next) => {
          COALESCE(SUM(CASE WHEN n.link LIKE '/purchase-orders/%'
            OR n.link LIKE '#/admin/Purchase%20orders%'
            OR n.link LIKE '#/admin/Purchase orders%' THEN 1 ELSE 0 END), 0) AS purchaseOrders,
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/finance/Payment%20Requests%'
+           OR n.link LIKE '#/finance/Payment Requests%' OR n.link LIKE '#/hod/Payment%20Requests%'
+           OR n.link LIKE '#/hod/Payment Requests%' THEN 1 ELSE 0 END), 0) AS financePayments,
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/hod/Requests%20from%20Supervisors%'
+           OR n.link LIKE '#/hod/Requests from Supervisors%'
+           OR n.link LIKE '#/hod/Department%20Requests%'
+           OR n.link LIKE '#/hod/Department Requests%' THEN 1 ELSE 0 END), 0) AS hodDepartmentRequests,
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/petty-cash/Instructions%' THEN 1 ELSE 0 END), 0) AS pettyCashInstructions,
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/petty-cash/Payment%20Records%' THEN 1 ELSE 0 END), 0) AS pettyCashPayments,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/supervisor/Approvals%' THEN 1 ELSE 0 END), 0) AS approvals,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/supervisor/Procurement%20Requests%'
            OR n.link LIKE '#/supervisor/Procurement Requests%' THEN 1 ELSE 0 END), 0) AS supervisorRequests,
@@ -256,6 +293,10 @@ router.get('/sidebar-counts', async (req, res, next) => {
       [SIDEBAR_PAGES.rfqs]: Number(notificationRow?.rfqs) || 0,
       [SIDEBAR_PAGES.emailInbox]: unreadEmails,
       [SIDEBAR_PAGES.purchaseOrders]: Number(notificationRow?.purchaseOrders) || 0,
+      [SIDEBAR_PAGES.financePayments]: Number(notificationRow?.financePayments) || 0,
+      [SIDEBAR_PAGES.hodDepartmentRequests]: Number(notificationRow?.hodDepartmentRequests) || 0,
+      [SIDEBAR_PAGES.pettyCashInstructions]: Number(notificationRow?.pettyCashInstructions) || 0,
+      [SIDEBAR_PAGES.pettyCashPayments]: Number(notificationRow?.pettyCashPayments) || 0,
       [SIDEBAR_PAGES.supervisorApprovals]: Number(notificationRow?.approvals) || 0,
       [SIDEBAR_PAGES.supervisorRequests]: Number(notificationRow?.supervisorRequests) || 0,
       [SIDEBAR_PAGES.requesterRequests]: (Number(notificationRow?.requesterRequests) || 0)
@@ -269,7 +310,12 @@ router.get('/sidebar-counts', async (req, res, next) => {
       [SIDEBAR_PAGES.binCard]: Number(notificationRow?.binCard) || 0
     };
     const counts = {};
-    for (const page of sidebarPagesForRole(req.user.role)) counts[page] = allCounts[page] || 0;
+    for (const page of sidebarPagesForRole(req.user.role)) {
+      const count = req.user.role === 'head_of_department' && page === SIDEBAR_PAGES.hodDepartmentRequests
+        ? Number(notificationRow?.hodDepartmentRequests) || 0
+        : allCounts[page] || 0;
+      counts[page] = count;
+    }
     // The navbar bell counts every unread notice, including private messages;
     // the Notifications sidebar badge intentionally excludes message notices
     // because the separate Messages badge represents those conversations.
@@ -288,7 +334,9 @@ router.patch('/notifications/read-module', async (req, res, next) => {
     if (!sidebarPagesForRole(req.user.role).includes(page)) {
       return next(apiError(403, 'This module is not available in your portal.', 'FORBIDDEN'));
     }
-    const condition = MODULE_NOTIFICATION_CONDITIONS[page];
+    const condition = req.user.role === 'head_of_department' && page === SIDEBAR_PAGES.hodDepartmentRequests
+      ? HOD_REQUESTS_NOTIFICATION_CONDITION
+      : MODULE_NOTIFICATION_CONDITIONS[page];
     if (!condition) {
       return next(apiError(403, 'Private messages clear only when a message is opened.', 'FORBIDDEN'));
     }
@@ -315,6 +363,27 @@ router.use('/profile', profile);
 router.use('/messages', messages);
 router.use('/notifications', notifications);
 
+// Finance, HOD and Petty Cash users have isolated workspaces. Their payment
+// endpoints enforce role and record-level scope; legacy procurement APIs are
+// deliberately unavailable to these accounts.
+router.use((req, res, next) => {
+  const portalRoles = {
+    finance: '/portal/finance',
+    head_of_department: '/portal/hod',
+    petty_cash: '/portal/petty-cash'
+  };
+  const portalPrefix = portalRoles[req.user.role];
+  if (!portalPrefix) return next();
+  const allowed = req.path === '/auth/me'
+    || req.path === '/profile' || req.path.startsWith('/profile/')
+    || req.path === '/messages' || req.path.startsWith('/messages/')
+    || req.path === '/notifications' || req.path.startsWith('/notifications/')
+    || req.path === '/payments' || req.path.startsWith('/payments/')
+    || req.path === portalPrefix || req.path.startsWith(`${portalPrefix}/`);
+  if (allowed) return next();
+  return next(apiError(403, 'This area is not available in your portal.', 'FORBIDDEN'));
+});
+
 // Supervisor and Requester accounts live only in their new portals. They can
 // read their session, notifications, messages, and portal data, but never the
 // legacy management/workflow APIs directly, even if a URL is entered manually.
@@ -339,6 +408,7 @@ router.use((req, res, next) => {
 });
 
 router.use('/portal/stockkeeper', stockkeeper);
+router.use('/payments', payments);
 router.use('/portal', portal);
 router.use('/exports', exportsRouter);
 
@@ -465,7 +535,7 @@ router.get('/dashboard', async (req, res, next) => {
     const requisitions = {
       total: requestStatuses.reduce((total, row) => total + row.count, 0),
       pending: countStatuses(requestStatuses, [
-        'Pending', 'Submitted', 'Pending Supervisor Approval', 'Information Required',
+        'Pending', 'Submitted', 'Pending Supervisor Review', 'Pending Supervisor Approval', 'Information Required',
         'Under Procurement Review', 'In procurement'
       ]),
       approved: countStatuses(requestStatuses, [
@@ -654,9 +724,8 @@ router.patch('/requisitions/:id/decision', allowRoles(...approverRoles), async (
 // Requests received from Departments
 //
 // These endpoints are the only way Procurement can read Department requests.
-// Every query is anchored on forwarded_by_supervisor IS NOT NULL, so drafts,
-// rejections and information-required requests can never leak here,
-// regardless of what the client sends or which URL is called directly.
+// Every query is anchored on a completed Supervisor-to-HOD or HOD-to-Procurement
+// transition, so pending and rejected requests cannot leak into this queue.
 // ---------------------------------------------------------------------------
 
 function receivedPositiveInt(value, fallback) {
@@ -688,7 +757,8 @@ function receivedListQuery() {
       r.department_id AS departmentId, d.name AS department,
       r.requester_id AS requesterId, u.name AS requester, u.email AS requesterEmail, u.phone AS requesterPhone,
       r.supervisor_id AS supervisorId, su.name AS supervisorName,
-      r.forwarded_by_supervisor AS forwardedBySupervisor, fwd.name AS forwardedByName,
+      r.forwarded_by_supervisor AS forwardedBySupervisor,
+      COALESCE(fwd.name, routeHod.name) AS forwardedByName,
       r.routing_destination AS routingDestination, r.routing_comments AS routingComments,
       r.routed_by_supervisor AS routedBySupervisor, r.routed_at AS routedAt,
       router.name AS routedByName, fwd_d.name AS supervisorDepartment,
@@ -703,9 +773,11 @@ function receivedListQuery() {
     LEFT JOIN departments d ON d.id = r.department_id
     LEFT JOIN users su ON su.id = r.supervisor_id
     LEFT JOIN users fwd ON fwd.id = r.forwarded_by_supervisor
+    LEFT JOIN users routeHod ON routeHod.id = r.hod_id
     LEFT JOIN users router ON router.id = r.routed_by_supervisor
     LEFT JOIN departments fwd_d ON fwd_d.id = fwd.department_id
-    WHERE r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL`;
+    WHERE (r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
+       OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL)`;
 }
 
 function mapReceivedRow(row) {
@@ -789,7 +861,8 @@ router.get('/procurement/received-requests/stats', allowRoles(...procurementRole
     const [[row]] = await pool.execute(
       `SELECT COUNT(*) AS total, ${selects}
          FROM requisitions
-        WHERE forwarded_by_supervisor IS NOT NULL AND forwarded_at IS NOT NULL`,
+        WHERE (forwarded_by_supervisor IS NOT NULL AND forwarded_at IS NOT NULL)
+           OR (hod_decision = 'Approved' AND hod_destination = 'Procurement' AND hod_id IS NOT NULL)`,
       params
     );
     return res.json({
@@ -906,7 +979,10 @@ router.post('/procurement/received-requests/:id/review', allowRoles(...procureme
   try {
     await connection.beginTransaction();
     const [[forwarded]] = await connection.execute(
-      'SELECT id, reference FROM requisitions WHERE id = ? AND forwarded_by_supervisor IS NOT NULL LIMIT 1',
+      `SELECT id, reference FROM requisitions WHERE id = ?
+        AND ((forwarded_by_supervisor IS NOT NULL AND forwarded_at IS NOT NULL)
+          OR (hod_decision = 'Approved' AND hod_destination = 'Procurement' AND hod_id IS NOT NULL))
+        LIMIT 1`,
       [requisitionId]
     );
     if (!forwarded) {
@@ -939,7 +1015,10 @@ router.get('/procurement/received-requests/:id/attachments/:attachmentId', allow
   }
   try {
     const [[forwarded]] = await pool.execute(
-      'SELECT id FROM requisitions WHERE id = ? AND forwarded_by_supervisor IS NOT NULL AND forwarded_at IS NOT NULL LIMIT 1',
+      `SELECT id FROM requisitions WHERE id = ?
+        AND ((forwarded_by_supervisor IS NOT NULL AND forwarded_at IS NOT NULL)
+          OR (hod_decision = 'Approved' AND hod_destination = 'Procurement' AND hod_id IS NOT NULL))
+        LIMIT 1`,
       [requisitionId]
     );
     if (!forwarded) return res.status(404).json({ message: 'Forwarded request not found.' });
@@ -1096,14 +1175,30 @@ router.get('/inventory/movements', allowRoles(...storeRoles, ...procurementRoles
     const columns = { movement: 'COALESCE(m.movement_at, m.created_at)', created: 'm.created_at' };
     const filter = parseDateFilter(req.query, columns, { defaultField: 'movement' });
     if (filter.error) return res.status(400).json({ message: filter.error });
+    const reference = String(req.query.reference || '').trim();
+    if (reference.length > 100) return res.status(400).json({ message: 'Movement reference is too long.' });
     const params = [];
-    const clause = dateFilterClause(filter, columns, params);
+    let clause = dateFilterClause(filter, columns, params);
+    if (reference) {
+      clause += ' AND (m.reference_no = ? OR m.reference_no LIKE ?)';
+      params.push(reference, `${reference}-%`);
+    }
     const [movements] = await pool.query(
-      `SELECT m.id, m.movement_type AS type, m.quantity, m.source, m.balance_after AS balance,
+      `SELECT m.id, m.movement_type AS type, m.quantity, m.reference_no AS referenceNo,
+        m.source, m.description, m.balance_after AS balance, m.store_request_id AS storeRequestId,
+        i.storage_location AS sourceLocation, source_department.name AS sourceDepartment,
+        destination_department.name AS destinationDepartment,
+        request.reference AS requestReference, requester.name AS requesterName,
+        m.received_by AS receivedBy, recorder.name AS issuedBy,
         m.movement_at AS movementAt, m.created_at AS createdAt,
-        i.name AS item, i.sku, u.name AS recordedBy
+        i.name AS item, i.sku, recorder.name AS recordedBy
        FROM inventory_movements m JOIN items i ON i.id = m.item_id
-       LEFT JOIN users u ON u.id = m.user_id
+       LEFT JOIN users recorder ON recorder.id = m.user_id
+       LEFT JOIN store_requests sr ON sr.id = m.store_request_id
+       LEFT JOIN requisitions request ON request.id = sr.requisition_id
+       LEFT JOIN users requester ON requester.id = COALESCE(m.requester_id, sr.requester_id)
+       LEFT JOIN departments source_department ON source_department.id = i.department_id
+       LEFT JOIN departments destination_department ON destination_department.id = m.department_id
        WHERE 1 = 1 ${clause}
        ORDER BY COALESCE(m.movement_at, m.created_at) DESC LIMIT 100`,
       params

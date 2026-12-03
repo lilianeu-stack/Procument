@@ -134,6 +134,20 @@ test('purchase order supplier action emails the saved signed PO directly', () =>
   assert.ok(!purchaseOrders.includes('__sendToSuppliers'));
 });
 
+test('purchase order delivery handoff records receiving details and assigned Stock Keeper', () => {
+  const app = source('../src/App.jsx');
+  const pageContent = source('../src/pages/PageContent.jsx');
+  const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
+
+  assert.match(app, /getPurchaseOrderStockKeepers: \(id\) => api\(`\/purchase-orders\/\$\{id\}\/stock-keepers`\)/);
+  assert.match(pageContent, /getPurchaseOrderStockKeepers=\{actions\.getPurchaseOrderStockKeepers\}/);
+  assert.match(purchaseOrders, /Expected delivery date/);
+  assert.match(purchaseOrders, /Delivery location \/ receiving store/);
+  assert.match(purchaseOrders, /Assigned Stock Keeper/);
+  assert.match(purchaseOrders, /Procurement remarks/);
+  assert.match(purchaseOrders, /itemCategories:/);
+});
+
 test('supplier pricing request blocks a past submission deadline before sending', () => {
   const modal = source('../src/components/portals/SupplierSelectionModal.jsx');
 
@@ -442,27 +456,34 @@ test('request view hides attachments and activity history in every portal', () =
   assert.match(detail, /AttachmentPicker/);
 });
 
-test('Supervisor approval provides a signature uploader and Approved by field below items', () => {
+test('Supervisor details provide stock visibility without approval or rejection controls', () => {
   const detail = source('../src/components/portals/RequestDetail.jsx');
   const official = source('../src/components/documents/MaterialRequestDocument.jsx');
 
   const itemsStart = detail.indexOf('<DetailSection title={`Items');
   const itemsEnd = detail.indexOf('</DetailSection>', itemsStart);
   const itemsSection = detail.slice(itemsStart, itemsEnd);
-  assert.match(itemsSection, /Approved by/);
-  assert.match(itemsSection, /<SignatureUpload/);
-  assert.match(detail, /signature: approvalSignature/);
-  assert.match(official, /requisition\.supervisorSignature/);
+  assert.match(itemsSection, /Live stock availability/);
+  assert.doesNotMatch(itemsSection, /Approved by|SignatureUpload/);
+  assert.match(detail, /Supervisor routing only/);
+  assert.doesNotMatch(detail, /Approve request|Reject request|approvalSignature/);
+  assert.match(official, /routingDestination/);
 });
 
-test('Supervisor approval visibly sends the complete request to Procurement', () => {
+test('Supervisor routing allows only Stock Keeper or HOD, while Procurement requires HOD approval', () => {
   const approvals = source('../src/components/portals/SupervisorApprovals.jsx');
   const detail = source('../src/components/portals/RequestDetail.jsx');
   const received = source('../src/components/portals/ReceivedRequests.jsx');
-  assert.match(approvals, /Approving a request sends the complete request to Procurement immediately/);
-  assert.match(approvals, /Approve & send/);
-  assert.match(detail, /Approve & send to Procurement/);
-  assert.match(received, /Supervisor approval sends a request to Procurement/);
+  assert.match(approvals, /Supervisors cannot approve or reject requests/);
+  assert.doesNotMatch(approvals, /value === 'Approve' \? 'Approve'/);
+  assert.match(detail, /Supervisor routing/);
+  assert.match(detail, /Send to Head of Department/);
+  assert.match(detail, /Send to Stock Keeper/);
+  assert.match(detail, /Live stock availability/);
+  assert.doesNotMatch(detail, /Send to Procurement/);
+  assert.match(detail, /Selected Destination/);
+  assert.match(detail, /portalApi\.routeRequest\(requisition\.id, \{ destination, comments: routingComments\.trim\(\) \}\)/);
+  assert.match(received, /Requests routed to Procurement after HOD approval appear here/);
 });
 
 test('Requester register hides current status and procurement status columns', () => {
@@ -471,7 +492,7 @@ test('Requester register hides current status and procurement status columns', (
   assert.doesNotMatch(requests, /Current status/);
   assert.doesNotMatch(requests, /Procurement status/);
   assert.doesNotMatch(requests, /procurementStatus/);
-  assert.match(requests, /'Supervisor decision'\]/);
+  assert.match(requests, /'Supervisor action'\]/);
 });
 
 test('Supervisor request register hides Priority and Procurement status columns', () => {
@@ -573,13 +594,17 @@ test('Procurement Committee page exposes the contact fields and CRUD actions', (
   assert.match(sidebar, /PROCUREMENT_COMMITTEE_PAGE, icon: Users/);
 });
 
-test('supplier page uses the requisition form presentation', () => {
+test('supplier page presents the public RFQ quotation form without internal prices', () => {
   const supplierPage = source('../src/components/portals/SupplierRfqPage.jsx');
-  assert.match(supplierPage, /Requested items form/);
-  assert.match(supplierPage, /Requisition response portal/);
+  assert.match(supplierPage, /View RFQ & Submit Quotation/);
+  assert.match(supplierPage, /Supplier quotation portal/);
   assert.match(supplierPage, /Message from Procurement/);
   assert.match(supplierPage, /Your unit price \(RWF\)/);
-  assert.match(supplierPage, /Submit response/);
+  assert.match(supplierPage, /Submit Quotation/);
+  assert.match(supplierPage, /Quotation terms and conditions/);
+  assert.match(supplierPage, /Delivery lead time \(days\)/);
+  assert.match(supplierPage, /Quotation validity \(days\)/);
+  assert.match(supplierPage, /Supplier remarks/);
   assert.match(supplierPage, /quotation/);
   assert.doesNotMatch(supplierPage, /Request for quotation/);
   assert.doesNotMatch(supplierPage, /itemComments/);
@@ -588,7 +613,6 @@ test('supplier page uses the requisition form presentation', () => {
   assert.doesNotMatch(supplierPage, /Quotation total/);
   assert.match(supplierPage, /Your response total/);
   assert.match(supplierPage, /text-base font-bold/);
-  assert.doesNotMatch(supplierPage, /Delivery days/);
   assert.doesNotMatch(supplierPage, /rfq\.justification/);
   assert.doesNotMatch(supplierPage, /Priority/);
   assert.doesNotMatch(supplierPage, /Required by/);
@@ -780,7 +804,7 @@ test('Create RFQ includes the Procurement signature in the supplier email and fo
   assert.match(rfqs, /<SignatureUpload label="Procurement signature"/);
   assert.match(rfqs, /Upload a Procurement signature to include with the supplier emails/);
   assert.match(rfqs, /senderSignature,/);
-  assert.match(supplierForm, /Sent by/);
+  assert.match(supplierForm, /Procurement contact/);
   assert.match(supplierForm, /rfq\.senderSignature/);
 });
 
@@ -795,6 +819,7 @@ test('Email Inbox refreshes incoming mail and keeps Procurement notifications vi
   assert.doesNotMatch(mountEffect, /syncInbox/);
   assert.match(inbox, /window\.setInterval\(\(\) => \{ void loadInbox\(\); \}, 30000\)/);
   assert.match(inbox, /window\.clearInterval\(interval\)/);
+  assert.match(inbox, /status\.redirectUri/);
   assert.match(inbox, /Showing the most recently synced messages/);
   assert.doesNotMatch(inbox, /if \(!currentStatus\.connected\) \{[\s\S]*?setMessages\(\[\]\)/);
   assert.match(inbox, /Internal Procurement notifications are readable even when Gmail is/);

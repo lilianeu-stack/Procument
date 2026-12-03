@@ -9,11 +9,13 @@ import {
 
 const TABS = [
   { value: 'Pending', label: 'Awaiting decision' },
-  { value: 'Accepted', label: 'Accepted into stock' },
+  { value: 'Accepted', label: 'Acknowledged' },
   { value: 'Rejected', label: 'Rejected' },
+  { value: 'Partially received', label: 'Partially received' },
+  { value: 'Received', label: 'Received' },
   { value: '', label: 'All items' }
 ];
-const STATUS_TONES = { Pending: 'amber', Accepted: 'emerald', Rejected: 'red' };
+const STATUS_TONES = { Pending: 'amber', Accepted: 'blue', Rejected: 'red', 'Partially received': 'amber', Received: 'emerald' };
 
 function statusBadge(status) {
   return <PortalBadge tone={STATUS_TONES[status] || 'slate'}>{status}</PortalBadge>;
@@ -87,7 +89,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
   }
 
   const deliveries = response?.deliveries || [];
-  const counts = response?.counts || { all: 0, Pending: 0, Accepted: 0, Rejected: 0 };
+  const counts = response?.counts || { all: 0, Pending: 0, Accepted: 0, Rejected: 0, 'Partially received': 0, Received: 0 };
 
   return <div className="space-y-5">
     {notice && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</div>}
@@ -140,7 +142,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
             <thead className="border-b border-subtle bg-white text-[10px] font-extrabold uppercase tracking-[.08em]">
               <tr>
                 <th className="px-4 py-3">Purchase order</th>
-                <th className="px-4 py-3">GRN</th>
+                <th className="px-4 py-3">Stock receipt</th>
                 <th className="px-4 py-3">Item</th>
                 <th className="px-4 py-3">Quantity / Unit price</th>
                 <th className="px-4 py-3">Supplier &amp; department</th>
@@ -156,13 +158,14 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
                   <div className="mt-0.5 text-[10px] text-black">Queued {dateTimeLabel(row.createdAt)}</div>
                 </td>
                 <td className="px-4 py-3">
-                  {row.grnReferences
-                    ? <div className="font-bold">{row.grnReferences}</div>
+                  {row.lastReceiptReference
+                    ? <div className="font-bold">{row.lastReceiptReference}</div>
                     : <div className="text-[10px] text-black">—</div>}
-                  {row.grnReferences && <div className="mt-0.5 text-[10px] text-black">GRN recorded</div>}
+                  {row.lastReceiptReference && <div className="mt-0.5 text-[10px] text-black">Physical receipt recorded</div>}
                 </td>
                 <td className="px-4 py-3">
                   <div className="font-bold">{row.itemName}</div>
+                  <div className="mt-0.5 text-[10px] text-black">Category: {row.itemCategory || 'Not recorded'}</div>
                   {row.description && <div className="mt-0.5 max-w-64 text-[10px] leading-4 text-black">{row.description}</div>}
                 </td>
                 <td className="px-4 py-3">
@@ -171,7 +174,12 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
                 </td>
                 <td className="px-4 py-3">
                   <div className="font-bold">{row.supplierName}</div>
+                  <div className="mt-0.5 text-[10px] text-black">{row.supplierContactName || row.supplierContact || 'Contact not recorded'}</div>
+                  <div className="mt-0.5 break-all text-[10px] text-black">{row.supplierEmail || 'Email not recorded'}{row.supplierPhone ? ` · ${row.supplierPhone}` : ''}</div>
+                  <div className="mt-0.5 max-w-56 text-[10px] text-black">{row.supplierAddress || 'Address not recorded'}</div>
                   <div className="mt-0.5 text-[10px] text-black">{row.departmentName || 'Unassigned department'}</div>
+                  <div className="mt-0.5 text-[10px] text-black">Going to: {row.deliveryLocation || 'Not recorded'}</div>
+                  <div className="mt-0.5 text-[10px] text-black">Assigned to: {row.assignedStockkeeper || '—'}</div>
                 </td>
                 <td className="px-4 py-3">{row.deliveryDate ? dateLabel(row.deliveryDate) : '—'}</td>
                 <td className="px-4 py-3">
@@ -190,7 +198,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
                         className={primaryButtonClass('!px-2.5 !py-1.5')}
                         aria-label={`Accept ${row.itemName}`}
                       >
-                        <CheckCircle2 size={13} />Accept
+                        <CheckCircle2 size={13} />Acknowledge
                       </button>
                       <button
                         type="button"
@@ -224,7 +232,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
     </div>
 
     {decision && <Modal
-      title={decision.type === 'accept' ? 'Accept item into stock' : 'Reject item'}
+      title={decision.type === 'accept' ? 'Acknowledge delivery' : 'Reject delivery'}
       onClose={() => { if (!busy) setDecision(null); }}
       dismissible={!busy}
     >
@@ -236,7 +244,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
           </div>
         </div>
         {decision.type === 'accept' ? <p className="text-xs leading-5 text-black">
-          Accepting this item creates a stock receipt and adds the quantity to the inventory catalogue.
+          Acknowledging confirms that you will process this delivery. Stock balances will change only after the items have physically arrived and you record the Stock In receipt.
         </p> : <label className="block">
           <span className="text-[10px] font-bold uppercase tracking-wide text-black">Reason for rejection</span>
           <textarea
@@ -251,7 +259,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setDecision(null)} disabled={busy} className={secondaryButtonClass()}>Cancel</button>
           <button type="submit" disabled={busy} className={primaryButtonClass()}>
-            {busy ? 'Saving…' : decision.type === 'accept' ? 'Confirm acceptance' : 'Confirm rejection'}
+            {busy ? 'Saving…' : decision.type === 'accept' ? 'Confirm acknowledgement' : 'Confirm rejection'}
           </button>
         </div>
       </form>

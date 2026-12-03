@@ -5,6 +5,9 @@ import AdminLayout from './components/portals/AdminLayout.jsx';
 import SupervisorLayout from './components/portals/SupervisorLayout.jsx';
 import RequesterLayout from './components/portals/RequesterLayout.jsx';
 import StockKeeperLayout from './components/portals/StockKeeperLayout.jsx';
+import FinanceLayout from './components/portals/FinanceLayout.jsx';
+import HODLayout from './components/portals/HODLayout.jsx';
+import PettyCashLayout from './components/portals/PettyCashLayout.jsx';
 import AccessDenied from './components/portals/AccessDenied.jsx';
 import RoleBasedDashboard from './components/portals/RoleBasedDashboard.jsx';
 import RequesterDashboard from './components/portals/RequesterDashboard.jsx';
@@ -14,6 +17,7 @@ import CreatePurchaseRequestModal from './components/portals/CreatePurchaseReque
 import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
 import PortalProfileModal from './components/portals/PortalProfileModal.jsx';
+import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
 import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
 import SupervisorRequests from './components/portals/SupervisorRequests.jsx';
@@ -33,7 +37,7 @@ import PurchaseOrderApprovalPage from './components/portals/PurchaseOrderApprova
 import ErrorBoundary from './components/ui/ErrorBoundary.jsx';
 import { initialsFor } from './components/ui/UserAvatar.jsx';
 import { useNotifications } from './notifications/NotificationProvider.jsx';
-import { api, apiBlob } from './services/api.js';
+import { api, apiBlob, setApiAuthExpiredHandler } from './services/api.js';
 import {
   fetchSidebarCounts, markAllNotificationsRead as requestMarkAllNotificationsRead,
   markModuleNotificationsRead, shouldMarkModuleOnOpen
@@ -112,6 +116,29 @@ async function loadPortalExtras(portal, page) {
   if (page === 'Messages' || page === 'Department Messages') {
     return { conversations: await api('/messages/conversations') };
   }
+  if (portal === 'finance') {
+    if (page === 'Payment Requests' || page === 'Reports') return { paymentRequests: (await api('/payments/finance/requests')).requests || [] };
+    if (page === 'All Documents') return await api('/payments/finance/documents');
+    return null;
+  }
+  if (portal === 'hod') {
+    if (page === 'Requests from Supervisors') return { hodRequests: (await api('/portal/hod/requisitions')).requisitions || [] };
+    if (page === 'Payment Requests') return { paymentRequests: (await api('/payments/hod/requests')).requests || [] };
+    return null;
+  }
+  if (portal === 'petty-cash') {
+    if (page === 'Instructions') return { instructions: (await api('/payments/petty-cash/instructions')).instructions || [] };
+    if (page === 'Payment Records') return { payments: (await api('/payments/petty-cash/payments')).payments || [] };
+    if (page === 'Ledger') return await api('/payments/petty-cash/ledger');
+    if (page === 'Reports') {
+      const [payments, instructions] = await Promise.all([
+        api('/payments/petty-cash/payments'), api('/payments/petty-cash/instructions')
+      ]);
+      return { payments: payments.payments || [], instructions: instructions.instructions || [] };
+    }
+    if (page === 'All Documents') return { paymentDocuments: (await api('/payments/petty-cash/documents')).documents || [] };
+    return null;
+  }
   if (portal === 'stockkeeper') {
     if (page === 'Requests from Supervisors') {
       return { routedRequests: (await api('/portal/stockkeeper/routed-requests')).requests || [] };
@@ -155,7 +182,7 @@ async function loadPortalExtras(portal, page) {
     }
     if (page === 'Approvals') {
       const [approvalRequests, requesters] = await Promise.all([
-        api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10, status: 'Pending Supervisor Approval' })}`),
+        api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10, status: 'Pending Supervisor Review' })}`),
         api('/portal/supervisor/requesters')
       ]);
       return { approvalRequests, requesters };
@@ -367,7 +394,10 @@ export default function App() {
           : null;
         let movements = [];
         if (activePage === 'Stock movements' && ['admin', 'procurement', 'storekeeper'].includes(user.role)) {
-          movements = (await api(filtered('/inventory/movements'))).movements;
+          const movementPath = route.query?.reference
+            ? `/inventory/movements?reference=${encodeURIComponent(route.query.reference)}`
+            : '/inventory/movements';
+          movements = (await api(filtered(movementPath))).movements;
         }
         // Preserve locally loaded quotations across data refreshes. The admin
         // bootstrap does not include them; replacing the whole object used to
@@ -397,8 +427,11 @@ export default function App() {
           portalExtras: conversations ? { conversations } : null
         }));
       } else {
+        const summaryPath = portal === 'finance' ? '/payments/finance/summary'
+          : portal === 'petty-cash' ? '/payments/petty-cash/summary'
+            : `/portal/${portal}/summary`;
         const [summary, notifications, portalExtras] = await Promise.all([
-          api(`/portal/${portal}/summary`),
+          api(summaryPath),
           api('/notifications'),
           loadPortalExtras(portal, activePage).catch(() => null)
         ]);
@@ -427,7 +460,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [activePage, activeFilter, portal, user, refreshSidebarCounts]);
+  }, [activePage, activeFilter, portal, user, route.query, refreshSidebarCounts]);
 
   useEffect(() => {
     if (user && portal) loadData();
@@ -461,7 +494,7 @@ export default function App() {
     go(nextPortal, defaultPageForPortal(nextPortal));
   }
 
-  function logout() {
+  const logout = useCallback(() => {
     localStorage.removeItem('pims-token');
     countSequenceRef.current += 1;
     countUserRef.current = null;
@@ -476,7 +509,21 @@ export default function App() {
     if (window.location.hash) {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    setApiAuthExpiredHandler(() => {
+      logout();
+      notify({
+        type: 'warning',
+        title: 'Session expired',
+        message: 'Your session has expired. Sign in again to continue.',
+        module: 'Authentication',
+        dedupeKey: 'authentication:session-expired'
+      });
+    });
+    return () => setApiAuthExpiredHandler(null);
+  }, [logout, notify]);
 
   // Profile changes are applied to the authenticated user in memory so every
   // sidebar/header avatar and account menu updates without a new login.
@@ -535,9 +582,37 @@ export default function App() {
       getSupervisorRequests: (params = {}) => api(`/portal/supervisor/requisitions${toQuery(params)}`),
       getSupervisorRequest: (id) => api(`/portal/supervisor/requisitions/${id}`),
       decideRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/decision`, payload),
-      forwardRequest: (id) => post(`/portal/supervisor/requisitions/${id}/forward`),
+      getHodRequests: (params = {}) => api(`/portal/hod/requisitions${toQuery(params)}`),
+      getHodRequest: (id) => api(`/portal/hod/requisitions/${id}`),
+      decideHodRequest: (id, payload) => post(`/portal/hod/requisitions/${id}/decision`, payload),
+      getHodPaymentRequests: (params = {}) => api(`/payments/hod/requests${toQuery(params)}`),
+      getHodPaymentRequest: (id) => api(`/payments/hod/requests/${id}`),
+      resubmitHodPaymentRequest: (id, payload) => post(`/payments/hod/requests/${id}/resubmit`, payload),
+      getFinancePaymentRequests: (params = {}) => api(`/payments/finance/requests${toQuery(params)}`),
+      getFinancePaymentRequest: (id) => api(`/payments/finance/requests/${id}`),
+      decideFinancePaymentRequest: (id, payload) => post(`/payments/finance/requests/${id}/decision`, payload),
+      setPaymentMethod: (id, payload) => post(`/payments/finance/requests/${id}/payment-method`, payload),
+      getPettyCashUsers: () => api('/payments/finance/petty-cash-users'),
+      forwardPaymentToPettyCash: (id, assignedUserId) =>
+        post(`/payments/finance/requests/${id}/forward`, { assignedUserId }),
+      getFinanceDocuments: () => api('/payments/finance/documents'),
+      getPettyCashInstructions: (params = {}) => api(`/payments/petty-cash/instructions${toQuery(params)}`),
+      getPettyCashInstruction: (id) => api(`/payments/petty-cash/instructions/${id}`),
+      actOnPettyCashInstruction: (id, payload) => post(`/payments/petty-cash/instructions/${id}/action`, payload),
+      recordPettyCashPayment: (id, payload) => post(`/payments/petty-cash/instructions/${id}/payments`, payload),
+      getPettyCashPayments: () => api('/payments/petty-cash/payments'),
+      getPettyCashLedger: () => api('/payments/petty-cash/ledger'),
+      getPettyCashDocuments: () => api('/payments/petty-cash/documents'),
+      downloadPaymentDocument: (id) => apiBlob(`/payments/documents/${id}`),
+      downloadFinanceSourceDocument: (requestId, attachmentId) =>
+        apiBlob(`/payments/finance/requests/${requestId}/source-documents/${attachmentId}`),
+      downloadHodSourceDocument: (requestId, attachmentId) =>
+        apiBlob(`/payments/hod/requests/${requestId}/source-documents/${attachmentId}`),
+      downloadPettyCashSourceDocument: (instructionId, attachmentId) =>
+        apiBlob(`/payments/petty-cash/instructions/${instructionId}/source-documents/${attachmentId}`),
+      downloadRequisitionAttachment: (requisitionId, attachmentId) =>
+        apiBlob(`/portal/requisitions/${requisitionId}/attachments/${attachmentId}`),
       routeRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/route`, payload),
-      routeShortage: (id, payload) => post(`/portal/supervisor/requisitions/${id}/route-return`, payload),
       getRequesters: async () => api('/portal/supervisor/requesters'),
       getDepartmentUsers: async () => api('/portal/supervisor/department-users'),
       getDepartments: async () => api('/procurement/departments'),
@@ -615,8 +690,11 @@ export default function App() {
       getExpectedDelivery: (id) => api(`/portal/stockkeeper/expected-deliveries/${id}`),
       receiveAll: (id, payload) => post(`/portal/stockkeeper/expected-deliveries/${id}/receive-all`, payload),
       receiveItems: (id, payload) => post(`/portal/stockkeeper/expected-deliveries/${id}/receive-items`, payload),
+      getStockInHistory: (params = {}) => api(`/portal/stockkeeper/stock-in-history${toQuery(params)}`),
+      getStockInHistoryDetail: (reference) => api(`/portal/stockkeeper/stock-in-history/${encodeURIComponent(reference)}`),
       getInventoryReport: (params = {}) => api(`/portal/stockkeeper/inventory-report${toQuery(params)}`),
       stockIn: (payload) => post('/portal/stockkeeper/transactions/stock-in', payload),
+      stockInBatch: (payload) => post('/portal/stockkeeper/transactions/stock-in/batch', payload),
       stockOut: (payload) => post('/portal/stockkeeper/transactions/stock-out', payload),
       stockAdjustment: (payload) => post('/portal/stockkeeper/transactions/adjustment', payload)
     };
@@ -837,6 +915,7 @@ export default function App() {
     revokePurchaseOrderApproval: (id, approvalId) => mutate(`/purchase-orders/${id}/approvals/${approvalId}/revoke`, {}, 'PATCH'),
     sendPurchaseOrderToSuppliers: (id, form) => mutate(`/purchase-orders/${id}/send-to-suppliers`, form),
     sendPurchaseOrderToSupplier: (id, form = {}) => mutate(`/purchase-orders/${id}/send-to-supplier`, form),
+    getPurchaseOrderStockKeepers: (id) => api(`/purchase-orders/${id}/stock-keepers`),
     getPurchaseOrderSupplierResponses: (id) => api(`/purchase-orders/${id}/supplier-responses`),
     getSupplierQuoteComparison: (requestId) => api(`/purchase-order-pricing/requests/${requestId}/comparison`),
     revokeSupplierPricingResponse: (id) => mutate(`/purchase-order-pricing/responses/${id}/revoke`, {}, 'PATCH'),
@@ -877,7 +956,10 @@ export default function App() {
   };
 
   const dashboardPage = portal === 'supervisor' ? 'Supervisor Dashboard'
-    : portal === 'requester' ? 'Requester Dashboard' : 'Dashboard';
+    : portal === 'requester' ? 'Requester Dashboard'
+      : portal === 'finance' ? 'Finance Dashboard'
+        : portal === 'hod' ? 'HOD Dashboard'
+          : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
   const shellProps = {
     user: displayUser,
     page: activePage,
@@ -953,7 +1035,10 @@ export default function App() {
   }
 
   const PortalShell = portal === 'supervisor' ? SupervisorLayout
-    : portal === 'requester' ? RequesterLayout : StockKeeperLayout;
+    : portal === 'requester' ? RequesterLayout
+      : portal === 'finance' ? FinanceLayout
+        : portal === 'hod' ? HODLayout
+          : portal === 'petty-cash' ? PettyCashLayout : StockKeeperLayout;
   const extras = data.portalExtras || {};
   const navigatePage = (page, query) => go(portal, page, query);
   let portalContent;
@@ -969,6 +1054,17 @@ export default function App() {
         portalApi={portalApi}
         initialRequests={extras.requesterRequests}
       />;
+    } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {
+      portalContent = <PaymentWorkspace
+        portal={portal}
+        page={activePage}
+        summary={data.portalSummary}
+        extras={extras}
+        portalApi={portalApi}
+        query={route.query || {}}
+        user={displayUser}
+        navigate={navigatePage}
+      />;
     } else if (portal === 'stockkeeper') {
       portalContent = <StockKeeperDashboard summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;
     } else {
@@ -980,6 +1076,39 @@ export default function App() {
         onNavigate={navigatePage}
         onOpenNotification={openNotification}
         portalApi={portalApi}
+      />;
+    }
+  } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {
+    if (activePage === 'Messages') {
+      portalContent = <PortalMessages
+        portal={portal}
+        portalApi={portalApi}
+        query={route.query || {}}
+        userId={user?.id}
+        navigate={navigatePage}
+        initial={extras.conversations}
+      />;
+    } else if (activePage === 'Notifications') {
+      portalContent = <PortalNotifications
+        portal={portal}
+        notifications={data.notifications}
+        counts={sidebarCounts}
+        portalApi={portalApi}
+        onOpenNotification={openNotification}
+        navigate={navigatePage}
+      />;
+    } else if (activePage === PROFILE_PAGE) {
+      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+    } else {
+      portalContent = <PaymentWorkspace
+        portal={portal}
+        page={activePage}
+        summary={data.portalSummary}
+        extras={extras}
+        portalApi={portalApi}
+        query={route.query || {}}
+        user={displayUser}
+        navigate={navigatePage}
       />;
     }
   } else if (portal === 'stockkeeper') {

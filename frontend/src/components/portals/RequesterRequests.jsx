@@ -11,7 +11,7 @@ import { dateLabel, dateTimeLabel, formatDate } from '../../utils/format.js';
 import { validateDateRange } from '../../utils/dates.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import {
-  APPROVED_STATUS_FILTER, decisionLabel, normalizeStatus, statusLabel
+  APPROVED_STATUS_FILTER, normalizeStatus, statusLabel
 } from '../../utils/status.js';
 
 const REPORT = {
@@ -21,7 +21,7 @@ const REPORT = {
   fields: [
     { key: 'submitted', label: 'Date submitted' },
     { key: 'created', label: 'Date created' },
-    { key: 'approved', label: 'Supervisor decision' },
+    { key: 'approved', label: 'Supervisor action' },
     { key: 'forwarded', label: 'Date forwarded' },
     { key: 'required', label: 'Required by' }
   ]
@@ -32,10 +32,16 @@ const REPORT = {
 const REQUESTER_STATUS_OPTIONS = [
   { value: 'Draft', label: 'Draft' },
   { value: 'Submitted', label: 'Submitted' },
-  { value: 'Pending Supervisor Approval', label: 'Pending approval' },
+  { value: 'Pending Supervisor Review', label: 'Pending Supervisor review' },
   { value: 'Information Required', label: 'Information required' },
-  { value: 'Approved by Supervisor', label: 'Approved' },
-  { value: 'Rejected by Supervisor', label: 'Rejected' },
+  { value: 'Approved by Supervisor', label: 'Legacy Supervisor approval' },
+  { value: 'Rejected by Supervisor', label: 'Legacy Supervisor rejection' },
+  { value: 'Forwarded to Head of Department', label: 'Forwarded to Head of Department' },
+  { value: 'Pending HOD Review', label: 'Pending HOD review' },
+  { value: 'Returned by HOD for Clarification', label: 'Returned by HOD for clarification' },
+  { value: 'HOD Approved - Sent to Procurement', label: 'HOD approved · Procurement' },
+  { value: 'HOD Approved - Sent to Finance', label: 'HOD approved · Finance' },
+  { value: 'HOD Rejected', label: 'Rejected by HOD' },
   { value: 'Forwarded to Procurement', label: 'Forwarded to Procurement' },
   { value: 'Under Procurement Review', label: 'Under Procurement Review' },
   { value: 'Procurement Approved', label: 'Procurement approved' },
@@ -50,8 +56,15 @@ const CELL_CLASS = 'px-3 py-3.5 align-middle';
 
 function selectedStatusLabel(value) {
   if (!value) return 'All statuses';
-  if (value === APPROVED_STATUS_FILTER) return 'Approved or forwarded';
+  if (value === APPROVED_STATUS_FILTER) return 'Approved by HOD or legacy forwarded';
   return REQUESTER_STATUS_OPTIONS.find((option) => option.value === value)?.label || statusLabel(value);
+}
+
+function supervisorActionLabel(request) {
+  const destination = request.hodDestination || request.routingDestination;
+  if (destination) return `Routed to ${destination}`;
+  if (request.supervisorDecision === 'Information Required') return 'Clarification requested';
+  return 'Awaiting review';
 }
 
 function filterSummary(filters, rangeError = '') {
@@ -174,6 +187,7 @@ export default function RequesterRequests({
   function closeRequest() {
     const next = { ...query };
     delete next.request;
+    delete next.issuance;
     navigate(pageName, next);
   }
 
@@ -236,7 +250,7 @@ export default function RequesterRequests({
       <table className="print-register-table">
         <thead>
           <tr>
-            {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor decision'].map((heading) =>
+            {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor action'].map((heading) =>
               <th key={heading}>{heading}</th>)}
           </tr>
         </thead>
@@ -246,12 +260,12 @@ export default function RequesterRequests({
             <td>{request.title}<br />{request.itemsSummary || ''}</td>
             <td>{request.department || '—'}</td>
             <td>{request.submittedAt || request.createdAt ? dateLabel(request.submittedAt || request.createdAt) : '—'}</td>
-            <td>{request.supervisorDecision ? decisionLabel(request.supervisorDecision) : 'Awaiting'}{request.forwardedAt ? ' · Forwarded' : ''}</td>
+            <td>{supervisorActionLabel(request)}</td>
           </tr>) : <tr><td colSpan={5}>No records match the active filters.</td></tr>}
         </tbody>
       </table>
       <p className="print-register-note">
-        {printRows.length.toLocaleString('en-US')} matching record(s) · {appliedFilters} · Supervisor approval sends a request to Procurement.
+        {printRows.length.toLocaleString('en-US')} matching record(s) · {appliedFilters} · Your Supervisor reviews and routes requests; the Head of Department approves or rejects purchasing and payment requests.
       </p>
     </section>
 
@@ -322,7 +336,7 @@ export default function RequesterRequests({
                 </colgroup>
                 <thead className="bg-black/[0.025]">
                   <tr className="border-b border-brand">
-                    {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor decision', 'Actions'].map((heading, index) =>
+                    {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor action', 'Actions'].map((heading, index) =>
                       <th key={heading} scope="col" className={`${HEADER_CLASS} ${index === 5 ? 'sticky right-0 z-10 border-l border-subtle bg-white' : ''}`}>{heading}</th>)}
                   </tr>
                 </thead>
@@ -353,9 +367,9 @@ export default function RequesterRequests({
                       <td className={CELL_CLASS}>
                         <span className="inline-flex max-w-full flex-col items-start gap-0.5">
                           <span className="inline-flex max-w-full items-start gap-1.5 rounded-lg border border-brand bg-white px-2 py-1.5 text-left text-[10px] font-bold leading-4">
-                            <span className="min-w-0 break-words">{request.supervisorDecision ? decisionLabel(request.supervisorDecision) : 'Awaiting'}</span>
+                            <span className="min-w-0 break-words">{supervisorActionLabel(request)}</span>
                           </span>
-                          {request.forwardedAt && <span className="block max-w-full break-words text-[9px] font-semibold leading-3 text-black">Forwarded by Supervisor</span>}
+                          {request.hodDestination && <span className="block max-w-full break-words text-[9px] font-semibold leading-3 text-black">HOD destination: {request.hodDestination}</span>}
                         </span>
                       </td>
                       <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white`}>
@@ -409,6 +423,7 @@ export default function RequesterRequests({
     {detail && <RequestDetail
       requisition={detail}
       portal="requester"
+      issuanceReference={query.issuance || ''}
       portalApi={portalApi}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Messages', { userId, request })}

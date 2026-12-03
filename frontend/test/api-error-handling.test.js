@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, setApiErrorHandler, setApiSuccessHandler } from '../src/services/api.js';
+import {
+  api, setApiAuthExpiredHandler, setApiErrorHandler, setApiSuccessHandler
+} from '../src/services/api.js';
 
 const original = {
   fetch: globalThis.fetch,
@@ -10,12 +12,14 @@ const original = {
 
 let errors;
 let successes;
+let expiredSessions;
 let calls;
 let store;
 
 beforeEach(() => {
   errors = [];
   successes = [];
+  expiredSessions = [];
   calls = [];
   store = new Map([['pims-token', 'test-token']]);
   globalThis.localStorage = {
@@ -33,9 +37,11 @@ beforeEach(() => {
   };
   setApiErrorHandler((error) => errors.push(error));
   setApiSuccessHandler((path, method) => successes.push({ path, method }));
+  setApiAuthExpiredHandler((error) => expiredSessions.push(error));
 });
 
 afterEach(() => {
+  setApiAuthExpiredHandler(null);
   setApiErrorHandler(null);
   setApiSuccessHandler(null);
   globalThis.fetch = original.fetch;
@@ -105,6 +111,68 @@ test('HTTP failure exposes only the safe backend message and request id', async 
   });
   assert.equal(errors.length, 1);
   assert.equal(errors[0].requestId, 'req-42');
+});
+
+test('unauthorized response clears the saved session and notifies the app once', async () => {
+  globalThis.fetch = async (...args) => {
+    calls.push(args);
+    return {
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'Your session has expired. Please sign in again.' }),
+      headers: { get: () => null }
+    };
+  };
+
+  await assert.rejects(() => api('/notifications?limit=50'), (error) => {
+    assert.equal(error.status, 401);
+    assert.match(error.message, /session has expired/i);
+    return true;
+  });
+
+  assert.equal(store.has('pims-token'), false);
+  assert.equal(expiredSessions.length, 1);
+  assert.equal(expiredSessions[0].path, '/notifications?limit=50');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].path, '/notifications?limit=50');
+});
+
+test('notification and sidebar read failures are reported to the global error handler', async () => {
+  globalThis.fetch = async (...args) => {
+    calls.push(args);
+    return {
+      ok: false,
+      status: 500,
+      json: async () => ({ message: 'The request could not be completed.' }),
+      headers: { get: () => null }
+    };
+  };
+
+  for (const path of ['/notifications?limit=50', '/sidebar-counts']) {
+    await assert.rejects(() => api(path), (error) => {
+      assert.equal(error.status, 500);
+      assert.equal(error.path, path);
+      return true;
+    });
+  }
+  assert.deepEqual(errors.map((error) => error.path), ['/notifications?limit=50', '/sidebar-counts']);
+});
+
+test('unauthorized login without a saved session does not trigger a session-expired callback', async () => {
+  store.delete('pims-token');
+  globalThis.fetch = async (...args) => {
+    calls.push(args);
+    return {
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'Email or password is incorrect.' }),
+      headers: { get: () => null }
+    };
+  };
+
+  await assert.rejects(() => api('/auth/login', { method: 'POST', body: '{}' }));
+
+  assert.equal(expiredSessions.length, 0);
 });
 
 test('suppressed requests still reject but do not create duplicate user-facing errors', async () => {

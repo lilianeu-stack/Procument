@@ -23,7 +23,7 @@ test('App wires the pre-delivery page and its scoped API methods', () => {
   assert.match(app, /\/deliveries\/\$\{id\}\/reject/);
 });
 
-test('pre-delivery UI offers accept and reject only for pending items', () => {
+test('pre-delivery UI offers acknowledgement and reject only for pending items', () => {
   assert.match(page, /label: 'Awaiting decision'/);
   assert.match(page, /row\.status === 'Pending'/);
   assert.match(page, /openDecision\(row, 'accept'\)/);
@@ -31,20 +31,23 @@ test('pre-delivery UI offers accept and reject only for pending items', () => {
   assert.match(page, /portalApi\.acceptPurchaseOrderDelivery\(decision\.row\.id/);
   assert.match(page, /portalApi\.rejectPurchaseOrderDelivery\(decision\.row\.id/);
   assert.match(page, /decision\.type === 'reject' && !trimmed/);
-  assert.match(page, /Accepting this item creates a stock receipt/);
+  assert.match(page, /Acknowledging confirms that you will process this delivery/);
+  assert.match(page, /Stock balances will change only after the items have physically arrived/);
 });
 
-test('pre-delivery queue shows the GRN recorded for each item', () => {
-  assert.match(page, />GRN</);
-  assert.match(page, /row\.grnReferences/);
-  assert.match(page, /GRN recorded/);
+test('pre-delivery queue shows the physical receipt and assigned delivery details', () => {
+  assert.match(page, />Stock receipt</);
+  assert.match(page, /row\.lastReceiptReference/);
+  assert.match(page, /Physical receipt recorded/);
+  assert.match(page, /row\.assignedStockkeeper/);
+  assert.match(page, /row\.deliveryLocation/);
 });
 
 test('pre-delivery status buttons have no page heading above them', () => {
   assert.doesNotMatch(page, /<PageHeader/);
   assert.doesNotMatch(page, /Storekeeper pre-delivery queue/);
   assert.doesNotMatch(page, /Items from purchase orders that have been sent to a supplier/);
-  for (const label of ['Awaiting decision', 'Accepted into stock', 'Rejected', 'All items']) {
+  for (const label of ['Awaiting decision', 'Acknowledged', 'Rejected', 'Partially received', 'Received', 'All items']) {
     assert.match(page, new RegExp(`label: '${label}'`), `${label} button must remain`);
   }
 });

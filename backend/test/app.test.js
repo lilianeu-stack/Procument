@@ -9,7 +9,7 @@ import sharp from 'sharp';
 import app from '../src/app.js';
 import pool, { DEPARTMENT_HIERARCHY, applySchemaMigrations } from '../src/config/db.js';
 import { amountInWords } from '../src/utils/money.js';
-import { createRfqToken } from '../src/utils/rfq-link.js';
+import { createRfqToken, hashRfqToken } from '../src/utils/rfq-link.js';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-with-at-least-thirty-two-characters';
 const PASSWORD = 'QaPortalTest!2026';
@@ -149,9 +149,11 @@ async function createApprovedStoreRequest(itemId, requester, quantity, suffix) {
   const reference = `QA-SR-${Date.now().toString().slice(-6)}-${String(suffix).slice(-4)}`;
   const [result] = await pool.execute(
     `INSERT INTO store_requests
-       (reference, requester_id, department_id, purpose, status, approved_at)
-     VALUES (?, ?, ?, 'QA stock issue', 'Approved', UTC_TIMESTAMP())`,
-    [reference, requester.id, requester.departmentId]
+       (reference, requester_id, department_id, purpose, status, approved_at,
+        stockkeeper_decision, stockkeeper_decision_by, stockkeeper_decision_at)
+     VALUES (?, ?, ?, 'QA stock issue', 'Approved', UTC_TIMESTAMP(),
+       'Accepted', ?, UTC_TIMESTAMP())`,
+    [reference, requester.id, requester.departmentId, users.stockkeeper.id]
   );
   const id = Number(result.insertId);
   createdStoreRequestIds.push(id);
@@ -247,13 +249,23 @@ after(async () => {
     );
     await pool.execute(`DELETE FROM inventory_movements WHERE id IN (${placeholders})`, createdMovementIds);
   }
-  if (createdGoodsReceiptIds.length) {
-    const placeholders = createdGoodsReceiptIds.map(() => '?').join(',');
+  const goodsReceiptIds = new Set(createdGoodsReceiptIds);
+  if (createdItemIds.length) {
+    const [linkedReceipts] = await pool.execute(
+      `SELECT DISTINCT goods_receipt_id AS id FROM goods_receipt_items
+       WHERE item_id IN (${createdItemIds.map(() => '?').join(',')})`,
+      createdItemIds
+    );
+    for (const receipt of linkedReceipts) goodsReceiptIds.add(Number(receipt.id));
+  }
+  if (goodsReceiptIds.size) {
+    const receiptIds = [...goodsReceiptIds];
+    const placeholders = receiptIds.map(() => '?').join(',');
     await pool.execute(
       `DELETE FROM audit_logs WHERE entity_type = 'goods_receipt' AND entity_id IN (${placeholders})`,
-      createdGoodsReceiptIds.map(String)
+      receiptIds.map(String)
     );
-    await pool.execute(`DELETE FROM goods_receipts WHERE id IN (${placeholders})`, createdGoodsReceiptIds);
+    await pool.execute(`DELETE FROM goods_receipts WHERE id IN (${placeholders})`, receiptIds);
   }
   if (createdStoreRequestIds.length) {
     const placeholders = createdStoreRequestIds.map(() => '?').join(',');
@@ -452,6 +464,30 @@ test('profile photo accepts a valid image, rejects fakes, and is scoped to autho
   assert.equal((await binaryRequest(`/profile/photo/${users.requesterA.id}`, users.requesterA)).response.status, 404);
 });
 
+test('message contacts can view profile photos while unrelated users remain denied', async () => {
+  const stamp = Date.now();
+  const finance = await createUser('QA Finance Photo', `qa.finance.photo.${stamp}@example.org`, 'finance', null);
+  const pettyCash = await createUser('QA Petty Cash Photo', `qa.petty-cash.photo.${stamp}@example.org`, 'petty_cash', null);
+  const uploaded = await request('/profile/photo', {
+    method: 'POST',
+    user: finance,
+    body: { photo: { data: `data:image/png;base64,${VALID_PNG_BASE64}`, mimeType: 'image/png' } }
+  });
+  assert.equal(uploaded.response.status, 201, uploaded.data.message);
+
+  try {
+    const authorizedContact = await binaryRequest(`/profile/photo/${finance.id}`, pettyCash);
+    assert.equal(authorizedContact.response.status, 200);
+    assert.match(authorizedContact.response.headers.get('content-type'), /image\/webp/);
+
+    const unrelated = await binaryRequest(`/profile/photo/${finance.id}`, users.requesterA);
+    assert.equal(unrelated.response.status, 404);
+  } finally {
+    const removed = await request('/profile/photo', { method: 'DELETE', user: finance });
+    assert.equal(removed.response.status, 200, removed.data.message);
+  }
+});
+
 test('password change verifies the current password and keeps credentials out of responses', async () => {
   const wrong = await request('/profile/password', {
     method: 'POST', user: users.requesterB,
@@ -558,7 +594,9 @@ test('Stock Keeper records stock-in, authorized partial issues, adjustments, and
     method: 'POST', user: users.stockkeeper,
     body: {
       itemId: item.id, storeRequestId: issueRequest.id, quantity: 5,
-      referenceNo: `QA-OUT-${Date.now()}`, idempotencyKey: stockOutKey
+      referenceNo: `QA-OUT-${Date.now()}`, idempotencyKey: stockOutKey,
+      date: '2026-11-18',
+      comments: 'Remaining quantities will be issued after replenishment.'
     }
   });
   assert.equal(stockOut.response.status, 201, stockOut.data.message);
@@ -580,7 +618,9 @@ test('Stock Keeper records stock-in, authorized partial issues, adjustments, and
     method: 'POST', user: users.stockkeeper,
     body: {
       itemId: item.id, storeRequestId: issueRequest.id, quantity: 10,
-      idempotencyKey: `qa-stock-out-second-${Date.now()}`
+      idempotencyKey: `qa-stock-out-second-${Date.now()}`,
+      date: '2026-11-18',
+      comments: 'Five units remain outstanding.'
     }
   });
   assert.equal(secondIssue.response.status, 201);
@@ -603,7 +643,7 @@ test('Stock Keeper records stock-in, authorized partial issues, adjustments, and
     method: 'POST', user: users.stockkeeper,
     body: {
       itemId: item.id, storeRequestId: issueRequest.id, quantity: 5,
-      idempotencyKey: `qa-stock-out-final-${Date.now()}`
+      idempotencyKey: `qa-stock-out-final-${Date.now()}`, date: '2026-11-18'
     }
   });
   assert.equal(finalIssue.response.status, 201);
@@ -1038,7 +1078,12 @@ test('requisition location and item remarks persist through portal and Procureme
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve' }
   });
   assert.equal(decided.response.status, 200, decided.data.message);
-  assert.ok(decided.data.forwardedAt, 'approval must stamp the Procurement hand-off');
+  assert.equal(decided.data.status, 'Approved by Supervisor');
+  const forwarded = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorA, body: { destination: 'Procurement' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
+  assert.ok(forwarded.data.forwardedBySupervisor);
 
   const receivedList = await request('/procurement/received-requests?limit=100', { user: users.procurement });
   assert.equal(receivedList.response.status, 200, receivedList.data.message);
@@ -1144,7 +1189,7 @@ test('draft requests can be corrected in place without changing workflow history
   assert.match(afterSubmit.data.message, /draft/i);
 });
 
-test('supervisor approval forwards the request to Procurement in one action', async () => {
+test('supervisor approval requires an explicit Procurement forwarding decision', async () => {
   const attachmentData = Buffer.from('Forwarded supporting document').toString('base64');
   const created = await submitRequest(users.requesterA, 'FORWARD', {
     attachments: [{ fileName: 'forwarded.txt', mimeType: 'text/plain', data: attachmentData }]
@@ -1164,27 +1209,34 @@ test('supervisor approval forwards the request to Procurement in one action', as
     body: { decision: 'Approve', signature: approvalSignature }
   });
   assert.equal(decided.response.status, 200, decided.data.message);
-  assert.equal(decided.data.status, 'Forwarded to Procurement');
-  assert.ok(decided.data.forwardedAt, 'approval must stamp the Procurement hand-off');
+  assert.equal(decided.data.status, 'Approved by Supervisor');
+  assert.equal(decided.data.forwardedAt, null, 'approval alone must not route the request');
+
+  const approvalDetail = await request(`/portal/requester/requisitions/${id}`, { user: users.requesterA });
+  assert.equal(approvalDetail.data.requisition.status, 'Approved by Supervisor');
+  assert.ok(approvalDetail.data.requisition.activity.some((entry) => entry.action === 'approved_by_supervisor'));
+  assert.ok(!approvalDetail.data.requisition.activity.some((entry) => entry.action === 'forwarded_to_procurement'));
 
   const [suppliers] = await pool.execute("SELECT id FROM suppliers WHERE status = 'Active' ORDER BY id LIMIT 2");
   assert.equal(suppliers.length, 2);
 
-  const approverDetail = await request(`/portal/requester/requisitions/${id}`, { user: users.requesterA });
-  assert.equal(approverDetail.data.requisition.status, 'Forwarded to Procurement');
-  assert.ok(approverDetail.data.requisition.activity.some((entry) => entry.action === 'approved_by_supervisor'));
-  assert.ok(approverDetail.data.requisition.activity.some((entry) => entry.action === 'forwarded_to_procurement'));
+  const forwarded = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorA,
+    body: { destination: 'Procurement', comments: 'Approved for purchasing' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
+  assert.equal(forwarded.data.status, 'Forwarded to Procurement');
+  assert.ok(forwarded.data.forwardedBySupervisor);
 
   // A Supervisor from a different Department cannot touch this request.
-  const wrongDepartment = await request(`/portal/supervisor/requisitions/${id}/forward`, {
-    method: 'POST', user: users.supervisorB, body: {}
+  const wrongDepartment = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorB, body: { destination: 'Procurement' }
   });
   assert.equal(wrongDepartment.response.status, 404);
 
-  // The legacy endpoint is now single-use only for records that were already
-  // forwarded, so a second forward attempt must still be rejected.
-  const duplicate = await request(`/portal/supervisor/requisitions/${id}/forward`, {
-    method: 'POST', user: users.supervisorA, body: {}
+  // A repeated route attempt must still be rejected.
+  const duplicate = await request(`/portal/supervisor/requisitions/${id}/route`, {
+    method: 'POST', user: users.supervisorA, body: { destination: 'Procurement' }
   });
   assert.equal(duplicate.response.status, 409);
 
@@ -1424,6 +1476,10 @@ test('supervisor decision filters and activity include status transitions', asyn
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve', reason: '' }
   });
   assert.equal(decided.response.status, 200);
+  const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
+    method: 'POST', user: users.supervisorA, body: { destination: 'Procurement' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
 
   const filtered = await request('/portal/supervisor/requisitions?hasDecision=1&status=Forwarded%20to%20Procurement', {
     user: users.supervisorA
@@ -2190,6 +2246,7 @@ async function createAwardedPurchaseOrder(suffix, options = {}) {
   const department = await createDepartment(`QA PO Document Dept ${stamp}`);
   const supervisor = await createUser('QA PO Document Supervisor', `qa.po.doc.supervisor.${stamp}@example.org`, 'supervisor', department.id);
   const requester = await createUser('QA PO Document Requester', `qa.po.doc.requester.${stamp}@example.org`, 'requestor', department.id);
+  const stockkeeper = await createUser('QA PO Document Stock Keeper', `qa.po.doc.stockkeeper.${stamp}@example.org`, 'storekeeper', department.id);
 
   const requisition = await submitRequest(requester, suffix, {
     location,
@@ -2203,7 +2260,10 @@ async function createAwardedPurchaseOrder(suffix, options = {}) {
     method: 'POST', user: supervisor, body: { decision: 'Approve' }
   });
   assert.equal(approvedRequest.response.status, 200, approvedRequest.data.message);
-  assert.ok(approvedRequest.data.forwardedAt);
+  const forwardedRequest = await request(`/portal/supervisor/requisitions/${requisition.data.id}/route`, {
+    method: 'POST', user: supervisor, body: { destination: 'Procurement' }
+  });
+  assert.equal(forwardedRequest.response.status, 200, forwardedRequest.data.message);
 
   const supplierName = `QA PO Document Supplier ${stamp}`;
   const supplierEmail = `qa.po.doc.supplier.${stamp}@example.test`;
@@ -2267,7 +2327,7 @@ async function createAwardedPurchaseOrder(suffix, options = {}) {
   );
 
   return {
-    department, supervisor, requester,
+    department, supervisor, requester, stockkeeper,
     requisition: requisition.data,
     supplier: { id: supplierId, name: supplierName, email: supplierEmail, contactName, phone, address },
     rfq: rfq.data,
@@ -2296,7 +2356,7 @@ function startTestSmtp() {
           if (dataMode) {
             const end = buffer.indexOf('\r\n.\r\n');
             if (end < 0) break;
-            data += buffer.slice(0, end);
+            data += buffer.slice(0, end).replace(/(^|\r\n)\.\./g, '$1.');
             buffer = buffer.slice(end + 5);
             messages.push(data);
             data = '';
@@ -2394,7 +2454,10 @@ test('purchase orders stay linked to their original department request', async (
     method: 'POST', user: supervisor, body: { decision: 'Approve' }
   });
   assert.equal(approved.response.status, 200, approved.data.message);
-  assert.ok(approved.data.forwardedAt);
+  const forwarded = await request(`/portal/supervisor/requisitions/${requisitionId}/route`, {
+    method: 'POST', user: supervisor, body: { destination: 'Procurement' }
+  });
+  assert.equal(forwarded.response.status, 200, forwarded.data.message);
 
   const supplierName = `QA PO Supplier ${stamp}`;
   const supplierResponse = await request('/suppliers', {
@@ -2703,6 +2766,9 @@ test('official purchase order PDF embeds large WebP signatures with the supplied
 test('supplier RFQ email delivery, secure links, statuses and retry use the real SMTP path', async () => {
   const envNames = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_REQUIRE_TLS', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMTP_FROM_NAME', 'APP_BASE_URL', 'EMAIL_WEBHOOK_SECRET'];
   const savedEnv = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+  const expectedPublicBase = process.env.PUBLIC_BASE_URL_FILE
+    ? readFileSync(process.env.PUBLIC_BASE_URL_FILE, 'utf8').trim()
+    : 'http://localhost:5173';
   let relay = null;
   let retryRelay = null;
   const stamp = Date.now();
@@ -2725,7 +2791,10 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       method: 'POST', user: emailSupervisor, body: { decision: 'Approve' }
     });
     assert.equal(approved.response.status, 200, approved.data.message);
-    assert.ok(approved.data.forwardedAt);
+    const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
+      method: 'POST', user: emailSupervisor, body: { destination: 'Procurement' }
+    });
+    assert.equal(forwarded.response.status, 200, forwarded.data.message);
     return created.data;
   }
 
@@ -2802,9 +2871,16 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       const supplier = [supplierA, supplierB, supplierC][index];
       const links = linksIn(message);
       // Multipart HTML + plain text legitimately repeat the same URL.
-      assert.equal(new Set(links).size, 1, 'each email must contain only one distinct Supplier-specific link');
+      assert.equal(new Set(links).size, 1,
+        `each email must contain only one distinct Supplier-specific link: ${[...new Set(links)].map((link) => {
+          const index = normalizedMessage(message).indexOf(link);
+          const context = normalizedMessage(message).slice(Math.max(0, index - 100), index);
+          return `${context.includes('href=') ? 'HTML' : 'text'} ${link.split('?')[0]}?token=[redacted]`;
+        }).join(', ')}`);
+      assert.ok(links[0].startsWith(`${expectedPublicBase.replace(/\/+$/, '')}/#/supplier/RFQ?token=`));
       tokens.push(tokenFrom(links[0]));
       assert.ok(tokens[index], 'RFQ link must contain a token');
+      assert.match(normalizedMessage(message), /HHR\/\d{2}\/\d{2}\/\d{4}/);
       assert.ok(!normalizedMessage(message).includes(rfq.data.reference), 'supplier email uses the requisition reference, not the internal RFQ reference');
       assert.ok(normalizedMessage(message).includes('QA item EMAIL3'));
       assert.ok(!/Unit price|Estimated unit price|GRAND TOTAL/i.test(normalizedMessage(message)));
@@ -2821,6 +2897,9 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       assert.equal(document.rfq.supplier.name, supplier.name);
       assert.equal(document.rfq.reference, rfq.data.reference);
       assert.ok(Array.isArray(document.rfq.items));
+      assert.equal(Object.hasOwn(document.rfq, 'total'), false);
+      assert.equal(Object.hasOwn(document.rfq.items[0], 'estimatedUnitCost'), false);
+      assert.equal(Object.hasOwn(document.rfq.items[0], 'lineTotal'), false);
       const items = document.rfq.items.map((item, itemIndex) => ({
         requisitionItemId: item.requisitionItemId,
         unitPrice: 100 + index + itemIndex
@@ -2837,14 +2916,38 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       });
       assert.equal(quote.status, 200, await quote.text());
     }
+    await pool.execute(
+      'UPDATE rfq_link_tokens SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 SECOND) WHERE token_hash = ?',
+      [hashRfqToken(tokens[1])]
+    );
+    const expiredLink = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[1])}`);
+    assert.equal(expiredLink.status, 410);
+    assert.match((await expiredLink.json()).message, /expired/i);
+
+    const supplierADelivery = deliveryResponse.data.deliveries.find((row) => Number(row.supplierId) === supplierA.id);
+    const replacement = await request(
+      `/rfqs/${rfq.data.id}/email-deliveries/${supplierADelivery.id}/resend`,
+      { method: 'POST', user: users.procurement }
+    );
+    assert.equal(replacement.response.status, 200, replacement.data.message);
+    assert.equal(relay.messages.length, 4);
+    const replacementToken = tokenFrom(linksIn(relay.messages[3])[0]);
+    assert.ok(replacementToken);
+    assert.notEqual(replacementToken, tokens[0]);
+    const revokedLink = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[0])}`);
+    assert.equal(revokedLink.status, 410);
+    assert.match((await revokedLink.json()).message, /revoked/i);
+    const replacementLink = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(replacementToken)}`);
+    assert.equal(replacementLink.status, 200);
+
     const quotes = await request(`/rfqs/${rfq.data.id}/quotations`, { user: users.procurement });
     assert.equal(quotes.data.quotations.length, 3);
     const openedStatus = await request(`/rfqs/${rfq.data.id}/email-deliveries`, { user: users.procurement });
-    assert.equal(openedStatus.data.summary.Opened, 3);
+    assert.equal(openedStatus.data.summary.Opened, 4);
 
     const noFailedRetry = await request(`/rfqs/${rfq.data.id}/emails/retry-failed`, { method: 'POST', user: users.procurement });
     assert.equal(noFailedRetry.data.result.accepted, 0, 'retry must not resend to Suppliers already accepted');
-    assert.equal(relay.messages.length, 3);
+    assert.equal(relay.messages.length, 4);
 
     const singleSupplier = await makeSupplier(`QA Email Single Supplier ${stamp}`, `qa.supplier.single.${stamp}@example.test`);
     const singleRequisition = await forwardedRequest('EMAIL1');
@@ -2856,12 +2959,12 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     createdRfqIds.push(singleRfq.data.id);
     assert.equal(singleRfq.data.emailDelivery.accepted, 1);
     assert.equal(singleRfq.data.emailDelivery.failed, 0);
-    assert.equal(relay.messages.length, 4);
+    assert.equal(relay.messages.length, 5);
     const singleDeliveries = await request(`/rfqs/${singleRfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.equal(singleDeliveries.data.deliveries.length, 1);
     assert.equal(singleDeliveries.data.deliveries[0].recipientEmail, singleSupplier.email);
     assert.equal(singleDeliveries.data.deliveries[0].status, 'Accepted by Email Provider');
-    assert.equal(linksIn(relay.messages[3]).length > 0, true);
+    assert.equal(linksIn(relay.messages[4]).length > 0, true);
 
     const invalidSupplier = await makeSupplier(`QA Invalid Email ${stamp}`, 'not-an-email');
     const validSupplier = await makeSupplier(`QA Valid Email ${stamp}`, `qa.valid.${stamp}@example.test`);
@@ -2873,7 +2976,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(invalidRfq.response.status, 201, invalidRfq.data.message);
     createdRfqIds.push(invalidRfq.data.id);
     assert.equal(invalidRfq.data.emailDelivery.failed, 1);
-    assert.equal(relay.messages.length, 5);
+    assert.equal(relay.messages.length, 6);
     const invalidDeliveries = await request(`/rfqs/${invalidRfq.data.id}/email-deliveries`, { user: users.procurement });
     const invalidRecord = invalidDeliveries.data.deliveries.find((row) => row.supplierId === invalidSupplier.id);
     assert.equal(invalidRecord.status, 'Failed');
@@ -2894,7 +2997,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(failedRfq.response.status, 201, failedRfq.data.message);
     createdRfqIds.push(failedRfq.data.id);
     assert.equal(failedRfq.data.emailDelivery.failed, 2);
-    assert.equal(relay.messages.length, 5, 'a provider failure must not produce a queued message');
+    assert.equal(relay.messages.length, 6, 'a provider failure must not produce a queued message');
     const failedDeliveries = await request(`/rfqs/${failedRfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.equal(failedDeliveries.data.summary.Failed, 2);
     assert.ok(failedDeliveries.data.deliveries.every((row) => row.errorDetails?.message));
@@ -3824,6 +3927,15 @@ test('sending a purchase order to its supplier attaches the official signed PO P
     const context = await createAwardedPurchaseOrder('POEMAIL');
     const purchaseOrder = context.purchaseOrder;
     const endpoint = `/purchase-orders/${purchaseOrder.id}/send-to-supplier`;
+    const eligibleKeepers = await request(`/purchase-orders/${purchaseOrder.id}/stock-keepers`, {
+      user: users.procurement
+    });
+    assert.equal(eligibleKeepers.response.status, 200, eligibleKeepers.data.message);
+    assert.ok(eligibleKeepers.data.stockkeepers.some((keeper) => Number(keeper.id) === context.stockkeeper.id));
+    const [[purchaseOrderItem]] = await pool.execute(
+      'SELECT id FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY id LIMIT 1',
+      [purchaseOrder.id]
+    );
     // Creating the awarded RFQ may send its own supplier invitation. Only count
     // messages emitted by the direct purchase-order action below.
     const messageCountBeforeSend = relay.messages.length;
@@ -3838,7 +3950,14 @@ test('sending a purchase order to its supplier attaches the official signed PO P
     assert.match(missingSignature.data.message, /official signatures/i);
     await pool.execute('UPDATE purchase_orders SET prepared_signature = ? WHERE id = ?', [signatures[0].prepared_signature, purchaseOrder.id]);
 
-    const sent = await request(endpoint, { method: 'POST', user: users.procurement, body: {} });
+    const sent = await request(endpoint, {
+      method: 'POST', user: users.procurement,
+      body: {
+        deliveryDate: '2026-12-15', deliveryLocation: 'QA Central Store',
+        assignedStockkeeperId: context.stockkeeper.id, message: 'QA delivery instructions',
+        itemCategories: [{ purchaseOrderItemId: purchaseOrderItem.id, category: 'Office supplies' }]
+      }
+    });
     assert.equal(sent.response.status, 200, sent.data.message);
     assert.equal(sent.data.recipientEmail, context.supplier.email.toLowerCase());
     assert.equal(sent.data.emailDelivery.accepted, 1);
@@ -3859,7 +3978,9 @@ test('sending a purchase order to its supplier attaches the official signed PO P
 
     // A successful send is also the handoff to the Storekeeper pre-delivery queue.
     const [queuedLines] = await pool.execute(
-      `SELECT d.id, d.purchase_order_item_id AS purchaseOrderItemId, d.status, d.item_name AS itemName
+      `SELECT d.id, d.purchase_order_item_id AS purchaseOrderItemId, d.status, d.item_name AS itemName,
+          d.item_category AS itemCategory, d.delivery_location AS deliveryLocation,
+          d.assigned_user_id AS assignedUserId, d.procurement_remarks AS procurementRemarks
          FROM purchase_order_delivery_items d WHERE d.purchase_order_id = ? ORDER BY d.id`,
       [purchaseOrder.id]
     );
@@ -3873,13 +3994,20 @@ test('sending a purchase order to its supplier attaches the official signed PO P
       orderLines.map((line) => Number(line.id))
     );
     assert.ok(queuedLines.every((line) => line.status === 'Pending'));
+    assert.equal(queuedLines[0].itemCategory, 'Office supplies');
+    assert.equal(queuedLines[0].deliveryLocation, 'QA Central Store');
+    assert.equal(Number(queuedLines[0].assignedUserId), context.stockkeeper.id);
+    assert.equal(queuedLines[0].procurementRemarks, 'QA delivery instructions');
     const [keeperNotifications] = await pool.execute(
-      `SELECT id FROM notifications WHERE user_id = ?
+      `SELECT id, body FROM notifications WHERE user_id = ?
          AND link = '#/stockkeeper/Display%20before%20delivery'
-         AND title = 'Purchase order ready for delivery review'`,
-      [users.stockkeeper.id]
+         AND title = 'Procurement delivery information received'`,
+      [context.stockkeeper.id]
     );
     assert.ok(keeperNotifications.length >= 1, 'storekeepers should be notified about the delivery queue');
+    assert.match(keeperNotifications[0].body, /Delivery location\/store: QA Central Store/);
+    assert.match(keeperNotifications[0].body, /Category: Office supplies/);
+    assert.match(keeperNotifications[0].body, new RegExp(context.supplier.email));
   } finally {
     if (relay) await relay.close();
     for (const name of envNames) {
@@ -3905,7 +4033,10 @@ test('a failed supplier email still queues the purchase order items for Storekee
 
     const context = await createAwardedPurchaseOrder('POFAILQ');
     const failed = await request(`/purchase-orders/${context.purchaseOrder.id}/send-to-supplier`, {
-      method: 'POST', user: users.procurement, body: {}
+      method: 'POST', user: users.procurement, body: {
+        deliveryDate: '2026-12-15', deliveryLocation: 'QA Central Store',
+        assignedStockkeeperId: context.stockkeeper.id
+      }
     });
     assert.equal(failed.response.status, 502, failed.data.message);
     assert.equal(failed.data.emailDelivery.accepted, 0);
@@ -3929,7 +4060,7 @@ test('a failed supplier email still queues the purchase order items for Storekee
   }
 });
 
-test('Storekeeper accepts sent items into stock but rejected items never enter stock', async () => {
+test('Storekeeper acknowledges sent items without changing stock and rejected items never enter stock', async () => {
   const stamp = Date.now();
   const context = await createAwardedPurchaseOrder('PODLV');
   const purchaseOrderId = context.purchaseOrder.id;
@@ -3954,30 +4085,38 @@ test('Storekeeper accepts sent items into stock but rejected items never enter s
       `INSERT INTO purchase_order_delivery_items
          (purchase_order_id, purchase_order_item_id, po_reference, supplier_name, supplier_email,
           requisition_id, requisition_reference, department_id, department_name,
-          item_name, description, quantity, unit, unit_price, line_total, delivery_date, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
+          item_name, description, quantity, unit, unit_price, line_total, delivery_date,
+          assigned_user_id, delivery_location, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
       [
         purchaseOrderId, line.id, context.purchaseOrder.reference, context.supplier.name,
         context.supplier.email, context.requisition.id, context.requisition.reference,
         context.department.id, context.department.name, line.itemName, line.description,
-        line.quantity, line.unit, line.unitPrice, line.lineTotal, context.purchaseOrder.deliveryDate || null
+        line.quantity, line.unit, line.unitPrice, line.lineTotal, context.purchaseOrder.deliveryDate || null,
+        context.stockkeeper.id, 'QA Central Store'
       ]
     );
     deliveryIds.push(Number(queued.insertId));
   }
 
   const list = await request('/portal/stockkeeper/deliveries?status=Pending&sort=item&direction=asc', {
-    user: users.stockkeeper
+    user: context.stockkeeper
   });
   assert.equal(list.response.status, 200, list.data.message);
   assert.ok(list.data.deliveries.some((row) => Number(row.id) === deliveryIds[0]));
   assert.ok(list.data.counts.Pending >= 2);
+  assert.equal((await request(`/portal/stockkeeper/deliveries/${deliveryIds[0]}`, {
+    user: users.stockkeeper
+  })).response.status, 404, 'another Stock Keeper must not read an assigned delivery');
+  assert.equal((await request(`/portal/stockkeeper/deliveries/${deliveryIds[0]}/accept`, {
+    method: 'POST', user: users.stockkeeper, body: {}
+  })).response.status, 403, 'another Stock Keeper must not acknowledge an assigned delivery');
   assert.equal((await request('/portal/stockkeeper/deliveries', { user: users.procurement })).response.status, 403);
-  assert.equal((await request('/portal/stockkeeper/deliveries?status=Unknown', { user: users.stockkeeper })).response.status, 400);
+  assert.equal((await request('/portal/stockkeeper/deliveries?status=Unknown', { user: context.stockkeeper })).response.status, 400);
 
   const [rejectId, acceptId] = deliveryIds;
   const rejected = await request(`/portal/stockkeeper/deliveries/${rejectId}/reject`, {
-    method: 'POST', user: users.stockkeeper, body: { reason: 'Quantity does not match the order' }
+    method: 'POST', user: context.stockkeeper, body: { reason: 'Quantity does not match the order' }
   });
   assert.equal(rejected.response.status, 200, rejected.data.message);
   assert.equal(rejected.data.status, 'Rejected');
@@ -3997,22 +4136,19 @@ test('Storekeeper accepts sent items into stock but rejected items never enter s
   );
   assert.equal(Number(rejectedMovementRows[0].total), 0, 'rejected items must not create stock movements');
   assert.equal((await request(`/portal/stockkeeper/deliveries/${rejectId}/accept`, {
-    method: 'POST', user: users.stockkeeper, body: {}
+    method: 'POST', user: context.stockkeeper, body: {}
   })).response.status, 409, 'a rejected line cannot later enter stock');
 
   const missingReason = await request(`/portal/stockkeeper/deliveries/${acceptId}/reject`, {
-    method: 'POST', user: users.stockkeeper, body: {}
+    method: 'POST', user: context.stockkeeper, body: {}
   });
   assert.equal(missingReason.response.status, 400);
   const accepted = await request(`/portal/stockkeeper/deliveries/${acceptId}/accept`, {
-    method: 'POST', user: users.stockkeeper, body: { reason: 'Delivery verified' }
+    method: 'POST', user: context.stockkeeper, body: { reason: 'Delivery verified' }
   });
-  assert.equal(accepted.response.status, 201, accepted.data.message);
+  assert.equal(accepted.response.status, 200, accepted.data.message);
   assert.equal(accepted.data.status, 'Accepted');
-  assert.equal(Number(accepted.data.balance), Number(lines[1].quantity));
-  assert.match(accepted.data.referenceNo, /^PO-DEL-/);
-  createdItemIds.push(Number(accepted.data.itemId));
-  createdMovementIds.push(Number(accepted.data.movementId));
+  assert.match(accepted.data.message, /stock has not changed/i);
 
   const [acceptedRow] = await pool.execute(
     `SELECT status, inventory_item_id AS inventoryItemId, inventory_movement_id AS inventoryMovementId
@@ -4020,20 +4156,76 @@ test('Storekeeper accepts sent items into stock but rejected items never enter s
     [acceptId]
   );
   assert.equal(acceptedRow[0].status, 'Accepted');
-  assert.equal(Number(acceptedRow[0].inventoryItemId), Number(accepted.data.itemId));
-  assert.equal(Number(acceptedRow[0].inventoryMovementId), Number(accepted.data.movementId));
-  const [stockRows] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [accepted.data.itemId]);
-  assert.equal(Number(stockRows[0].quantity), Number(lines[1].quantity));
+  assert.equal(acceptedRow[0].inventoryItemId, null);
+  assert.equal(acceptedRow[0].inventoryMovementId, null);
+  const [stockRows] = await pool.execute('SELECT COUNT(*) AS total FROM items WHERE name = ?', [lines[1].itemName]);
+  assert.equal(Number(stockRows[0].total), 0, 'acknowledgement must not create catalog stock');
   const [movementRows] = await pool.execute(
-    'SELECT movement_type AS type, direction, reference_no AS referenceNo FROM inventory_movements WHERE id = ?',
-    [accepted.data.movementId]
+    'SELECT COUNT(*) AS total FROM inventory_movements WHERE purchase_order_id = ?',
+    [purchaseOrderId]
   );
-  assert.equal(movementRows[0].type, 'Receipt');
-  assert.equal(movementRows[0].direction, 'In');
-  assert.equal(movementRows[0].referenceNo, accepted.data.referenceNo);
-  const acceptedList = await request('/portal/stockkeeper/deliveries?status=Accepted', { user: users.stockkeeper });
+  assert.equal(Number(movementRows[0].total), 0, 'acknowledgement must not create a stock movement');
+  const acceptedList = await request('/portal/stockkeeper/deliveries?status=Accepted', { user: context.stockkeeper });
   assert.equal(acceptedList.response.status, 200);
   assert.ok(acceptedList.data.deliveries.some((row) => Number(row.id) === acceptId));
+});
+
+test('Stock Keeper records manual multi-item receipts atomically with idempotent history', async () => {
+  const first = await createInventoryItem(`QA manual receipt first ${Date.now()}`, 2, 2, departments.a.id);
+  const second = await createInventoryItem(`QA manual receipt second ${Date.now()}`, 0, 2, departments.a.id);
+  const key = `qa-manual-receipt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const body = {
+    idempotencyKey: key,
+    date: '2026-12-10',
+    source: 'QA Supplier',
+    comments: 'Manual receiving test',
+    lines: [
+      { itemId: first.id, quantity: 5, description: 'First carton' },
+      { itemId: second.id, quantity: 2, description: 'Second carton' }
+    ]
+  };
+  const result = await request('/portal/stockkeeper/transactions/stock-in/batch', {
+    method: 'POST', user: users.stockkeeper, body
+  });
+  assert.equal(result.response.status, 201, result.data.message);
+  createdGoodsReceiptIds.push(Number(result.data.id));
+  createdMovementIds.push(...result.data.movements.map((movement) => Number(movement.id)));
+  assert.equal(result.data.movements.length, 2);
+
+  const [[balances]] = await pool.execute(
+    'SELECT SUM(CASE WHEN id = ? THEN quantity ELSE 0 END) AS first, SUM(CASE WHEN id = ? THEN quantity ELSE 0 END) AS second FROM items WHERE id IN (?, ?)',
+    [first.id, second.id, first.id, second.id]
+  );
+  assert.equal(Number(balances.first), 7);
+  assert.equal(Number(balances.second), 2);
+  const [receiptRows] = await pool.execute(
+    `SELECT receipt_method AS method, source FROM goods_receipts WHERE id = ?`,
+    [result.data.id]
+  );
+  assert.equal(receiptRows[0].method, 'manual');
+  assert.equal(receiptRows[0].source, 'QA Supplier');
+  const [receiptItems] = await pool.execute(
+    'SELECT item_id AS itemId, quantity FROM goods_receipt_items WHERE goods_receipt_id = ? ORDER BY id',
+    [result.data.id]
+  );
+  assert.equal(receiptItems.length, 2);
+  assert.deepEqual(receiptItems.map((line) => Number(line.itemId)), [first.id, second.id]);
+
+  const duplicate = await request('/portal/stockkeeper/transactions/stock-in/batch', {
+    method: 'POST', user: users.stockkeeper, body
+  });
+  assert.equal(duplicate.response.status, 200, duplicate.data.message);
+  assert.equal(duplicate.data.duplicate, true);
+  const history = await request('/portal/stockkeeper/stock-in-history?search=QA%20manual%20receipt', {
+    user: users.stockkeeper
+  });
+  assert.equal(history.response.status, 200, history.data.message);
+  assert.ok(history.data.receipts.some((row) => row.receiptReference === result.data.reference));
+  const details = await request(`/portal/stockkeeper/stock-in-history/${result.data.reference}`, {
+    user: users.stockkeeper
+  });
+  assert.equal(details.response.status, 200, details.data.message);
+  assert.equal(details.data.items.length, 2);
 });
 
 test('sent suppliers create a Good Received Note from accepted lines without adding stock twice', async () => {
@@ -4061,7 +4253,10 @@ test('sent suppliers create a Good Received Note from accepted lines without add
       [purchaseOrderId, secondItemName, 'GRN fixture line', 6, 'box', 12, 72]
     );
     const sent = await request(`/purchase-orders/${purchaseOrderId}/send-to-supplier`, {
-      method: 'POST', user: users.procurement, body: {}
+      method: 'POST', user: users.procurement, body: {
+        deliveryDate: '2026-12-15', deliveryLocation: 'QA Central Store',
+        assignedStockkeeperId: context.stockkeeper.id
+      }
     });
     assert.equal(sent.response.status, 502, sent.data.message);
     assert.equal(sent.data.deliveryQueued, true);
@@ -4074,16 +4269,15 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     assert.equal(queued.length, 2);
     const [rejectId, acceptId] = queued.map((row) => Number(row.id));
     const rejected = await request(`/portal/stockkeeper/deliveries/${rejectId}/reject`, {
-      method: 'POST', user: users.stockkeeper, body: { reason: 'Damaged in transit' }
+      method: 'POST', user: context.stockkeeper, body: { reason: 'Damaged in transit' }
     });
     assert.equal(rejected.response.status, 200, rejected.data.message);
     const accepted = await request(`/portal/stockkeeper/deliveries/${acceptId}/accept`, {
-      method: 'POST', user: users.stockkeeper, body: { reason: 'Delivery verified' }
+      method: 'POST', user: context.stockkeeper, body: { reason: 'Delivery verified' }
     });
-    assert.equal(accepted.response.status, 201, accepted.data.message);
-    createdItemIds.push(Number(accepted.data.itemId));
-    createdMovementIds.push(Number(accepted.data.movementId));
-    const acceptedItemId = Number(accepted.data.itemId);
+    assert.equal(accepted.response.status, 200, accepted.data.message);
+    assert.equal(accepted.data.status, 'Accepted');
+    assert.match(accepted.data.message, /stock has not changed/i);
     const acceptedQuantity = Number(queued[1].quantity);
 
     const sentSuppliers = await request('/goods-receipts/sent-suppliers', { user: users.procurement });
@@ -4103,7 +4297,7 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     const acceptedLine = deliveryLines.find((line) =>
       Number(line.purchaseOrderItemId) === Number(queued[1].purchaseOrderItemId));
     assert.equal(acceptedLine.deliveryStatus, 'Accepted');
-    assert.equal(Number(acceptedLine.itemId), acceptedItemId);
+    assert.equal(acceptedLine.itemId, null, 'acknowledgement must not create an inventory item');
     assert.equal(order.grnDecision, '', 'a sent order begins without an Allow/Deny decision');
 
     const blocked = await request('/goods-receipts/from-supplier', {
@@ -4161,10 +4355,11 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     assert.equal(rejectedLine.response.status, 409, rejectedLine.data.message);
     assert.match(rejectedLine.data.message, /Rejected items cannot appear/i);
 
-    const [[stockBefore]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [acceptedItemId]);
-    const [[movementsBefore]] = await pool.execute(
-      'SELECT COUNT(*) AS total FROM inventory_movements WHERE item_id = ?', [acceptedItemId]
+    const [beforeReceiptItems] = await pool.execute(
+      'SELECT id FROM items WHERE name = ?',
+      [acceptedLine.itemName]
     );
+    assert.equal(beforeReceiptItems.length, 0, 'acknowledgement alone must not create catalogue stock');
     const grn = await request('/goods-receipts/from-supplier', {
       method: 'POST', user: users.procurement, body
     });
@@ -4174,15 +4369,26 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     assert.equal(grn.data.emailDelivery.ok, false, 'an unreachable SMTP provider is reported');
     assert.match(grn.data.message, /email was not delivered/i);
     createdGoodsReceiptIds.push(Number(grn.data.id));
+    const [receivedCatalogItems] = await pool.execute(
+      'SELECT id, quantity FROM items WHERE name = ? ORDER BY id',
+      [acceptedLine.itemName]
+    );
+    assert.equal(receivedCatalogItems.length, 1, 'supplier paperwork may resolve a zero-balance catalogue item');
+    const acceptedItemId = Number(receivedCatalogItems[0].id);
+    createdItemIds.push(acceptedItemId);
+    assert.equal(Number(receivedCatalogItems[0].quantity), 0);
+    const [[movementsBefore]] = await pool.execute(
+      'SELECT COUNT(*) AS total FROM inventory_movements WHERE item_id = ?', [acceptedItemId]
+    );
 
     const storekeeperQueue = await request(
       `/portal/stockkeeper/deliveries?search=${encodeURIComponent(context.purchaseOrder.reference)}`,
-      { user: users.stockkeeper }
+      { user: context.stockkeeper }
     );
     assert.equal(storekeeperQueue.response.status, 200, storekeeperQueue.data.message);
     const documentedLine = storekeeperQueue.data.deliveries.find((row) => Number(row.id) === acceptId);
     assert.equal(documentedLine?.grnReferences, grn.data.reference, 'the Storekeeper queue must expose the GRN reference');
-    const storekeeperNotices = await request('/notifications', { user: users.stockkeeper });
+    const storekeeperNotices = await request('/notifications', { user: context.stockkeeper });
     assert.ok(storekeeperNotices.data.notifications.some((notice) =>
       notice.title === 'Good Received Note recorded — delivery review required' &&
       notice.body.includes(grn.data.reference)), 'the Storekeeper must be told which GRN lines need review');
@@ -4191,7 +4397,7 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     const [[movementsAfter]] = await pool.execute(
       'SELECT COUNT(*) AS total FROM inventory_movements WHERE item_id = ?', [acceptedItemId]
     );
-    assert.equal(Number(stockAfter.quantity), Number(stockBefore.quantity), 'a GRN must not add stock twice');
+    assert.equal(Number(stockAfter.quantity), 0, 'a GRN must not add stock before physical receipt');
     assert.equal(Number(movementsAfter.total), Number(movementsBefore.total), 'a GRN must not create a second movement');
 
     const [grnRows] = await pool.execute(
@@ -4280,7 +4486,10 @@ test('an allowed supplier can create a GRN before Storekeeper acceptance without
       [purchaseOrderId, itemName, 'Pending GRN fixture line', 3, 'piece', 20, 60]
     );
     const sent = await request(`/purchase-orders/${purchaseOrderId}/send-to-supplier`, {
-      method: 'POST', user: users.procurement, body: {}
+      method: 'POST', user: users.procurement, body: {
+        deliveryDate: '2026-12-15', deliveryLocation: 'QA Central Store',
+        assignedStockkeeperId: context.stockkeeper.id
+      }
     });
     assert.equal(sent.response.status, 502, sent.data.message);
     assert.equal(sent.data.deliveryQueued, true);
@@ -4369,7 +4578,10 @@ test('an allowed supplier receives the Good Received Note PDF by email', async (
       [purchaseOrderId, `QA GRN Email Item ${Date.now()}`, 'GRN email fixture line', 4, 'box', 15, 60]
     );
     const sent = await request(`/purchase-orders/${purchaseOrderId}/send-to-supplier`, {
-      method: 'POST', user: users.procurement, body: {}
+      method: 'POST', user: users.procurement, body: {
+        deliveryDate: '2026-12-15', deliveryLocation: 'QA Central Store',
+        assignedStockkeeperId: context.stockkeeper.id
+      }
     });
     assert.equal(sent.response.status, 200, sent.data.message);
 
@@ -4380,11 +4592,11 @@ test('an allowed supplier receives the Good Received Note PDF by email', async (
     );
     const target = queued[queued.length - 1];
     const accepted = await request(`/portal/stockkeeper/deliveries/${target.id}/accept`, {
-      method: 'POST', user: users.stockkeeper, body: { reason: 'Delivery verified' }
+      method: 'POST', user: context.stockkeeper, body: { reason: 'Delivery verified' }
     });
-    assert.equal(accepted.response.status, 201, accepted.data.message);
-    createdItemIds.push(Number(accepted.data.itemId));
-    createdMovementIds.push(Number(accepted.data.movementId));
+    assert.equal(accepted.response.status, 200, accepted.data.message);
+    assert.equal(accepted.data.status, 'Accepted');
+    assert.match(accepted.data.message, /stock has not changed/i);
 
     const allowed = await request('/goods-receipts/supplier-decision', {
       method: 'POST', user: users.procurement, body: { purchaseOrderId, decision: 'Allowed' }
@@ -4561,16 +4773,27 @@ test('RFQ register statistics, filters, details, draft lifecycle and supplier li
   assert.ok(sentDetail.data.suppliers[0].emailStatus, 'sending must leave a recorded supplier email status');
 
   const token = createRfqToken(draft.data.id, supplierId);
+  await pool.execute(
+    `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id, expires_at)
+     SELECT ?, id, ?, due_date FROM rfqs WHERE id = ?`,
+    [hashRfqToken(token), supplierId, draft.data.id]
+  );
   const publicRfq = await request(`/supplier/rfq/${encodeURIComponent(token)}`);
   assert.equal(publicRfq.response.status, 200, publicRfq.data.message);
   assert.equal(publicRfq.data.rfq.instructions, 'Submit pricing and delivery terms in the supplier portal.');
   assert.equal(publicRfq.data.rfq.terms, 'Quotations must remain valid for 60 days.');
   assert.equal(publicRfq.data.rfq.items.length, 1);
-  assert.equal(Object.prototype.hasOwnProperty.call(publicRfq.data.rfq.items[0], 'estimatedUnitCost'), false);
-  assert.equal(Object.prototype.hasOwnProperty.call(publicRfq.data.rfq, 'total'), false);
+  assert.equal(Object.hasOwn(publicRfq.data.rfq.items[0], 'estimatedUnitCost'), false);
+  assert.equal(Object.hasOwn(publicRfq.data.rfq.items[0], 'lineTotal'), false);
+  assert.equal(Object.hasOwn(publicRfq.data.rfq, 'total'), false);
   assert.equal(publicRfq.data.rfq.senderName, users.procurement.name);
   assert.match(publicRfq.data.rfq.senderSignature, /^data:image\/(?:png|webp);base64,/);
   const foreignToken = createRfqToken(draft.data.id, otherSupplierId);
+  await pool.execute(
+    `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id, expires_at)
+     SELECT ?, id, ?, due_date FROM rfqs WHERE id = ?`,
+    [hashRfqToken(foreignToken), otherSupplierId, draft.data.id]
+  );
   const foreignLink = await request(`/supplier/rfq/${encodeURIComponent(foreignToken)}`);
   assert.equal(foreignLink.response.status, 404, 'a supplier must not open another supplier link');
   const invalidLink = await request('/supplier/rfq/not-a-signed-token');
@@ -4580,7 +4803,10 @@ test('RFQ register statistics, filters, details, draft lifecycle and supplier li
   assert.equal(staleLegacyLink.response.status, 404, 'a stale legacy link must not cause a server error');
 
   const quoted = await request(`/supplier/rfq/${encodeURIComponent(token)}/quotation`, {
-    method: 'POST', body: { amount: 12345.67, deliveryDays: 9, notes: 'Private supplier quotation.' }
+    method: 'POST', body: {
+      amount: 12345.67, deliveryDays: 9, validityDays: 60,
+      notes: 'Private supplier quotation.'
+    }
   });
   assert.equal(quoted.response.status, 400);
   const internalQuote = await request(`/rfqs/${draft.data.id}/quotations`, {
@@ -4603,6 +4829,11 @@ test('RFQ register statistics, filters, details, draft lifecycle and supplier li
   assert.equal(staffQuotations.data.quotations.length, 1);
   assert.equal(Number(staffQuotations.data.quotations[0].supplierId), supplierId);
   assert.equal(staffQuotations.data.quotations[0].notes, 'Private supplier quotation.');
+  const [[savedValidity]] = await pool.execute(
+    'SELECT validity_days AS validityDays FROM quotations WHERE rfq_id = ? AND supplier_id = ?',
+    [draft.data.id, supplierId]
+  );
+  assert.equal(Number(savedValidity.validityDays), 60);
   const evaluatingDetail = await request(`/rfqs/${draft.data.id}`, { user: users.procurement });
   assert.equal(evaluatingDetail.data.rfq.status, 'Evaluating');
   assert.equal(Number(evaluatingDetail.data.rfq.quotations), 1);

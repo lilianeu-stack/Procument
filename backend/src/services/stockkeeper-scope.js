@@ -50,7 +50,7 @@ export async function eligibleStockkeepers(connection, departmentId) {
       WHERE u.role = 'storekeeper' AND u.active = TRUE
       ORDER BY u.id`
   );
-  return users
+  const departmentStockkeepers = users
     .filter((user) => scopeMatches({
       departmentId: positiveId(user.departmentId),
       parentId: positiveId(user.parentId)
@@ -61,6 +61,24 @@ export async function eligibleStockkeepers(connection, departmentId) {
       departmentId: positiveId(user.departmentId),
       parentId: positiveId(user.parentId)
     }));
+  if (departmentStockkeepers.length || !requestDepartment) return departmentStockkeepers;
+
+  // Use central Stores only when the request department has no eligible Stock Keeper.
+  const [centralStockkeepers] = await connection.execute(
+    `SELECT u.id, u.name, u.department_id AS departmentId, d.parent_id AS parentId
+       FROM users u
+       JOIN departments d ON d.id = u.department_id
+       JOIN departments stores ON LOWER(stores.name) = 'stores'
+      WHERE u.role = 'storekeeper' AND u.active = TRUE
+        AND (d.id = stores.id OR d.parent_id = stores.id)
+      ORDER BY u.id`
+  );
+  return centralStockkeepers.map((user) => ({
+    id: Number(user.id),
+    name: user.name,
+    departmentId: positiveId(user.departmentId),
+    parentId: positiveId(user.parentId)
+  }));
 }
 
 // Applies to queries with `store_requests sr` and `LEFT JOIN departments d`.

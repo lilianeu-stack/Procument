@@ -23,32 +23,14 @@ function hasValue(value) {
 
 export default function MaterialRequestDocument({ requisition = {} }) {
   const items = Array.isArray(requisition.items) ? requisition.items : [];
-  const approved = requisition.supervisorDecision === 'Approved' && Boolean(requisition.supervisorDecisionAt);
   const requester = requisition.requester || requisition.requesterName || requisition.requestedBy || '';
   const requestedAt = requisition.submittedAt || requisition.createdAt;
   const displayReference = requisitionDisplayReference(requisition);
   const supervisor = requisition.supervisorName || requisition.approvedBy || '';
-  const columns = [
-    { key: 'number', label: 'Item #', weight: 0.6, hasValue: () => true, render: (_, index) => index + 1 },
-    {
-      key: 'description', label: 'Item Description', weight: 2.4,
-      hasValue: (item) => hasValue(item.itemName) || hasValue(item.description),
-      render: (item) => <>
-        <span className="official-strong">{item.itemName || '—'}</span>
-        {item.description && <span className="official-subtext">{item.description}</span>}
-      </>
-    },
-    {
-      key: 'quantity', label: 'Quantity', weight: 0.8, hasValue: (item) => hasValue(item.quantity),
-      render: (item) => item.quantity ?? '—'
-    },
-    { key: 'unit', label: 'Unity of Measures', weight: 1.1, hasValue: (item) => hasValue(item.unit), render: (item) => item.unit || 'unit' },
-    { key: 'remarks', label: 'Remarks', weight: 1.4, hasValue: (item) => hasValue(item.remarks), render: (item) => item.remarks }
+  const paddedItems = [
+    ...items,
+    ...Array.from({ length: Math.max(0, 8 - items.length) }, () => null)
   ];
-  const visibleColumns = columns.filter((column) =>
-    column.key === 'number' || items.some((item, index) => column.hasValue(item, index))
-  );
-  const totalColumnWeight = visibleColumns.reduce((total, column) => total + column.weight, 0);
 
   return <OfficialSheet label="Official material request form">
     <header className="official-header">
@@ -112,20 +94,16 @@ export default function MaterialRequestDocument({ requisition = {} }) {
         <span className="official-value">{requestedAt ? dateLabel(requestedAt) : ''}</span>
       </div>
       <div>
-        <span className="official-label">Name(Approved by):</span>
-        <span className="official-value">{approved ? (supervisor || '—') : ''}</span>
+        <span className="official-label">Supervisor (routing only):</span>
+        <span className="official-value">{supervisor}</span>
       </div>
       <div>
-        <span className="official-label">Signature:</span>
-        <span className="official-value official-signature-line">
-          {approved && requisition.supervisorSignature
-            ? <img src={requisition.supervisorSignature} alt="Approved by signature" className="official-signature-image" />
-            : approved ? 'Digitally approved' : ''}
-        </span>
+        <span className="official-label">Routed to:</span>
+        <span className="official-value">{destination}</span>
       </div>
       <div>
-        <span className="official-label">Date:</span>
-        <span className="official-value">{approved ? dateLabel(requisition.supervisorDecisionAt) : ''}</span>
+        <span className="official-label">Routed at:</span>
+        <span className="official-value">{requisition.routedAt ? dateLabel(requisition.routedAt) : ''}</span>
       </div>
     </div>
   </OfficialSheet>;

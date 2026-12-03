@@ -185,7 +185,7 @@ export default function ReceivedRequests({
         </tbody>
       </table>
       <p className="mt-3 text-[9pt]">
-        {printRows.length.toLocaleString('en-US')} {scopeLabel} · Generated {dateTimeLabel(generatedAt)} · Supervisor approval sends a request to Procurement.
+        {printRows.length.toLocaleString('en-US')} {scopeLabel} · Generated {dateTimeLabel(generatedAt)} · Requests routed to Procurement after HOD approval appear here.
       </p>
     </section>
 
@@ -313,7 +313,7 @@ export default function ReceivedRequests({
         <RefreshCw size={13} aria-hidden="true" />
         <span>Refreshed <time dateTime={lastRefreshedAt}>{dateTimeLabel(lastRefreshedAt)}</time></span>
       </span>
-      <span>Supervisor approval sends a request to Procurement.</span>
+      <span>Requests routed to Procurement after HOD approval appear here.</span>
     </footer>
   </>;
 }

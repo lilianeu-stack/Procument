@@ -3,6 +3,9 @@ export const PORTALS = {
   SUPERVISOR: 'supervisor',
   REQUESTER: 'requester',
   STOCKKEEPER: 'stockkeeper',
+  FINANCE: 'finance',
+  HOD: 'hod',
+  PETTY_CASH: 'petty-cash',
   // Public, signed-link portal used by Suppliers. It has no staff login.
   SUPPLIER: 'supplier',
   // Public token-link page used by recipients of a requisition form email.
@@ -61,6 +64,37 @@ export const REQUESTER_PAGES = [
   PROFILE_PAGE
 ];
 
+export const FINANCE_PAGES = [
+  'Finance Dashboard',
+  'Payment Requests',
+  'All Documents',
+  'Reports',
+  'Messages',
+  'Notifications',
+  PROFILE_PAGE
+];
+
+export const HOD_PAGES = [
+  'HOD Dashboard',
+  'Requests from Supervisors',
+  'Payment Requests',
+  'Messages',
+  'Notifications',
+  PROFILE_PAGE
+];
+
+export const PETTY_CASH_PAGES = [
+  'Petty Cash Dashboard',
+  'Instructions',
+  'Payment Records',
+  'Ledger',
+  'Reports',
+  'All Documents',
+  'Messages',
+  'Notifications',
+  PROFILE_PAGE
+];
+
 // Procurement uses the Administrator-side shell but only the pages below.
 export const RECEIVED_REQUESTS_PAGE = 'Requests Received from Departments';
 
@@ -108,6 +142,7 @@ export const PROCUREMENT_PAGES = [
 
 // Older notification links may use the longer stock page name.
 const PAGE_ALIASES = {
+  'Department Requests': 'Requests from Supervisors',
   'Department Stock Overview': 'Stock Overview',
   'Department Procurement Requests': 'Procurement Requests',
   [SUPERVISOR_INCOMING_PAGE]: 'Approvals',
@@ -146,17 +181,22 @@ const ROLE_LABELS = {
   approver: 'Approver',
   procurement: 'Procurement Officer',
   finance: 'Finance Officer',
-  committee: 'Committee Member'
+  committee: 'Committee Member',
+  head_of_department: 'Head of Department',
+  petty_cash: 'Petty Cash Officer'
 };
 
 export function portalForRole(role) {
-  if (['admin', 'approver', 'procurement', 'finance', 'committee'].includes(role)) {
+  if (['admin', 'approver', 'procurement', 'committee'].includes(role)) {
     return PORTALS.ADMIN;
   }
   if (role === 'supervisor') return PORTALS.SUPERVISOR;
   // The database still stores the established `requestor` value.
   if (role === 'requestor') return PORTALS.REQUESTER;
   if (role === 'storekeeper') return PORTALS.STOCKKEEPER;
+  if (role === 'finance') return PORTALS.FINANCE;
+  if (role === 'head_of_department') return PORTALS.HOD;
+  if (role === 'petty_cash') return PORTALS.PETTY_CASH;
   return null;
 }
 
@@ -169,6 +209,9 @@ export function defaultPageForPortal(portal) {
   if (portal === PORTALS.SUPERVISOR) return 'Supervisor Dashboard';
   if (portal === PORTALS.REQUESTER) return 'Requester Dashboard';
   if (portal === PORTALS.STOCKKEEPER) return 'Dashboard';
+  if (portal === PORTALS.FINANCE) return 'Finance Dashboard';
+  if (portal === PORTALS.HOD) return 'HOD Dashboard';
+  if (portal === PORTALS.PETTY_CASH) return 'Petty Cash Dashboard';
   if (portal === PORTALS.SUPPLIER) return 'RFQ';
   if (portal === PORTALS.RESPONSE) return 'Response';
   if (portal === PORTALS.COMMITTEE_REVIEW) return 'Review';
@@ -203,6 +246,9 @@ export function canAccessPage(role, page) {
   if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
   if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
   if (portal === PORTALS.STOCKKEEPER) return STOCKKEEPER_PAGES.includes(target);
+  if (portal === PORTALS.FINANCE) return FINANCE_PAGES.includes(target);
+  if (portal === PORTALS.HOD) return HOD_PAGES.includes(target);
+  if (portal === PORTALS.PETTY_CASH) return PETTY_CASH_PAGES.includes(target);
   if (portal === PORTALS.SUPPLIER) return SUPPLIER_PAGES.includes(target);
   if (portal === PORTALS.RESPONSE) return RESPONSE_PAGES.includes(target);
 

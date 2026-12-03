@@ -6,10 +6,11 @@ import Modal from '../ui/Modal.jsx';
 import PageCard from '../ui/PageCard.jsx';
 import StockKeeperRequesters from './StockKeeperRequesters.jsx';
 import {
-  EmptyState, ErrorState, LoadingState, PortalBadge, TableScroll,
+  AttachmentList, EmptyState, ErrorState, LoadingState, PortalBadge, TableScroll,
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { downloadBinary } from '../../utils/attachments.js';
 import { statusLabel, statusTone } from '../../utils/status.js';
 
 const transactionKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -20,13 +21,12 @@ const transactionKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}
 function deriveGroupStatus(group) {
   const issued = group.lines.reduce((sum, line) => sum + Math.max(0, Number(line.issuedQuantity) || 0), 0);
   const remaining = group.lines.reduce((sum, line) => sum + Math.max(0, Number(line.remainingQuantity) || 0), 0);
-  if (group.decision === 'Rejected') return 'Rejected';
+  if (group.decision === 'Rejected') return 'Rejected by Stock Keeper';
   if (group.requisitionStatus === 'Returned to Supervisor') return 'Returned to Supervisor';
-  if (group.requisitionStatus === 'Completed') return 'Completed';
-  if ((group.requestStatus === 'Issued' || remaining === 0) && issued > 0) return 'Issued';
+  if ((group.requestStatus === 'Issued' || remaining === 0) && issued > 0) return 'Fully Issued / Completed';
   if (issued > 0 && remaining > 0) return 'Partially Issued';
-  if (group.decision === 'Accepted') return 'Accepted';
-  if (group.decision === 'Pending') return group.isNew ? 'New Request' : 'Pending Stock Keeper Review';
+  if (group.decision === 'Accepted') return 'Accepted by Stock Keeper';
+  if (group.decision === 'Pending') return 'Forwarded to Stock Keeper';
   return group.decision;
 }
 
@@ -139,33 +139,28 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       reference: group.reference,
       decision: next,
       comments: '',
-      reason: '',
-      lines: group.lines.map((line) => ({
-        storeRequestItemId: line.storeRequestItemId,
-        itemName: line.itemName,
-        sku: line.sku,
-        unit: line.unit,
-        requested: Number(line.remainingQuantity) || 0,
-        available: Number(line.availableBalance) || 0,
-        quantity: String(Math.min(Number(line.remainingQuantity) || 0, Number(line.availableBalance) || 0))
-      }))
+      reason: ''
     });
   }
 
-  function openIssue(line, group) {
+  function openIssue(group) {
     setNotice('');
     setIssue({
-      requestId: Number(line.requestId || group.requestId),
+      requestId: group.requestId,
       reference: group.reference,
-      storeRequestItemId: line.storeRequestItemId,
-      itemId: line.itemId,
-      itemName: line.itemName,
-      unit: line.unit,
-      quantity: String(Math.min(Number(line.remainingQuantity) || 0, Number(line.availableBalance) || 0)),
       date: new Date().toISOString().slice(0, 10),
       receivedBy: group.requester || '',
-      description: '',
-      key: transactionKey()
+      comments: '',
+      key: transactionKey(),
+      lines: group.lines.map((line) => ({
+        storeRequestItemId: line.storeRequestItemId,
+        itemName: line.itemName,
+        unit: line.unit || 'unit',
+        outstanding: Number(line.remainingQuantity) || 0,
+        available: Number(line.availableBalance) || 0,
+        quantity: String(Math.min(Number(line.remainingQuantity) || 0, Number(line.availableBalance) || 0)),
+        remarks: ''
+      }))
     });
   }
 
@@ -194,10 +189,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       const result = await portalApi.decideStockRequest(decision.requestId, {
         decision: decision.decision,
         comments: decision.comments,
-        reason: decision.reason,
-        lines: decision.decision === 'Accepted'
-          ? decision.lines.map((line) => ({ storeRequestItemId: line.storeRequestItemId, quantity: Number(line.quantity) }))
-          : undefined
+        reason: decision.reason
       });
       setNotice(result.message || `${decision.decision} request ${decision.reference}.`);
       setDecision(null);
@@ -215,16 +207,28 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
     setNotice('');
     setError('');
     try {
-      const result = await portalApi.issueStock({
-        storeRequestId: issue.requestId,
-        itemId: issue.itemId,
-        quantity: Number(issue.quantity),
+      const selectedLines = issue.lines.filter((line) => Number(line.quantity) > 0);
+      if (!selectedLines.length) {
+        setError('Enter a quantity to issue for at least one item.');
+        return;
+      }
+      const unissued = issue.lines.some((line) => Number(line.quantity) < line.outstanding);
+      if (unissued && !issue.comments.trim()) {
+        setError('Add a reason for any requested quantities that remain unissued.');
+        return;
+      }
+      const result = await portalApi.issueRequest(issue.requestId, {
+        idempotencyKey: issue.key,
         date: issue.date,
         receivedBy: issue.receivedBy,
-        description: issue.description,
-        idempotencyKey: issue.key
+        comments: issue.comments,
+        lines: selectedLines.map((line) => ({
+          storeRequestItemId: line.storeRequestItemId,
+          quantity: Number(line.quantity),
+          remarks: line.remarks
+        }))
       });
-      setNotice(result.message || `Stock issued for ${issue.itemName}.`);
+      setNotice(`${result.referenceNo || 'Stock-out'} saved. ${result.total || 0} unit(s) issued. ${result.message || ''}`);
       setIssue(null);
       await load();
     } catch (exception) {
@@ -314,17 +318,15 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
                   <td className="px-3 py-3">
                     <div className="flex flex-wrap gap-1.5">
                       <button type="button" onClick={() => loadDetail(group.requestId)} className={secondaryButtonClass()}><Eye size={13} />View</button>
-                      {['New Request', 'Pending Stock Keeper Review'].includes(group.status) && <>
-                        <button type="button" onClick={() => openDecision(group, 'Accepted')} className={primaryButtonClass()}><CheckCircle2 size={13} />Accept</button>
+                      {group.decision === 'Pending' && <>
+                        <button type="button" onClick={() => openDecision(group, 'Accepted')} className={primaryButtonClass()}><CheckCircle2 size={13} />Ndabyemeye (Accept Request)</button>
                         <button type="button" onClick={() => openDecision(group, 'Rejected')} className={secondaryButtonClass()}><XCircle size={13} />Reject</button>
                       </>}
-                      {['Accepted', 'Partially Issued'].includes(group.status) && group.lines
-                        .filter((line) => Number(line.remainingQuantity) > 0 && line.itemId)
-                        .map((line) => <button
-                          key={`issue-${line.storeRequestItemId}`} type="button" onClick={() => openIssue(line, group)} className={secondaryButtonClass()}>
-                          <PackageCheck size={13} />Issue {line.itemName}
-                        </button>)}
-                      {['Accepted', 'Partially Issued'].includes(group.status) && group.lines
+                      {group.decision === 'Accepted' && group.lines.some((line) => Number(line.remainingQuantity) > 0) &&
+                        <button type="button" onClick={() => openIssue(group)} className={primaryButtonClass()}>
+                          <PackageCheck size={13} />Issue Items / Tanga Ibikoresho
+                        </button>}
+                      {group.decision === 'Accepted' && group.lines
                         .filter((line) => Number(line.remainingQuantity) > 0)
                         .map((line) => <button
                           key={`short-${line.storeRequestItemId}`} type="button" onClick={() => openShortage(line, group)} className={secondaryButtonClass()}>
@@ -347,24 +349,50 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
           <p><strong>Submitted:</strong> {dateTimeLabel(detail.request?.submittedAt) || '—'}</p>
           <p><strong>Forwarded:</strong> {dateTimeLabel(detail.request?.forwardedAt) || '—'}</p>
           <p><strong>Routed:</strong> {dateTimeLabel(detail.request?.routedAt) || '—'}</p>
+          <p><strong>Requester:</strong> {detail.request?.requester || '—'}</p>
+          <p><strong>Department:</strong> {detail.request?.department || '—'}</p>
           <p><strong>Supervisor:</strong> {detail.request?.supervisorName || '—'}</p>
+          <p><strong>Supervisor action:</strong> {detail.request?.supervisorDecision || 'Routing only'}</p>
+          <p><strong>Action recorded at:</strong> {dateTimeLabel(detail.request?.supervisorDecisionAt) || '—'}</p>
           <p><strong>Status:</strong> {statusLabel(detail.request?.status || (detail.request?.isNew ? 'New Request' : 'Pending Stock Keeper Review'))}</p>
           <p><strong>Decision:</strong> {detail.request?.stockkeeperDecision || 'Pending'} by {detail.request?.stockkeeperName || '—'}</p>
+          <p><strong>Required by:</strong> {dateLabel(detail.request?.requiredBy) || '—'}</p>
+          <p><strong>Location:</strong> {detail.request?.location || '—'}</p>
+          <p><strong>Budget code:</strong> {detail.request?.budgetCode || '—'}</p>
         </div>
         <p className="rounded-lg border border-subtle bg-white p-3"><strong>Purpose:</strong> {detail.request?.justification || detail.request?.purpose || '—'}</p>
-        {(detail.request?.supervisorComments || detail.request?.stockkeeperComments || detail.request?.rejectionReason) && <div className="rounded-lg border border-subtle bg-white p-3">
+        {(detail.request?.supervisorComments || detail.request?.supervisorNotes || detail.request?.stockkeeperComments || detail.request?.rejectionReason) && <div className="rounded-lg border border-subtle bg-white p-3">
           {detail.request?.supervisorComments && <p><strong>Supervisor comments:</strong> {detail.request.supervisorComments}</p>}
+          {detail.request?.supervisorNotes && <p className="mt-1"><strong>Supervisor routing note:</strong> {detail.request.supervisorNotes}</p>}
           {detail.request?.stockkeeperComments && <p className="mt-1"><strong>Stock Keeper comments:</strong> {detail.request.stockkeeperComments}</p>}
           {detail.request?.rejectionReason && <p className="mt-1"><strong>Rejection reason:</strong> {detail.request.rejectionReason}</p>}
         </div>}
+        {detail.request?.supervisorSignature && <div className="rounded-lg border border-subtle bg-white p-3">
+          <h3 className="mb-2 font-bold">Historical Supervisor signature</h3>
+          <img src={detail.request.supervisorSignature} alt={`Historical signature by ${detail.request.supervisorName || 'Supervisor'}`}
+            className="max-h-24 max-w-56 object-contain" />
+        </div>}
+        <div className="rounded-lg border border-subtle bg-white p-3">
+          <h3 className="mb-2 font-bold">Original request attachments</h3>
+          <AttachmentList
+            attachments={detail.attachments || []}
+            downloadPath={(attachmentId, fileName) => downloadBinary(
+              `/portal/stockkeeper/routed-requests/${detail.request.id}/attachments/${attachmentId}`,
+              fileName
+            )}
+            onError={setError}
+          />
+        </div>
         <TableScroll minWidth={680}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Item', 'Requested', 'Authorized', 'Issued', 'Available'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
+              <tr>{['Item', 'Description', 'Remarks', 'Requested', 'Authorized', 'Issued', 'Available'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
               {(detail.items || []).map((line) => <tr key={line.id}>
                 <td className="px-2 py-2 font-bold">{line.itemName}</td>
+                <td className="px-2 py-2">{line.description || '—'}</td>
+                <td className="px-2 py-2">{line.remarks || '—'}</td>
                 <td className="px-2 py-2">{line.requestedQuantity}</td>
                 <td className="px-2 py-2">{line.authorizedQuantity ?? line.requestedQuantity}</td>
                 <td className="px-2 py-2">{line.issuedQuantity}</td>
@@ -384,29 +412,9 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       <form onSubmit={submitDecision} className="space-y-3 text-xs text-black">
         <p className="rounded-lg border border-brand bg-white p-3">
           {decision.decision === 'Accepted'
-            ? 'Confirm the quantity that can be supplied. Acceptance only authorizes preparation; stock is reduced only in Stock Out.'
+            ? 'Acceptance means you agree to process the request. It does not reserve stock or record an issue; stock changes only after the physical handover is confirmed.'
             : 'Rejecting returns the request to the Supervisor. The original request and routing history remain unchanged.'}
         </p>
-        {decision.decision === 'Accepted' && <TableScroll minWidth={620}>
-          <table className="w-full text-left text-xs">
-            <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Item', 'Code', 'Outstanding', 'Available', 'Authorized quantity'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
-            </thead>
-            <tbody className="divide-y">
-              {decision.lines.map((line, index) => <tr key={line.storeRequestItemId}>
-                <td className="px-2 py-2 font-bold">{line.itemName}</td>
-                <td className="px-2 py-2">{line.sku || '—'}</td>
-                <td className="px-2 py-2">{line.requested}</td>
-                <td className="px-2 py-2">{line.available}</td>
-                <td className="px-2 py-2"><input type="number" min="0" max={Math.min(line.requested, line.available)} required
-                  value={line.quantity} onChange={(event) => setDecision({
-                    ...decision,
-                    lines: decision.lines.map((item, itemIndex) => itemIndex === index ? { ...line, quantity: event.target.value } : item)
-                  })} className="field h-9 w-28" /></td>
-              </tr>)}
-            </tbody>
-          </table>
-        </TableScroll>}
         {decision.decision === 'Rejected' && <label className="block font-bold">Rejection reason
           <textarea rows="3" required value={decision.reason} onChange={(event) => setDecision({ ...decision, reason: event.target.value })}
             className="field h-auto py-2" />
@@ -418,31 +426,57 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setDecision(null)} className={secondaryButtonClass()}>Cancel</button>
           <button type="submit" disabled={busy} className={primaryButtonClass()}>
-            <ClipboardCheck size={14} />{busy ? 'Saving…' : `Confirm ${decision.decision.toLowerCase()}`}
+            <ClipboardCheck size={14} />{busy ? 'Saving…' : decision.decision === 'Accepted' ? 'Confirm Ndabyemeye' : 'Confirm rejection'}
           </button>
         </div>
       </form>
     </Modal>}
 
-    {issue && <Modal title={`Issue stock · ${issue.itemName}`} size="md" onClose={() => setIssue(null)}>
+    {issue && <Modal title={`Issue Items · ${issue.reference}`} size="xl" onClose={() => setIssue(null)}>
       <form onSubmit={submitIssue} className="space-y-3 text-xs text-black">
-        <p>Request {issue.reference} · {issue.unit || 'unit'}</p>
-        <label className="block font-bold">Quantity to issue
-          <input type="number" min="1" max={Math.max(1, Math.min(Number(issue.quantity) || 0, 100000))} required value={issue.quantity}
-            onChange={(event) => setIssue({ ...issue, quantity: event.target.value })} className="field" />
+        <p className="rounded-lg border border-subtle bg-white p-3">Request {issue.reference}. Confirm only the quantities physically handed over. Stock changes after confirmation.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block font-bold">Issue date
+            <input type="date" required value={issue.date} onChange={(event) => setIssue({ ...issue, date: event.target.value })} className="field" />
+          </label>
+          <label className="block font-bold">Received by
+            <input required value={issue.receivedBy} onChange={(event) => setIssue({ ...issue, receivedBy: event.target.value })} className="field" />
+          </label>
+        </div>
+        <TableScroll minWidth={900}>
+          <table className="w-full text-left text-xs">
+            <thead className="bg-white text-[10px] uppercase text-black">
+              <tr>{['Item', 'Requested / Outstanding', 'Available Stock', 'Quantity to Issue', 'Unit', 'Remarks'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y">
+              {issue.lines.map((line, index) => <tr key={line.storeRequestItemId}>
+                <td className="px-2 py-2 font-bold">{line.itemName}</td>
+                <td className="px-2 py-2">{line.outstanding}</td>
+                <td className="px-2 py-2">{line.available}</td>
+                <td className="px-2 py-2"><input type="number" min="0" max={Math.min(line.outstanding, line.available)}
+                  required value={line.quantity} onChange={(event) => setIssue({
+                    ...issue,
+                    lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, quantity: event.target.value } : item)
+                  })} className="field h-9 w-24" /></td>
+                <td className="px-2 py-2">{line.unit}</td>
+                <td className="px-2 py-2"><input value={line.remarks} onChange={(event) => setIssue({
+                  ...issue,
+                  lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, remarks: event.target.value } : item)
+                })} className="field h-9 min-w-32" /></td>
+              </tr>)}
+            </tbody>
+          </table>
+        </TableScroll>
+        <label className="block font-bold">Reason for quantities not issued
+          <textarea rows="2" value={issue.comments} onChange={(event) => setIssue({ ...issue, comments: event.target.value })} className="field h-auto py-2" />
         </label>
-        <label className="block font-bold">Issue date
-          <input type="date" required value={issue.date} onChange={(event) => setIssue({ ...issue, date: event.target.value })} className="field" />
-        </label>
-        <label className="block font-bold">Received by
-          <input required value={issue.receivedBy} onChange={(event) => setIssue({ ...issue, receivedBy: event.target.value })} className="field" />
-        </label>
-        <label className="block font-bold">Bin Card description
-          <textarea rows="2" value={issue.description} onChange={(event) => setIssue({ ...issue, description: event.target.value })} className="field h-auto py-2" />
-        </label>
+        <div className="rounded-lg border border-subtle bg-white p-3">
+          <strong>Items to issue:</strong> {issue.lines.filter((line) => Number(line.quantity) > 0)
+            .map((line) => `${line.itemName}: ${line.quantity} ${line.unit}`).join('; ') || 'None'}
+        </div>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setIssue(null)} className={secondaryButtonClass()}>Cancel</button>
-          <button type="submit" disabled={busy} className={primaryButtonClass()}><PackageCheck size={14} />{busy ? 'Recording…' : 'Record physical issue'}</button>
+          <button type="submit" disabled={busy} className={primaryButtonClass()}><PackageCheck size={14} />{busy ? 'Recording…' : 'Confirm Items Issued / Emeza ko Ibikoresho Byatanzwe'}</button>
         </div>
       </form>
     </Modal>}

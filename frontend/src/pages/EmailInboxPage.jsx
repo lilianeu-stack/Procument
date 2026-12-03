@@ -179,6 +179,10 @@ export default function EmailInboxPage({ actions, query = {} }) {
       {!status?.connected && status?.missing?.length > 0 && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black">
         Configure these backend variables before connecting: {status.missing.join(', ')}.
       </p>}
+      {status?.redirectUri && <p className="mt-3 rounded-lg border bg-slate-50 px-3 py-2 text-xs text-black">
+        Google OAuth callback (register this exact URI in Google Cloud Console):
+        <code className="mt-1 block break-all font-mono">{status.redirectUri}</code>
+      </p>}
       {status?.connectionMismatch && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black">
         The saved Google connection belongs to a different mailbox. Reconnect using the configured mailbox to sync it.
       </p>}

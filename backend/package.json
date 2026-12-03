@@ -9,6 +9,7 @@
     "create-admin": "node src/scripts/create-admin.js",
     "migrate:rbac": "node src/scripts/migrate-rbac.js",
     "admin:reset-password": "node src/scripts/reset-admin-password.js",
+    "google:rotate-token-key": "node src/scripts/rotate-google-token-key.js",
     "test": "node --test --test-concurrency=1"
   },
   "dependencies": {

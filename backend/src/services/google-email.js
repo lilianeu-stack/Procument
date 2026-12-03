@@ -10,6 +10,7 @@ import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/r
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_API_URL = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const LOCAL_GOOGLE_REDIRECT_URI = 'http://localhost:4000/api/email/google/callback';
 const GOOGLE_SCOPES = [
   'openid',
   'email',
@@ -24,10 +25,85 @@ function env(name) {
   return String(process.env[name] || '').trim();
 }
 
+function parseEncryptionKey(value) {
+  const keyValue = String(value || '').trim();
+  if (!/^[\da-f]{64}$/i.test(keyValue)) return null;
+  return Buffer.from(keyValue, 'hex');
+}
+
 function encryptionKey() {
-  const value = env('GOOGLE_TOKEN_ENCRYPTION_KEY');
-  if (!/^[\da-f]{64}$/i.test(value)) return null;
-  return Buffer.from(value, 'hex');
+  return parseEncryptionKey(env('GOOGLE_TOKEN_ENCRYPTION_KEY'));
+}
+
+function encryptWithKey(token, key) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+  return {
+    ciphertext: ciphertext.toString('base64'),
+    iv: iv.toString('hex'),
+    tag: cipher.getAuthTag().toString('hex')
+  };
+}
+
+function decryptWithKey(ciphertext, iv, tag, key) {
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
+  decipher.setAuthTag(Buffer.from(tag, 'hex'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(ciphertext, 'base64')),
+    decipher.final()
+  ]).toString('utf8');
+}
+
+export async function migrateGoogleRefreshTokenKey(previousKeyValue = env('GOOGLE_TOKEN_ENCRYPTION_KEY_PREVIOUS')) {
+  const activeKey = encryptionKey();
+  const previousKey = parseEncryptionKey(previousKeyValue);
+  if (!activeKey) throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be 64 hexadecimal characters.');
+  if (!previousKey) throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY_PREVIOUS must be 64 hexadecimal characters.');
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[saved]] = await connection.execute(
+      `SELECT refresh_token AS refreshToken, token_iv AS tokenIv, token_tag AS tokenTag
+       FROM google_email_connection WHERE id = 1 FOR UPDATE`
+    );
+    if (!saved) {
+      await connection.commit();
+      return false;
+    }
+
+    let activeKeyWorks = false;
+    try {
+      decryptWithKey(saved.refreshToken, saved.tokenIv, saved.tokenTag, activeKey);
+      activeKeyWorks = true;
+    } catch {
+      activeKeyWorks = false;
+    }
+    if (activeKeyWorks) {
+      await connection.commit();
+      return false;
+    }
+    let refreshToken;
+    try {
+      refreshToken = decryptWithKey(saved.refreshToken, saved.tokenIv, saved.tokenTag, previousKey);
+    } catch {
+      throw new Error('The saved Google token could not be decrypted with either configured key. No data was changed.');
+    }
+    const encrypted = encryptWithKey(refreshToken, activeKey);
+    await connection.execute(
+      `UPDATE google_email_connection
+       SET refresh_token = ?, token_iv = ?, token_tag = ? WHERE id = 1`,
+      [encrypted.ciphertext, encrypted.iv, encrypted.tag]
+    );
+    await connection.commit();
+    return true;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
 function googleConfig() {
@@ -35,13 +111,18 @@ function googleConfig() {
   const clientId = env('GOOGLE_OAUTH_CLIENT_ID');
   const clientSecret = env('GOOGLE_OAUTH_CLIENT_SECRET');
   const mailbox = normalizeEmail(env('GOOGLE_MAILBOX'));
-  const redirectUri = env('GOOGLE_OAUTH_REDIRECT_URI') || 'http://localhost:4000/api/email/google/callback';
+  const publicUrlFile = env('PUBLIC_BASE_URL_FILE');
+  const publicBaseUrl = publicUrlFile ? emailConfigStatus().appBaseUrl : '';
+  const redirectUri = publicUrlFile
+    ? (publicBaseUrl ? `${publicBaseUrl.replace(/\/+$/, '')}/api/email/google/callback` : '')
+    : env('GOOGLE_OAUTH_REDIRECT_URI') || LOCAL_GOOGLE_REDIRECT_URI;
+  const httpsRequired = process.env.NODE_ENV === 'production' || Boolean(publicUrlFile);
   let validRedirect = false;
   try {
     const url = new URL(redirectUri);
     validRedirect = ['http:', 'https:'].includes(url.protocol) &&
       url.pathname === '/api/email/google/callback' && !url.search && !url.hash &&
-      (process.env.NODE_ENV !== 'production' || url.protocol === 'https:');
+      (!httpsRequired || url.protocol === 'https:');
   } catch {
     validRedirect = false;
   }
@@ -101,25 +182,13 @@ export function buildGoogleAuthorizationUrl(state) {
 export function encryptRefreshToken(token) {
   const key = encryptionKey();
   if (!key) throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be 64 hexadecimal characters.');
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
-  return {
-    ciphertext: ciphertext.toString('base64'),
-    iv: iv.toString('hex'),
-    tag: cipher.getAuthTag().toString('hex')
-  };
+  return encryptWithKey(token, key);
 }
 
 export function decryptRefreshToken(ciphertext, iv, tag) {
   const key = encryptionKey();
   if (!key) throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be 64 hexadecimal characters.');
-  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
-  decipher.setAuthTag(Buffer.from(tag, 'hex'));
-  return Buffer.concat([
-    decipher.update(Buffer.from(ciphertext, 'base64')),
-    decipher.final()
-  ]).toString('utf8');
+  return decryptWithKey(ciphertext, iv, tag, key);
 }
 
 async function postForm(url, fields) {

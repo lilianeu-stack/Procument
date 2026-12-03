@@ -50,12 +50,12 @@ test('message composers open as popups instead of inline forms', () => {
   assert.doesNotMatch(messages, /className="space-y-3 border-t border-subtle p-4"/);
 });
 
-test('supervisor decisions open in a popup instead of inline row forms', () => {
+test('supervisor review opens request details without approval or rejection controls', () => {
   const approvals = read('../src/components/portals/SupervisorApprovals.jsx');
 
-  assert.match(approvals, /import Modal from '\.\.\/ui\/Modal\.jsx'/);
-  assert.match(approvals, /const activeRequest = pending\.find/);
-  assert.match(approvals, /<Modal\s+title=\{`Decision · \$\{requisitionDisplayReference\(activeRequest\)\}`\}/);
-  assert.match(approvals, /confirm\(activeRequest\)/);
-  assert.doesNotMatch(approvals, /Confirm \{decision\}/);
+  assert.match(approvals, /import RequestDetail from '\.\/RequestDetail\.jsx'/);
+  assert.match(approvals, /navigate\(PAGE, \{ \.\.\.query, request: request\.id \}\)/);
+  assert.match(approvals, /<RequestDetail/);
+  assert.match(approvals, /Review and route/);
+  assert.doesNotMatch(approvals, /import Modal|Confirm \{decision\}|Approve request|Reject request/);
 });

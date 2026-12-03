@@ -5,8 +5,15 @@
 export const STATUS_LABELS = {
   Draft: 'Draft',
   Submitted: 'Submitted',
-  'Pending Supervisor Approval': 'Pending Supervisor Approval',
+  'Pending Supervisor Review': 'Pending Supervisor Review',
+  'Pending Supervisor Approval': 'Pending Supervisor Review',
   'Information Required': 'Information Required',
+  'Forwarded to Head of Department': 'Forwarded to Head of Department',
+  'Pending HOD Review': 'Pending HOD Review',
+  'Returned by HOD for Clarification': 'Returned by HOD for Clarification',
+  'HOD Approved - Sent to Procurement': 'HOD Approved - Sent to Procurement',
+  'HOD Approved - Sent to Finance': 'HOD Approved - Sent to Finance',
+  'HOD Rejected': 'HOD Rejected',
   'Approved by Supervisor': 'Approved by Supervisor',
   'Rejected by Supervisor': 'Rejected by Supervisor',
   'Forwarded to Procurement': 'Forwarded to Procurement',
@@ -19,6 +26,7 @@ export const STATUS_LABELS = {
   // Legacy / generic values still used outside the portals.
   Pending: 'Pending',
   Approved: 'Approved',
+  Accepted: 'Accepted',
   Rejected: 'Rejected',
   'In procurement': 'In procurement',
   'Pending approval': 'Pending approval',
@@ -27,9 +35,11 @@ export const STATUS_LABELS = {
   // decision and physical issue history, not stored over the Supervisor's status.
   'New Request': 'New Request',
   'Pending Stock Keeper Review': 'Pending Stock Keeper Review',
-  Accepted: 'Accepted',
-  Rejected: 'Rejected',
+  'Forwarded to Stock Keeper': 'Forwarded to Stock Keeper',
+  'Accepted by Stock Keeper': 'Accepted by Stock Keeper',
+  'Rejected by Stock Keeper': 'Rejected by Stock Keeper',
   'Partially Issued': 'Partially Issued',
+  'Fully Issued / Completed': 'Fully Issued / Completed',
   'Returned to Supervisor': 'Returned to Supervisor',
   Paid: 'Paid',
   Issued: 'Issued',
@@ -44,8 +54,15 @@ export const STATUS_LABELS = {
 export const STATUS_TONES = {
   Draft: 'slate',
   Submitted: 'blue',
+  'Pending Supervisor Review': 'amber',
   'Pending Supervisor Approval': 'amber',
   'Information Required': 'orange',
+  'Forwarded to Head of Department': 'indigo',
+  'Pending HOD Review': 'amber',
+  'Returned by HOD for Clarification': 'orange',
+  'HOD Approved - Sent to Procurement': 'emerald',
+  'HOD Approved - Sent to Finance': 'emerald',
+  'HOD Rejected': 'red',
   'Approved by Supervisor': 'emerald',
   'Rejected by Supervisor': 'red',
   'Forwarded to Procurement': 'indigo',
@@ -57,15 +74,18 @@ export const STATUS_TONES = {
   Cancelled: 'slate',
   Pending: 'amber',
   Approved: 'emerald',
+  Accepted: 'emerald',
   Rejected: 'red',
   'In procurement': 'indigo',
   'Pending approval': 'amber',
   'Low stock': 'amber',
   'New Request': 'blue',
   'Pending Stock Keeper Review': 'amber',
-  Accepted: 'emerald',
-  Rejected: 'red',
+  'Forwarded to Stock Keeper': 'blue',
+  'Accepted by Stock Keeper': 'emerald',
+  'Rejected by Stock Keeper': 'red',
   'Partially Issued': 'orange',
+  'Fully Issued / Completed': 'emerald',
   'Returned to Supervisor': 'rose',
   Paid: 'emerald',
   Issued: 'indigo',
@@ -102,15 +122,26 @@ export function badgeTone(tone) {
   return BADGE_TONES[tone] || BADGE_TONES.slate;
 }
 
-export const SUPERVISOR_PENDING = 'Pending Supervisor Approval';
-export const APPROVED_STATUSES = ['Approved by Supervisor', 'Forwarded to Procurement'];
+export const SUPERVISOR_PENDING = 'Pending Supervisor Review';
+export const APPROVED_STATUSES = [
+  'HOD Approved - Sent to Procurement', 'HOD Approved - Sent to Finance',
+  'Approved by Supervisor', 'Forwarded to Procurement'
+];
 export const APPROVED_STATUS_FILTER = APPROVED_STATUSES.join(',');
+export const REJECTED_STATUS_FILTER = 'HOD Rejected,Rejected by Supervisor';
 
 export const REQUEST_STATUS_OPTIONS = [
   'Draft',
   'Submitted',
+  'Pending Supervisor Review',
   'Pending Supervisor Approval',
   'Information Required',
+  'Forwarded to Head of Department',
+  'Pending HOD Review',
+  'Returned by HOD for Clarification',
+  'HOD Approved - Sent to Procurement',
+  'HOD Approved - Sent to Finance',
+  'HOD Rejected',
   'Approved by Supervisor',
   'Rejected by Supervisor',
   'Forwarded to Procurement',
@@ -125,10 +156,10 @@ export const REQUEST_STATUS_OPTIONS = [
 // Map human-friendly query values to the exact values the API expects.
 const STATUS_ALIASES = {
   all: '',
-  pending: SUPERVISOR_PENDING,
+  pending: `${SUPERVISOR_PENDING},Pending Supervisor Approval`,
   information: 'Information Required',
-  approved: 'Approved by Supervisor',
-  rejected: 'Rejected by Supervisor',
+  approved: APPROVED_STATUS_FILTER,
+  rejected: REJECTED_STATUS_FILTER,
   forwarded: 'Forwarded to Procurement',
   review: 'Under Procurement Review',
   completed: 'Completed',
@@ -150,7 +181,7 @@ export function normalizeStatus(value) {
 }
 
 export function isPendingApproval(status) {
-  return status === SUPERVISOR_PENDING;
+  return status === SUPERVISOR_PENDING || status === 'Pending Supervisor Approval';
 }
 
 export function isDraft(status) {

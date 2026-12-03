@@ -146,10 +146,17 @@ test('profile page removes its heading while preserving profile sections', () =>
 });
 
 test('logout clears the token before restoring the unauthenticated view', () => {
-  const logout = app.match(/function logout\(\) \{[\s\S]*?\n  \}/)?.[0] || '';
+  const logout = app.match(/const logout = useCallback\(\(\) => \{[\s\S]*?\n  \}, \[\]\);/)?.[0] || '';
   assert.match(logout, /localStorage\.removeItem\('pims-token'\)/);
   assert.match(logout, /setUser\(null\)/);
   assert.match(logout, /setRoute\(\{ portal: null/);
   assert.match(logout, /history\.replaceState/);
   assert.ok(logout.indexOf("removeItem('pims-token')") < logout.indexOf('setUser(null)'));
+});
+
+test('expired API sessions return the user to login and explain the required action', () => {
+  assert.match(app, /setApiAuthExpiredHandler\(\(\) => \{\s*logout\(\)/);
+  assert.match(app, /title: 'Session expired'/);
+  assert.match(app, /Sign in again to continue\./);
+  assert.match(app, /return \(\) => setApiAuthExpiredHandler\(null\)/);
 });

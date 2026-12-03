@@ -57,8 +57,24 @@ async function invitedRfq(token) {
   let identity = parseRfqToken(token);
   if (!identity) identity = await recoverLegacyRfqToken(token);
   if (!identity) return { error: 404, message: 'This quotation link is invalid or has expired.' };
+  const tokenHash = hashRfqToken(token);
+  const [[link]] = await pool.execute(
+    `SELECT rfq_id AS rfqId, supplier_id AS supplierId, revoked_at AS revokedAt,
+        (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()) AS expired
+       FROM rfq_link_tokens WHERE token_hash = ? LIMIT 1`,
+    [tokenHash]
+  );
+  if (!link || Number(link.rfqId) !== identity.rfqId || Number(link.supplierId) !== identity.supplierId) {
+    return { error: 404, message: 'This quotation link is invalid or has expired.' };
+  }
+  if (link.revokedAt) {
+    return { error: 410, message: 'This quotation link has been revoked. Contact Procurement for a replacement link.' };
+  }
+  if (Number(link.expired)) {
+    return { error: 410, message: 'This quotation link has expired. Contact Procurement for a replacement link.' };
+  }
   const [rows] = await pool.execute(
-    `SELECT f.id, f.reference, f.due_date AS dueDate, f.status,
+    `SELECT f.id, f.reference, f.created_at AS createdAt, f.due_date AS dueDate, f.status,
        f.instructions, f.terms, f.message,
        f.sender_name AS senderName, f.sender_signature AS senderSignature,
        r.id AS requisitionId, r.reference AS requisitionReference, r.title,
@@ -93,7 +109,8 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
       [rfq.requisitionId]
     );
     const [quotations] = await pool.execute(
-      `SELECT id, amount, delivery_days AS deliveryDays, notes, submitted_at AS submittedAt
+      `SELECT id, amount, delivery_days AS deliveryDays, validity_days AS validityDays,
+          notes, submitted_at AS submittedAt
        FROM quotations WHERE rfq_id = ? AND supplier_id = ?`,
       [rfq.id, identity.supplierId]
     );
@@ -110,6 +127,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
         id: undefined,
         amount: Number(quotation.amount) || 0,
         deliveryDays: Number(quotation.deliveryDays) || null,
+        validityDays: Number(quotation.validityDays) || null,
         items: quotedItems.map((item) => ({
           ...item,
           requisitionItemId: Number(item.requisitionItemId),
@@ -121,6 +139,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
     return res.json({
       rfq: {
         reference: rfq.reference,
+        createdAt: rfq.createdAt,
         dueDate: rfq.dueDate,
         status: rfq.status,
         instructions: rfq.instructions || '',
@@ -154,9 +173,14 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
       return res.status(400).json({ message: 'Submit a unit price for every requested item.' });
     }
     const deliveryDays = req.body.deliveryDays === undefined ? 0 : Number(req.body.deliveryDays);
+    const validityDays = req.body.validityDays === undefined || req.body.validityDays === null || req.body.validityDays === ''
+      ? null : Number(req.body.validityDays);
     const notes = String(req.body.notes || '').trim().slice(0, 2000);
-    if (!Number.isInteger(deliveryDays) || deliveryDays < 0) {
+    if (!Number.isInteger(deliveryDays) || deliveryDays < 1) {
       return res.status(400).json({ message: 'Enter a delivery time of at least one day.' });
+    }
+    if (validityDays !== null && (!Number.isInteger(validityDays) || validityDays < 1 || validityDays > 3650)) {
+      return res.status(400).json({ message: 'Enter a quotation validity between 1 and 3650 days.' });
     }
 
     let pricedItems = [];
@@ -223,9 +247,9 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
       }
       const [insertedQuote] = await connection.execute(
         `INSERT INTO quotations
-           (rfq_id, supplier_id, amount, delivery_days, notes, submitted_at)
-         VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
-        [rfq.id, identity.supplierId, quoteAmount, deliveryDays, notes || null]
+           (rfq_id, supplier_id, amount, delivery_days, validity_days, notes, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+        [rfq.id, identity.supplierId, quoteAmount, deliveryDays, validityDays, notes || null]
       );
       for (const item of pricedItems) {
         await connection.execute(
@@ -250,7 +274,10 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
     await markRfqLinkOpened(rfq.id, identity.supplierId);
     await writeAudit(
       pool, null, 'submitted', 'quotation', rfq.id,
-      { rfqReference: rfq.reference, supplierId: identity.supplierId, supplierName: rfq.supplierName, amount: quoteAmount, deliveryDays }
+      {
+        rfqReference: rfq.reference, supplierId: identity.supplierId,
+        supplierName: rfq.supplierName, amount: quoteAmount, deliveryDays, validityDays
+      }
     );
     await createNotification(
       pool, null, 'Supplier quotation received',

@@ -44,8 +44,8 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
 
   const cards = [
     { label: 'Active Requesters', value: stats.requesters ?? department.requesterCount ?? '—', note: 'In your Department', icon: UsersRound, tone: 'emerald', page: 'Requesters' },
-    { label: 'Pending approvals', value: stats.pending ?? '—', note: 'Awaiting your decision', icon: ClipboardCheck, tone: 'amber', page: 'Approvals' },
-    { label: 'Forwarded', value: stats.forwarded ?? '—', note: 'Sent to Procurement', icon: ClipboardList, tone: 'indigo', page: 'Procurement Requests' },
+    { label: 'Pending review', value: stats.pending ?? '—', note: 'Awaiting your routing action', icon: ClipboardCheck, tone: 'amber', page: 'Approvals' },
+    { label: 'Routed requests', value: stats.forwarded ?? '—', note: 'Sent to Stock Keeper or HOD', icon: ClipboardList, tone: 'indigo', page: 'Procurement Requests' },
     { label: 'Stock items', value: stats.stockItems ?? '—', note: `${stats.lowStock ?? 0} low · ${stats.outOfStock ?? 0} out`, icon: Boxes, tone: 'blue', page: 'Stock Overview' }
   ];
 
@@ -93,7 +93,7 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
     <PageHeader
       eyebrow="Department overview"
       title={department.name || 'Your Department'}
-      description="A live snapshot of request activity, approval workload and stock in your Department."
+      description="A live snapshot of request activity, routing workload and stock in your Department."
       actions={<button type="button" onClick={() => navigate('Procurement Requests')} className={secondaryButtonClass()}>
         All requests <ArrowRight size={14} />
       </button>}
@@ -164,7 +164,7 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
         <PageCard title="Quick links" description="Jump straight to the work you need to do.">
           <div className="grid gap-2 p-5 sm:grid-cols-2">
             {[
-              { label: 'Approvals', icon: ClipboardCheck, page: 'Approvals' },
+              { label: 'Review Requests', icon: ClipboardCheck, page: 'Approvals' },
               { label: 'Department requests', icon: ClipboardList, page: 'Procurement Requests' },
               { label: 'My Department', icon: Building2, page: 'My Department' },
               { label: 'Department messages', icon: MessageSquare, page: 'Department Messages' }

@@ -10,7 +10,7 @@ import { clearSettingsCache, getSettings, saveSettings, SETTINGS_DEFAULTS } from
 
 const router = Router();
 const ROLES = USER_ROLES;
-const DEPARTMENT_ASSIGNED_ROLES = ['supervisor', 'requestor', 'storekeeper'];
+const DEPARTMENT_ASSIGNED_ROLES = ['supervisor', 'requestor', 'storekeeper', 'head_of_department'];
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_ROWS = 500;
 const SLUG_PATTERN = /^[a-z][a-z0-9_]{1,99}$/;
@@ -428,7 +428,8 @@ function wantsReplacement(value) {
 
 function departmentAssignmentError(role, departmentId, active = true) {
   if (active && DEPARTMENT_ASSIGNED_ROLES.includes(role) && !departmentId) {
-    const label = role === 'supervisor' ? 'A Supervisor' : role === 'requestor' ? 'A Requester' : 'A Stock Keeper';
+    const label = role === 'supervisor' ? 'A Supervisor' : role === 'requestor' ? 'A Requester'
+      : role === 'head_of_department' ? 'A Head of Department' : 'A Stock Keeper';
     return `${label} must be assigned to a Department.`;
   }
   return null;
@@ -1026,7 +1027,7 @@ async function validateBulkUsers(rows, connection) {
     if (!ROLES.includes(role)) errors.push('Invalid role');
     if (!department) errors.push('Invalid department');
     if (DEPARTMENT_ASSIGNED_ROLES.includes(role) && !department) {
-      errors.push('A Supervisor or Requester must have a Department');
+      errors.push('A Supervisor, Requester, Stock Keeper, or Head of Department must have a Department');
     }
     if (role === 'supervisor' && department) {
       const existing = supervisors.find((item) => Number(item.departmentId) === department.id);

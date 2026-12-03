@@ -105,18 +105,7 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
       continue;
     }
 
-    await pool.execute(
-      "UPDATE rfq_email_deliveries SET status = 'Sending', error_details = NULL, updated_at = UTC_TIMESTAMP() WHERE id = ?",
-      [delivery.id]
-    );
-
     const token = createRfqToken(delivery.rfqId, delivery.supplierId);
-    await pool.execute(
-      `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE rfq_id = VALUES(rfq_id), supplier_id = VALUES(supplier_id)`,
-      [hashRfqToken(token), delivery.rfqId, delivery.supplierId]
-    );
     const message = buildRfqEmail({
       supplierName: delivery.supplierName,
       requisitionDisplayReference: supplierRequisitionDisplayReference(delivery),
@@ -130,8 +119,24 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
       senderSignature: delivery.senderSignature || null,
       rawToken: token
     });
+    await pool.execute(
+      `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id, expires_at)
+       SELECT ?, id, ?, due_date FROM rfqs WHERE id = ?`,
+      [hashRfqToken(token), delivery.supplierId, delivery.rfqId]
+    );
+    await pool.execute(
+      "UPDATE rfq_email_deliveries SET status = 'Sending', error_details = NULL, updated_at = UTC_TIMESTAMP() WHERE id = ?",
+      [delivery.id]
+    );
     const result = await sendEmail({ ...message, to: delivery.recipientEmail }, transport);
 
+    if (result.ok) {
+      await pool.execute(
+        `UPDATE rfq_link_tokens SET revoked_at = UTC_TIMESTAMP()
+         WHERE rfq_id = ? AND supplier_id = ? AND token_hash <> ? AND revoked_at IS NULL`,
+        [delivery.rfqId, delivery.supplierId, hashRfqToken(token)]
+      );
+    }
     await pool.execute(
       `UPDATE rfq_email_deliveries
          SET status = ?, attempts = attempts + 1,
@@ -201,7 +206,18 @@ export async function listRfqDeliveries(rfqId) {
        d.provider_response AS providerResponse, d.error_details AS errorDetails,
        d.sent_at AS sentAt, d.accepted_at AS acceptedAt,
        d.delivered_at AS deliveredAt, d.bounced_at AS bouncedAt, d.opened_at AS openedAt,
-       d.created_at AS createdAt, d.updated_at AS updatedAt
+       d.created_at AS createdAt, d.updated_at AS updatedAt,
+       (SELECT CASE
+          WHEN SUM(t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())) > 0 THEN 'Active'
+          WHEN SUM(t.revoked_at IS NOT NULL) > 0 THEN 'Revoked'
+          WHEN COUNT(*) > 0 THEN 'Expired'
+          ELSE NULL
+        END
+        FROM rfq_link_tokens t
+        WHERE t.rfq_id = d.rfq_id AND t.supplier_id = d.supplier_id) AS linkStatus,
+       (SELECT t.expires_at FROM rfq_link_tokens t
+        WHERE t.rfq_id = d.rfq_id AND t.supplier_id = d.supplier_id
+        ORDER BY t.created_at DESC LIMIT 1) AS linkExpiresAt
      FROM rfq_email_deliveries d
      JOIN suppliers s ON s.id = d.supplier_id
      WHERE d.rfq_id = ?

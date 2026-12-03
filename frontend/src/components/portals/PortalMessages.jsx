@@ -99,13 +99,17 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
   useEffect(() => { loadInbox(); }, [loadInbox]);
 
   useEffect(() => {
+    if (!['supervisor', 'requester'].includes(portal)) {
+      setRequestOptions([]);
+      return undefined;
+    }
     let active = true;
     const getter = isSupervisor ? portalApi.getSupervisorRequests : portalApi.getRequesterRequests;
     getter({ page: 1, limit: 100, status: '' })
       .then((response) => { if (active) setRequestOptions(response.requisitions || []); })
       .catch(() => { if (active) setRequestOptions([]); });
     return () => { active = false; };
-  }, [portalApi, isSupervisor]);
+  }, [portalApi, isSupervisor, portal]);
 
   useEffect(() => {
     if (query.userId && Number(query.userId) !== selectedId) setSelectedId(Number(query.userId));
@@ -121,7 +125,7 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
     if (!selectedId) { setThread(null); return; }
     setThreadLoading(true); setThreadError('');
     try {
-      const response = await portalApi.getThread(selectedId);
+      const response = await portalApi.getThread({ userId: selectedId });
       setThread(response);
       await loadInbox();
     } catch (exception) {
@@ -184,6 +188,9 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
         recipientId: selectedId,
         body: body.trim(),
         requisitionId: relatedRequest ? Number(relatedRequest) : undefined,
+        referenceType: query.referenceType || undefined,
+        referenceId: query.referenceId ? Number(query.referenceId) : undefined,
+        referenceLabel: query.referenceLabel || undefined,
         attachments
       });
       setBody(''); setFiles([]);

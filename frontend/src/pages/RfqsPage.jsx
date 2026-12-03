@@ -329,7 +329,7 @@ export default function RfqsPage({
 
   async function resend(delivery) {
     if (!activeRfq) return;
-    if (!window.confirm(`Resend the ${delivery.rfqReference} link to ${delivery.recipientEmail}? This creates a new delivery attempt.`)) return;
+    if (!window.confirm(`Resend the ${delivery.rfqReference} link to ${delivery.recipientEmail}? A new secure link will be issued and earlier links for this Supplier will be revoked after successful delivery.`)) return;
     setEmailBusy(true); setError('');
     try {
       const result = await onResendRfqEmail(activeRfq.id, delivery.id);
@@ -646,16 +646,17 @@ export default function RfqsPage({
         <div className="grid gap-3 px-5 pb-4 sm:grid-cols-3 lg:grid-cols-6">
           {[['Suppliers', summary.suppliers], ['Accepted by provider', summary['Accepted by Email Provider']], ['Delivered', summary.Delivered], ['Opened', summary.Opened], ['Failed', summary.Failed], ['Pending', summary.Pending]].map(([label, value]) => <div key={label} className="rounded-lg border bg-slate-50 px-3 py-2"><div className="text-[10px] uppercase tracking-wide text-black">{label}</div><div className="mt-1 text-lg font-extrabold">{value || 0}</div></div>)}
         </div>
-        {deliveries.length ? <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Supplier', 'Recipient', 'Status', 'Attempts', 'Sent', 'Provider message ID', 'Opened', 'Failure reason', ''].map((cell) => <th key={cell} className="px-4 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{deliveries.map((delivery) => <tr key={delivery.id}>
+        {deliveries.length ? <div className="overflow-x-auto"><table className="w-full min-w-[1080px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Supplier', 'Recipient', 'Status', 'Link status', 'Attempts', 'Sent', 'Provider message ID', 'Opened', 'Failure reason', ''].map((cell) => <th key={cell} className="px-4 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{deliveries.map((delivery) => <tr key={delivery.id}>
           <td className="px-4 py-3 font-bold">{delivery.supplier}</td>
           <td className="px-4 py-3">{delivery.recipientEmail || <span className="text-black">No valid email</span>}</td>
           <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${statusClass(delivery.status)}`}>{delivery.status}</span></td>
+          <td className="px-4 py-3 font-semibold">{delivery.linkStatus || 'Not issued'}{delivery.linkExpiresAt && <span className="mt-1 block text-[10px] text-black">Expires {dateTimeLabel(delivery.linkExpiresAt)}</span>}</td>
           <td className="px-4 py-3">{delivery.attempts}</td>
           <td className="px-4 py-3">{dateTimeLabel(delivery.sentAt)}</td>
           <td className="max-w-[180px] truncate px-4 py-3 font-mono text-[10px] text-black" title={delivery.providerMessageId || ''}>{delivery.providerMessageId || '—'}</td>
           <td className="px-4 py-3">{dateTimeLabel(delivery.openedAt)}</td>
           <td className="max-w-[220px] px-4 py-3 text-black">{delivery.errorDetails?.message || '—'}</td>
-          <td className="px-4 py-3"><button disabled={emailBusy} onClick={() => resend(delivery)} className="inline-flex items-center gap-1 font-bold text-black disabled:opacity-50"><Send size={12} />Resend link</button></td>
+          <td className="px-4 py-3"><button disabled={emailBusy} onClick={() => resend(delivery)} className="inline-flex items-center gap-1 font-bold text-black disabled:opacity-50"><Send size={12} />Replace link</button></td>
         </tr>)}</tbody></table></div> : <EmptyState>No Supplier invitations were recorded for this RFQ.</EmptyState>}
       </>}
     </PageCard></div>}

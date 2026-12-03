@@ -16,9 +16,11 @@ let otherDepartment;
 let supervisor;
 let requester;
 let otherSupervisor;
+let hod;
 let procurement;
 let stockkeeper;
 let otherStockkeeper;
+let centralStoresStockkeeper;
 const itemIds = [];
 const requisitionIds = [];
 const storeRequestIds = [];
@@ -95,7 +97,7 @@ async function createItem(name, quantity, departmentId) {
   return { id, name, sku, quantity };
 }
 
-async function submit(itemName, quantity, suffix) {
+async function submit(itemName, quantity, suffix, options = {}) {
   const response = await request('/portal/requester/requisitions', {
     method: 'POST',
     user: requester,
@@ -105,7 +107,8 @@ async function submit(itemName, quantity, suffix) {
       location: 'QA store',
       justification: `Routing workflow verification ${suffix}`,
       budgetCode: `RT-${suffix}`,
-      items: [{ itemName, description: 'Routing QA line', quantity, unit: 'unit', estimatedUnitCost: 10 }]
+      items: [{ itemName, description: 'Routing QA line', quantity, unit: 'unit', estimatedUnitCost: 10 }],
+      ...(options.attachments ? { attachments: options.attachments } : {})
     }
   });
   assert.equal(response.status, 201, JSON.stringify(response.data));
@@ -119,7 +122,8 @@ async function approve(id) {
     user: supervisor,
     body: { decision: 'Approve', reason: 'Approved for routing verification' }
   });
-  assert.equal(response.status, 200, JSON.stringify(response.data));
+  assert.equal(response.status, 403, 'Supervisors must not approve or reject requisitions');
+  return response;
 }
 
 async function detail(id) {
@@ -267,11 +271,19 @@ before(async () => {
   department = await createDepartment(`QA Routing Dept ${stamp}`);
   otherDepartment = await createDepartment(`QA Routing Other ${stamp}`);
   supervisor = await createUser('QA Routing Supervisor', 'supervisor', 'supervisor', department.id);
+  hod = await createUser('QA Routing HOD', 'hod', 'head_of_department', department.id);
   requester = await createUser('QA Routing Requester', 'requester', 'requestor', department.id);
   otherSupervisor = await createUser('QA Routing Other Supervisor', 'other-supervisor', 'supervisor', otherDepartment.id);
   procurement = await createUser('QA Routing Procurement', 'procurement', 'procurement', null);
   stockkeeper = await createUser('QA Routing Stock Keeper', 'stockkeeper', 'storekeeper', department.id);
   otherStockkeeper = await createUser('QA Routing Other Stock Keeper', 'other-stockkeeper', 'storekeeper', otherDepartment.id);
+  const [[storesDepartment]] = await pool.execute(
+    "SELECT id FROM departments WHERE LOWER(name) = 'stores' LIMIT 1"
+  );
+  assert.ok(storesDepartment, 'central Stores department must exist');
+  centralStoresStockkeeper = await createUser(
+    'QA Central Stores Stock Keeper', 'central-stores-stockkeeper', 'storekeeper', Number(storesDepartment.id)
+  );
   approver = await createUser('QA Routing Approver', 'approver', 'approver', null);
 });
 
@@ -343,41 +355,58 @@ after(async () => {
   }
 });
 
-test('Scenario A - unavailable stock routes to Procurement only after Supervisor approval', async () => {
+test('Scenario A - unavailable stock is routed to the Head of Department without Supervisor approval', async () => {
   const item = await createItem(`QA routing unavailable ${Date.now()}`, 0, department.id);
   const created = await submit(item.name, 3, 'procurement');
   const beforeRoute = await received(created.id);
   assert.equal(beforeRoute.status, 404, 'Approval alone must not reach Procurement');
+  const reject = await request(`/portal/supervisor/requisitions/${created.id}/decision`, {
+    method: 'POST', user: supervisor, body: { decision: 'Reject', reason: 'Rejected test' }
+  });
+  assert.equal(reject.status, 403, 'Supervisors must not reject requests');
 
   const verification = (await detail(created.id)).routingStock;
   assert.equal(verification[0].availableQuantity, 0);
   assert.equal(verification[0].status, 'Unavailable');
 
   await approve(created.id);
-  const routed = await route(created.id, 'Procurement');
+  const routed = await route(created.id, 'Head of Department');
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  assert.equal(routed.data.status, REQUISITION_STATUS.FORWARDED);
+  assert.equal(routed.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
 
   const [row] = await pool.execute(
     `SELECT routing_destination AS destination, forwarded_by_supervisor AS forwardedBy,
        routing_comments AS comments FROM requisitions WHERE id = ?`, [created.id]
   );
-  assert.equal(row[0].destination, 'Procurement');
-  assert.equal(Number(row[0].forwardedBy), supervisor.id);
+  assert.equal(row[0].destination, 'Head of Department');
+  assert.equal(row[0].forwardedBy, null);
   assert.equal(row[0].comments, 'Routing QA decision');
 
   const afterRoute = await received(created.id);
-  assert.equal(afterRoute.status, 200);
-  assert.equal(afterRoute.data.requisition.items[0].quantity, 3);
+  assert.equal(afterRoute.status, 404, 'Supervisor routing must not expose requests directly to Procurement');
+  const hodQueue = await request('/portal/hod/requisitions', { user: hod });
+  assert.ok(hodQueue.data.requisitions.some((row) => Number(row.id) === Number(created.id)));
+  const stockQueue = await request('/portal/stockkeeper/routed-requests', { user: stockkeeper });
+  assert.ok(!stockQueue.data.requests.some((row) => Number(row.requisitionId) === Number(created.id)),
+    'Procurement-only requests must not appear in the Stock Keeper register');
 
   const [notifications] = await pool.execute(
     `SELECT id FROM notifications WHERE user_id = ? AND title LIKE '%forwarded to Procurement%'`, [procurement.id]
   );
-  assert.ok(notifications.length > 0, 'Procurement should be notified');
+  assert.equal(notifications.length, 0, 'Procurement must not be notified before HOD approval');
   const [activity] = await pool.execute(
-    `SELECT action FROM requisition_activity WHERE requisition_id = ? AND action = 'forwarded_to_procurement'`, [created.id]
+    `SELECT action FROM requisition_activity WHERE requisition_id = ? AND action = 'forwarded_to_hod'`, [created.id]
   );
   assert.equal(activity.length, 1);
+  const approval = await request(`/portal/hod/requisitions/${created.id}/decision`, {
+    method: 'POST', user: hod, body: { decision: 'Approve', destination: 'Procurement' }
+  });
+  assert.equal(approval.status, 200, JSON.stringify(approval.data));
+  const procurementRequest = await received(created.id);
+  assert.equal(procurementRequest.status, 200, JSON.stringify(procurementRequest.data));
+  assert.equal(procurementRequest.data.requisition.forwardedBySupervisor, null,
+    'HOD approval must not be misattributed to the Supervisor');
+  assert.equal(procurementRequest.data.requisition.forwardedByName, hod.name);
 });
 
 test('Scenario B - available stock routes to Stock Keeper and reduces stock only on physical issue', async () => {
@@ -416,70 +445,24 @@ test('Scenario B - available stock routes to Stock Keeper and reduces stock only
   assert.equal(completed.status, REQUISITION_STATUS.COMPLETED);
 });
 
-test('Scenario C - split routing and physical shortage remain traceable without duplicating quantities', async () => {
+test('Scenario C - insufficient stock cannot be split and routes to the HOD for a decision', async () => {
   const splitItem = await createItem(`QA routing split ${Date.now()}`, 6, department.id);
   const splitRequest = await submit(splitItem.name, 10, 'split');
-  await approve(splitRequest.id);
   const split = await route(splitRequest.id, 'Split');
-  assert.equal(split.status, 200, JSON.stringify(split.data));
-  assert.ok(split.data.storeRequestId);
-  storeRequestIds.push(split.data.storeRequestId);
+  assert.equal(split.status, 400);
 
   const [lines] = await pool.execute(
     `SELECT destination, quantity FROM requisition_routing_lines WHERE requisition_id = ? ORDER BY destination`,
     [splitRequest.id]
   );
-  assert.deepEqual(lines.map((line) => ({ destination: line.destination, quantity: Number(line.quantity) })), [
-    { destination: 'Procurement', quantity: 4 },
-    { destination: 'Stock Keeper', quantity: 6 }
-  ]);
-  const splitDetail = await received(splitRequest.id);
-  assert.equal(splitDetail.status, 200);
-  assert.equal(splitDetail.data.requisition.items[0].quantity, 4, 'Procurement sees only the purchase quantity');
-
-  const splitIssue = await issueStock(split.data.storeRequestId, splitItem.id, 6, 'split-issue');
-  assert.equal(splitIssue.status, 201, JSON.stringify(splitIssue.data));
-  const [splitBalance] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [splitItem.id]);
-  assert.equal(Number(splitBalance[0].quantity), 0);
-
-  const returnItem = await createItem(`QA routing return ${Date.now()}`, 10, department.id);
-  const returnRequest = await submit(returnItem.name, 10, 'return');
-  await approve(returnRequest.id);
-  const routed = await route(returnRequest.id, 'Stock Keeper');
-  assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  storeRequestIds.push(routed.data.storeRequestId);
-
-  const returnedIssue = await issueStock(routed.data.storeRequestId, returnItem.id, 6, 'return-issue');
-  assert.equal(returnedIssue.status, 201, JSON.stringify(returnedIssue.data));
-  const shortage = await request(`/portal/stockkeeper/routed-requests/${routed.data.storeRequestId}/return-shortage`, {
-    method: 'POST',
-    user: stockkeeper,
-    body: {
-      storeRequestItemId: (await pool.execute('SELECT id FROM store_request_items WHERE store_request_id = ?', [routed.data.storeRequestId]))[0][0].id,
-      availableQuantity: 0,
-      unavailableQuantity: 4,
-      reason: 'Physical count found four units missing; authorized adjustment required.'
-    }
-  });
-  assert.equal(shortage.status, 201, JSON.stringify(shortage.data));
-  const returned = await detail(returnRequest.id);
-  assert.equal(returned.status, REQUISITION_STATUS.RETURNED_TO_SUPERVISOR);
-  assert.equal(returned.routing.returns[0].unavailableQuantity, 4);
-  const [balanceAfterReturn] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [returnItem.id]);
-  assert.equal(Number(balanceAfterReturn[0].quantity), 4, 'Reporting a shortage must not reduce stock');
-
-  const forwardedReturn = await request(`/portal/supervisor/requisitions/${returnRequest.id}/route-return`, {
-    method: 'POST', user: supervisor, body: { returnId: shortage.data.id, comments: 'Purchase the missing four units.' }
-  });
-  assert.equal(forwardedReturn.status, 200, JSON.stringify(forwardedReturn.data));
-  const finalDetail = await received(returnRequest.id);
-  assert.equal(finalDetail.status, 200);
-  assert.equal(finalDetail.data.requisition.items[0].quantity, 4, 'Only the returned shortage is purchased');
-  const [finalLines] = await pool.execute(
-    `SELECT SUM(quantity) AS total FROM requisition_routing_lines WHERE requisition_id = ? AND destination = 'Procurement'`,
-    [returnRequest.id]
-  );
-  assert.equal(Number(finalLines[0].total), 4, 'No procurement quantity is duplicated');
+  assert.equal(lines.length, 0, 'an invalid route must not create partial routing records');
+  const insufficient = await route(splitRequest.id, 'Stock Keeper');
+  assert.equal(insufficient.status, 409);
+  assert.match(insufficient.data.message, /6 available, 10 requested/);
+  const hodRoute = await route(splitRequest.id, 'Head of Department');
+  assert.equal(hodRoute.status, 200, JSON.stringify(hodRoute.data));
+  assert.equal(hodRoute.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
+  assert.equal((await received(splitRequest.id)).status, 404);
 });
 
 test('Scenario D - routing is restricted to an active Supervisor of the request Department', async () => {
@@ -488,31 +471,31 @@ test('Scenario D - routing is restricted to an active Supervisor of the request 
   await approve(created.id);
 
   const asRequester = await request(`/portal/supervisor/requisitions/${created.id}/route`, {
-    method: 'POST', user: requester, body: { destination: 'Procurement' }
+    method: 'POST', user: requester, body: { destination: 'Head of Department' }
   });
   assert.equal(asRequester.status, 403);
   const asOtherSupervisor = await request(`/portal/supervisor/requisitions/${created.id}/route`, {
-    method: 'POST', user: otherSupervisor, body: { destination: 'Procurement' }
+    method: 'POST', user: otherSupervisor, body: { destination: 'Head of Department' }
   });
   assert.equal(asOtherSupervisor.status, 404);
   const asStockkeeper = await request(`/portal/supervisor/requisitions/${created.id}/route`, {
-    method: 'POST', user: stockkeeper, body: { destination: 'Procurement' }
+    method: 'POST', user: stockkeeper, body: { destination: 'Head of Department' }
   });
   assert.equal(asStockkeeper.status, 403);
   const asProcurement = await request(`/portal/supervisor/requisitions/${created.id}/route`, {
-    method: 'POST', user: procurement, body: { destination: 'Procurement' }
+    method: 'POST', user: procurement, body: { destination: 'Head of Department' }
   });
   assert.equal(asProcurement.status, 403);
 
   const beforeRouting = await received(created.id);
   assert.equal(beforeRouting.status, 404, 'Denied routing attempts must not expose the request to Procurement');
   const unchanged = await detail(created.id);
-  assert.equal(unchanged.status, REQUISITION_STATUS.APPROVED);
+  assert.equal(unchanged.status, REQUISITION_STATUS.PENDING);
   assert.equal(unchanged.routedAt, null);
   assert.equal(unchanged.routing.lines.length, 0);
 });
 
-test('QA A - Supervisor request decision saves full history and notifies the Supervisor', async () => {
+test('QA A - routed requests reach the Stock Keeper before physical issue', async () => {
   const item = await createItem(`QA workspace decision ${Date.now()}`, 20, department.id);
   const created = await submit(item.name, 4, 'qa-decision');
   await approve(created.id);
@@ -547,7 +530,7 @@ test('QA A - Supervisor request decision saves full history and notifies the Sup
     }
   });
   assert.equal(decision.status, 200, JSON.stringify(decision.data));
-  assert.match(decision.data.message, /only when a physical Stock Out/i);
+  assert.match(decision.data.message, /only after the items are physically issued/i);
 
   const detailResponse = await request(`/portal/stockkeeper/routed-requests/${requestId}`, { user: stockkeeper });
   assert.equal(detailResponse.status, 200, JSON.stringify(detailResponse.data));
@@ -555,7 +538,8 @@ test('QA A - Supervisor request decision saves full history and notifies the Sup
   assert.equal(detailResponse.data.request.stockkeeperName, stockkeeper.name);
   assert.equal(detailResponse.data.request.stockkeeperComments, 'Three units can be prepared from current stock');
   assert.ok(detailResponse.data.request.decisionAt);
-  assert.equal(detailResponse.data.items[0].acceptedQuantity, 3);
+  assert.equal(detailResponse.data.items[0].acceptedQuantity, 4,
+    'acceptance must not reduce the requested quantity based on available stock');
   assert.equal(detailResponse.data.items[0].issuedQuantity, 0);
   const [[unchangedBalance]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
   assert.equal(Number(unchangedBalance.quantity), 20, 'acceptance must not move stock');
@@ -567,6 +551,14 @@ test('QA A - Supervisor request decision saves full history and notifies the Sup
   );
   assert.ok(notices.length, 'the Supervisor must be notified of the decision');
   assert.match(notices[0].link, /supervisor\/Approvals/);
+  const [procurementIssueNotices] = await pool.execute(
+    `SELECT id FROM notifications
+      WHERE user_id = ? AND category = 'stock_issuance'
+        AND notification_type = 'stock_issuance' AND body LIKE ?`,
+    [procurement.id, `%${created.reference}%`]
+  );
+  assert.equal(procurementIssueNotices.length, 0,
+    'Procurement must not be notified that items were issued at acceptance time');
   const [activity] = await pool.execute(
     `SELECT id FROM requisition_activity WHERE requisition_id = ? AND action = 'stock_request_accepted'`,
     [created.id]
@@ -659,11 +651,44 @@ test('QA C - receiving goods records partial delivery, damage, Bin Card and noti
   reportItem = item;
   const purchaseOrder = await createApprovedPurchaseOrder(item, 10, 'receiving');
 
-  const [expectedNotice] = await pool.execute(
-    `SELECT id FROM notifications WHERE user_id = ? AND category = 'expected_delivery' AND link LIKE ?`,
-    [stockkeeper.id, `%purchaseOrder=${purchaseOrder.id}%`]
+  const [[orderLine]] = await pool.execute(
+    `SELECT poi.id AS purchaseOrderItemId, poi.item_name AS itemName, poi.description,
+        poi.quantity, poi.unit, poi.unit_price AS unitPrice, poi.line_total AS lineTotal,
+        p.reference AS poReference, p.delivery_date AS deliveryDate,
+        s.name AS supplierName, s.email AS supplierEmail,
+        r.id AS requisitionId, r.reference AS requisitionReference
+       FROM purchase_order_items poi
+       JOIN purchase_orders p ON p.id = poi.purchase_order_id
+       JOIN suppliers s ON s.id = p.supplier_id
+       LEFT JOIN rfqs f ON f.id = p.rfq_id
+       LEFT JOIN requisitions r ON r.id = f.requisition_id
+      WHERE p.id = ?`,
+    [purchaseOrder.id]
   );
-  assert.ok(expectedNotice.length, 'PO approval must notify the Stock Keeper');
+  const [queued] = await pool.execute(
+    `INSERT INTO purchase_order_delivery_items
+       (purchase_order_id, purchase_order_item_id, po_reference, supplier_name, supplier_email,
+        requisition_id, requisition_reference, department_id, department_name, item_name,
+        description, quantity, unit, unit_price, line_total, delivery_date, delivery_location,
+        assigned_user_id, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
+    [purchaseOrder.id, orderLine.purchaseOrderItemId, orderLine.poReference,
+      orderLine.supplierName, orderLine.supplierEmail, orderLine.requisitionId,
+      orderLine.requisitionReference, department.id, department.name, orderLine.itemName,
+      orderLine.description, orderLine.quantity, orderLine.unit, orderLine.unitPrice,
+      orderLine.lineTotal, orderLine.deliveryDate, 'QA Store', stockkeeper.id]
+  );
+  const deliveryId = Number(queued.insertId);
+  const accepted = await request(`/portal/stockkeeper/deliveries/${deliveryId}/accept`, {
+    method: 'POST', user: stockkeeper, body: {}
+  });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  const [acknowledgementNotice] = await pool.execute(
+    `SELECT id FROM notifications WHERE user_id = ? AND category = 'purchase_order_delivery'
+       AND title = 'Stock Keeper accepted procurement delivery'`,
+    [procurement.id]
+  );
+  assert.ok(acknowledgementNotice.length, 'Procurement must be notified when a delivery is acknowledged');
   const deliveries = await request('/portal/stockkeeper/expected-deliveries', { user: stockkeeper });
   assert.ok(deliveries.data.deliveries.some((entry) => Number(entry.id) === purchaseOrder.id));
   const deliveryDetail = await request(`/portal/stockkeeper/expected-deliveries/${purchaseOrder.id}`, { user: stockkeeper });
@@ -681,6 +706,7 @@ test('QA C - receiving goods records partial delivery, damage, Bin Card and noti
       date: '2026-11-27',
       comments: 'Two cartons damaged on arrival',
       lines: [{
+        purchaseOrderItemId: orderLine.purchaseOrderItemId,
         itemId: item.id, deliveredQuantity: 8, acceptedQuantity: 6, rejectedQuantity: 2,
         condition: 'Partial', comments: 'Damaged cartons', departmentId: department.id,
         storageLocation: 'Bin C2'
@@ -725,6 +751,7 @@ test('QA C - receiving goods records partial delivery, damage, Bin Card and noti
       idempotencyKey: receiptKey,
       date: '2026-11-27',
       lines: [{
+        purchaseOrderItemId: orderLine.purchaseOrderItemId,
         itemId: item.id, deliveredQuantity: 8, acceptedQuantity: 6, rejectedQuantity: 2,
         condition: 'Partial'
       }]
@@ -742,7 +769,10 @@ test('QA C - receiving goods records partial delivery, damage, Bin Card and noti
       idempotencyKey: uniqueKey('qa-c-remainder'),
       date: '2026-11-28',
       comments: 'Remaining goods received',
-      lines: [{ itemId: item.id, deliveredQuantity: 2, acceptedQuantity: 2, rejectedQuantity: 0, condition: 'Good' }]
+      lines: [{
+        purchaseOrderItemId: orderLine.purchaseOrderItemId,
+        itemId: item.id, deliveredQuantity: 2, acceptedQuantity: 2, rejectedQuantity: 0, condition: 'Good'
+      }]
     }
   });
   assert.equal(remainder.status, 201, JSON.stringify(remainder.data));
@@ -787,13 +817,13 @@ test('QA D - Stock Out batch issue requires acceptance and never overdraws stock
     user: stockkeeper,
     body: {
       decision: 'Accepted',
-      comments: 'Six units authorized for physical issue',
+      comments: 'Acceptance does not authorize or reduce quantities',
       lines: [{ storeRequestItemId: line.id, quantity: 6 }]
     }
   });
   assert.equal(decision.status, 200, JSON.stringify(decision.data));
   const overAuthorized = await request(`/portal/stockkeeper/requests/${requestId}/issue`, {
-    method: 'POST', user: stockkeeper, body: issueBody(7, 'over-authorized')
+    method: 'POST', user: stockkeeper, body: issueBody(9, 'over-authorized')
   });
   assert.equal(overAuthorized.status, 409);
   assert.match(overAuthorized.data.message, /authorized outstanding quantity/i);
@@ -806,19 +836,54 @@ test('QA D - Stock Out batch issue requires acceptance and never overdraws stock
   assert.match(overAvailable.data.message, /insufficient stock/i);
   await adjustStock(item.id, 8, 'In', 'issue-restore');
 
-  const firstIssue = await request(`/portal/stockkeeper/requests/${requestId}/issue`, {
-    method: 'POST', user: stockkeeper, body: issueBody(4, 'first')
+  const missingReasonBody = issueBody(4, 'missing-reason');
+  missingReasonBody.comments = '';
+  const missingReason = await request(`/portal/stockkeeper/requests/${requestId}/issue`, {
+    method: 'POST', user: stockkeeper, body: missingReasonBody
+  });
+  assert.equal(missingReason.status, 400);
+  assert.match(missingReason.data.message, /reason/i);
+
+  const firstIssueBody = {
+    idempotencyKey: uniqueKey('qa-d-first-single'),
+    date: '2026-11-27',
+    receivedBy: requester.name,
+    comments: 'QA physical issue first',
+    storeRequestId: requestId,
+    itemId: item.id,
+    quantity: 4,
+    referenceNo: `SO-QA-${Date.now()}`
+  };
+  const firstIssue = await request('/portal/stockkeeper/transactions/stock-out', {
+    method: 'POST', user: stockkeeper, body: firstIssueBody
   });
   assert.equal(firstIssue.status, 201, JSON.stringify(firstIssue.data));
-  assert.equal(firstIssue.data.total, 4);
   assert.equal(firstIssue.data.requestStatus, 'Approved');
-  assert.equal(firstIssue.data.lines[0].balance, 6);
+  assert.equal(firstIssue.data.balance, 6);
+  const duplicateIssue = await request('/portal/stockkeeper/transactions/stock-out', {
+    method: 'POST', user: stockkeeper, body: firstIssueBody
+  });
+  assert.equal(duplicateIssue.status, 200);
+  assert.equal(duplicateIssue.data.duplicate, true, 'repeating the confirmation must not issue stock twice');
+  const movementLookup = await request(
+    `/inventory/movements?reference=${encodeURIComponent(firstIssue.data.referenceNo)}`,
+    { user: procurement }
+  );
+  assert.equal(movementLookup.status, 200, JSON.stringify(movementLookup.data));
+  assert.equal(movementLookup.data.movements.length, 1, 'Procurement can open the notification link to the matching issue');
+  assert.equal(movementLookup.data.movements[0].referenceNo, firstIssue.data.referenceNo);
   const secondIssue = await request(`/portal/stockkeeper/requests/${requestId}/issue`, {
     method: 'POST', user: stockkeeper, body: issueBody(2, 'second')
   });
   assert.equal(secondIssue.status, 201, JSON.stringify(secondIssue.data));
-  assert.equal(secondIssue.data.requestStatus, 'Issued');
+  assert.equal(secondIssue.data.requestStatus, 'Approved');
   assert.equal(secondIssue.data.lines[0].balance, 4);
+  const thirdIssue = await request(`/portal/stockkeeper/requests/${requestId}/issue`, {
+    method: 'POST', user: stockkeeper, body: issueBody(2, 'third')
+  });
+  assert.equal(thirdIssue.status, 201, JSON.stringify(thirdIssue.data));
+  assert.equal(thirdIssue.data.requestStatus, 'Issued');
+  assert.equal(thirdIssue.data.lines[0].balance, 2);
 
   const exhausted = await request(`/portal/stockkeeper/requests/${requestId}/issue`, {
     method: 'POST', user: stockkeeper, body: issueBody(1, 'exhausted')
@@ -827,23 +892,78 @@ test('QA D - Stock Out batch issue requires acceptance and never overdraws stock
   assert.match(exhausted.data.message, /authorized outstanding quantity \(0\)/i);
 
   const [[finalBalance]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
-  assert.equal(Number(finalBalance.quantity), 4);
+  assert.equal(Number(finalBalance.quantity), 2);
   const detailResponse = await request(`/portal/stockkeeper/routed-requests/${requestId}`, { user: stockkeeper });
   assert.equal(detailResponse.data.request.stockkeeperDecision, 'Accepted');
   assert.equal(detailResponse.data.request.requestStatus, 'Issued');
   assert.ok(detailResponse.data.request.issuedAt);
-  assert.equal(detailResponse.data.items[0].authorizedQuantity, 6);
-  assert.equal(detailResponse.data.items[0].issuedQuantity, 6);
+  assert.equal(detailResponse.data.items[0].authorizedQuantity, 8,
+    'the complete requested quantity remains outstanding after acceptance');
+  assert.equal(detailResponse.data.items[0].issuedQuantity, 8);
 
   for (const [userId, role] of [[requester.id, 'requester'], [supervisor.id, 'supervisor']]) {
     const [notices] = await pool.execute(
-      `SELECT id FROM notifications WHERE user_id = ? AND category = 'stock_issue'`,
+      `SELECT id FROM notifications WHERE user_id = ? AND category = 'stock_issuance'`,
       [userId]
     );
     assert.ok(notices.length, `${role} must be notified of the physical issue`);
   }
+  const [procurementNotices] = await pool.execute(
+    `SELECT id, title, body, link FROM notifications
+      WHERE user_id = ? AND category = 'stock_issuance'
+        AND notification_type = 'stock_issuance' AND body LIKE ?
+      ORDER BY id`,
+    [procurement.id, `%${created.reference}%`]
+  );
+  assert.equal(procurementNotices.length, 3, 'Procurement receives one completion notification per successful issue');
+  assert.equal(procurementNotices[0].title, 'Items Issued from Stock');
+  assert.match(procurementNotices[0].body, /PARTIAL STOCK ISSUANCE/);
+  assert.match(procurementNotices[0].body, /Issuance Reference: SO-/);
+  assert.match(procurementNotices[0].body, /Quantity Issued: 4 unit/i);
+  assert.match(procurementNotices[0].link, /Stock%20movements\?reference=SO-/);
+  assert.match(procurementNotices[0].body, new RegExp(`Destination Department: ${department.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(procurementNotices[0].body, new RegExp(`Requester Name: ${requester.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(procurementNotices[0].body, /Issued From:/);
+  assert.match(procurementNotices[0].body, /Issued By: QA Routing Stock Keeper/);
+  const [supervisorNotices] = await pool.execute(
+    `SELECT id, title, body, link, is_read FROM notifications
+      WHERE user_id = ? AND category = 'stock_issuance'
+        AND notification_type = 'stock_issuance' AND body LIKE ?
+      ORDER BY id`,
+    [supervisor.id, `%${created.reference}%`]
+  );
+  assert.equal(supervisorNotices.length, 3, 'the Supervisor receives one issuance notification per successful issue');
+  assert.equal(supervisorNotices[0].title, 'Items Issued from Stock');
+  assert.match(supervisorNotices[0].body, /Remaining Item: QA stock out .* 4 unit/i);
+  assert.match(supervisorNotices[0].body, /Issuance Reference: SO-/);
+  assert.match(supervisorNotices[0].link, /supervisor\/Approvals/);
+  assert.match(supervisorNotices[0].link, /issuance=SO-/);
+  const supervisorDetail = await request(`/portal/supervisor/requisitions/${created.id}`, { user: supervisor });
+  assert.equal(supervisorDetail.status, 200, JSON.stringify(supervisorDetail.data));
+  const issueActivity = supervisorDetail.data.requisition.activity.find((entry) =>
+    entry.action === 'stock_issued' && entry.details.referenceNo === firstIssue.data.referenceNo);
+  assert.ok(issueActivity, 'the notification destination exposes the matching stock-out transaction');
+  assert.equal(issueActivity.details.quantity, 4);
+  assert.equal(issueActivity.details.unit, 'unit');
+  assert.ok(issueActivity.details.sourceDepartment);
+  const [requesterNotices] = await pool.execute(
+    `SELECT id, is_read FROM notifications
+      WHERE user_id = ? AND category = 'stock_issuance' AND body LIKE ? ORDER BY id`,
+    [requester.id, `%${created.reference}%`]
+  );
+  assert.equal(requesterNotices.length, 3, 'the original requester keeps independent issuance notifications');
+  const readOne = await request(`/notifications/${supervisorNotices[0].id}/read`, {
+    method: 'PATCH', user: supervisor
+  });
+  assert.equal(readOne.status, 200);
+  const [[supervisorRead]] = await pool.execute('SELECT is_read FROM notifications WHERE id = ?', [supervisorNotices[0].id]);
+  const [[procurementUnread]] = await pool.execute('SELECT is_read FROM notifications WHERE id = ?', [procurementNotices[0].id]);
+  const [[requesterUnread]] = await pool.execute('SELECT is_read FROM notifications WHERE id = ?', [requesterNotices[0].id]);
+  assert.equal(Boolean(supervisorRead.is_read), true);
+  assert.equal(Boolean(procurementUnread.is_read), false);
+  assert.equal(Boolean(requesterUnread.is_read), false);
   const card = await request(`/portal/stockkeeper/items/${item.id}`, { user: stockkeeper });
-  assert.equal(card.data.movements.length, 4, 'count corrections and both issues stay in the Bin Card');
+  assert.equal(card.data.movements.length, 5, 'count corrections and every issue stay in the Bin Card');
 });
 
 test('QA E - Inventory Reports and PDF/Excel/CSV exports share filtered rows and totals', async () => {
@@ -916,7 +1036,7 @@ test('QA E - Inventory Reports and PDF/Excel/CSV exports share filtered rows and
   assert.match(damagedCsv, /Total Damaged\/rejected quantity: 2/);
 });
 
-test('Critical regression - unmatched free-text request reaches the Stock Keeper register', async () => {
+test('Critical regression - unmatched free-text request routes to the HOD, not the Stock Keeper', async () => {
   const itemName = `VBCXFG-${Date.now()}`;
   const created = await submit(itemName, 3, 'unmatched-route');
   const verification = (await detail(created.id)).routingStock;
@@ -924,12 +1044,14 @@ test('Critical regression - unmatched free-text request reaches the Stock Keeper
   assert.equal(verification[0].availableQuantity, 0);
 
   await approve(created.id);
-  const routed = await route(created.id, 'Stock Keeper', { comments: 'Review the free-text line for physical stock' });
+  const blocked = await route(created.id, 'Stock Keeper', { comments: 'Review the free-text line for physical stock' });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.data.message, /not matched to an inventory item/);
+  const routed = await route(created.id, 'Head of Department', { comments: 'Review this unmatched line for purchasing' });
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  assert.equal(routed.data.destination, 'Stock Keeper');
-  assert.ok(routed.data.storeRequestId);
-  const storeRequestId = Number(routed.data.storeRequestId);
-  storeRequestIds.push(storeRequestId);
+  assert.equal(routed.data.destination, 'Head of Department');
+  assert.equal(routed.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
+  assert.equal((await received(created.id)).status, 404);
 
   const [requisitionRows] = await pool.execute(
     `SELECT routing_destination AS destination, routing_comments AS comments,
@@ -938,128 +1060,80 @@ test('Critical regression - unmatched free-text request reaches the Stock Keeper
         supervisor_decision AS supervisorDecision
        FROM requisitions WHERE id = ?`, [created.id]
   );
-  assert.equal(requisitionRows[0].destination, 'Stock Keeper');
-  assert.equal(requisitionRows[0].comments, 'Review the free-text line for physical stock');
+  assert.equal(requisitionRows[0].destination, 'Head of Department');
+  assert.equal(requisitionRows[0].comments, 'Review this unmatched line for purchasing');
   assert.equal(Number(requisitionRows[0].routedBy), supervisor.id);
   assert.ok(requisitionRows[0].routedAt);
   assert.equal(requisitionRows[0].forwardedBy, null);
   assert.equal(requisitionRows[0].forwardedAt, null, 'Stock Keeper-only routing is not Procurement forwarding');
-  assert.equal(requisitionRows[0].supervisorDecision, 'Approved');
+  assert.equal(requisitionRows[0].supervisorDecision, null);
 
-  const [storeRows] = await pool.execute(
-    `SELECT sr.id, sr.requisition_id AS requisitionId, sr.department_id AS departmentId,
-        sr.routed_by_supervisor AS routedBy, sr.status, sr.stockkeeper_decision AS decision,
-        sr.stockkeeper_viewed_at AS viewedAt
-       FROM store_requests sr WHERE sr.id = ?`, [storeRequestId]
-  );
-  assert.equal(Number(storeRows[0].requisitionId), created.id);
-  assert.equal(Number(storeRows[0].departmentId), department.id);
-  assert.equal(Number(storeRows[0].routedBy), supervisor.id);
-  assert.equal(storeRows[0].status, 'Approved');
-  assert.equal(storeRows[0].decision, 'Pending');
-  assert.equal(storeRows[0].viewedAt, null);
-
-  const [routingLines] = await pool.execute(
-    `SELECT destination, quantity, item_id AS itemId, requisition_item_id AS requisitionItemId
-       FROM requisition_routing_lines WHERE requisition_id = ?`, [created.id]
-  );
-  assert.equal(routingLines.length, 1, 'only the Stock Keeper allocation is written');
-  assert.equal(routingLines[0].destination, 'Stock Keeper');
-  assert.equal(Number(routingLines[0].quantity), 3);
-  assert.equal(routingLines[0].itemId, null);
-  assert.equal(Number(routingLines[0].requisitionItemId), Number(verification[0].requisitionItemId));
-
-  const [storeLines] = await pool.execute(
-    `SELECT item_id AS itemId, requisition_item_id AS requisitionItemId,
-        requested_item_name AS requestedItemName, requested_unit AS requestedUnit, quantity
-       FROM store_request_items WHERE store_request_id = ?`, [storeRequestId]
-  );
-  assert.equal(storeLines[0].itemId, null, 'a free-text line must not be silently mapped to a catalog item');
-  assert.equal(Number(storeLines[0].requisitionItemId), Number(verification[0].requisitionItemId));
-  assert.equal(storeLines[0].requestedItemName, itemName);
-  assert.equal(storeLines[0].requestedUnit, 'unit');
-  assert.equal(Number(storeLines[0].quantity), 3);
-
-  const [assignments] = await pool.execute(
-    'SELECT user_id AS userId FROM store_request_assignments WHERE store_request_id = ?', [storeRequestId]
-  );
-  assert.deepEqual(assignments.map((row) => Number(row.userId)).sort(), [stockkeeper.id].sort());
-
-  const list = await request('/portal/stockkeeper/routed-requests', { user: stockkeeper });
-  assert.equal(list.status, 200, JSON.stringify(list.data));
-  const row = list.data.requests.find((entry) => Number(entry.requestId) === storeRequestId);
-  assert.ok(row, 'the routed request must appear in Requests from Supervisors');
-  assert.equal(row.status, 'New Request');
-  assert.equal(Boolean(row.isNew), true);
-  assert.equal(row.itemName, itemName);
-  assert.equal(Number(row.availableBalance), 0);
-  assert.equal(row.supervisorName, supervisor.name);
-  assert.equal(row.requisitionReference, created.reference);
-
-  const opened = await request(`/portal/stockkeeper/routed-requests/${storeRequestId}`, { user: stockkeeper });
-  assert.equal(opened.status, 200, JSON.stringify(opened.data));
-  assert.equal(opened.data.request.status, 'Pending Stock Keeper Review');
-  const [viewedRows] = await pool.execute(
-    'SELECT stockkeeper_viewed_at AS viewedAt FROM store_requests WHERE id = ?', [storeRequestId]
-  );
-  assert.ok(viewedRows[0].viewedAt, 'opening the request records the view time');
-
-  const [notifications] = await pool.execute(
-    `SELECT id, title, body, link FROM notifications
-      WHERE user_id = ? AND category = 'stock_routing' AND link LIKE ?`,
-    [stockkeeper.id, `%request=${storeRequestId}%`]
-  );
-  assert.equal(notifications.length, 1, 'the authorized Stock Keeper receives exactly one route notification');
-  assert.ok(notifications[0].body.includes(created.reference));
-  assert.ok(notifications[0].body.includes(department.name));
-  assert.match(notifications[0].link, /stockkeeper\/Requests%20from%20Supervisors/);
-
-  const procurementQueue = await received(created.id);
-  assert.equal(procurementQueue.status, 404, 'a Stock Keeper-only route must stay out of Procurement');
-
-  const duplicate = await route(created.id, 'Stock Keeper');
-  assert.equal(duplicate.status, 409, 'a repeated route must fail instead of creating a second register row');
-  const [storeCount] = await pool.execute(
-    'SELECT COUNT(*) AS total FROM store_requests WHERE requisition_id = ?', [created.id]
-  );
-  assert.equal(Number(storeCount[0].total), 1);
+  const persisted = await detail(created.id);
+  assert.equal(persisted.routingDestination, 'Head of Department');
+  assert.ok(persisted.routedAt);
+  assert.equal(persisted.routedByName, supervisor.name);
+  assert.equal(persisted.routingComments, 'Review this unmatched line for purchasing');
+  assert.equal(persisted.routing.lines.length, 0);
+  assert.equal(persisted.activity.some((entry) => entry.action === 'forwarded_to_hod'), true);
+  const [storeCount] = await pool.execute('SELECT COUNT(*) AS total FROM store_requests WHERE requisition_id = ?', [created.id]);
+  assert.equal(Number(storeCount[0].total), 0);
 });
 
-test('Critical regression - Split routing notifies Stock Keeper without moving the Procurement quantity', async () => {
+test('Stock Keeper routing preserves request details and downloadable attachments', async () => {
+  const item = await createItem(`QA routing attachment ${Date.now()}`, 12, department.id);
+  const attachmentText = 'Original request attachment remains linked';
+  const created = await submit(item.name, 2, 'attachment-preservation', {
+    attachments: [{
+      fileName: 'routing-proof.txt',
+      mimeType: 'text/plain',
+      data: Buffer.from(attachmentText).toString('base64')
+    }]
+  });
+  await approve(created.id);
+  const routed = await route(created.id, 'Stock Keeper');
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  const storeRequestId = Number(routed.data.storeRequestId);
+  storeRequestIds.push(storeRequestId);
+
+  const stockDetail = await request(`/portal/stockkeeper/routed-requests/${storeRequestId}`, { user: stockkeeper });
+  assert.equal(stockDetail.status, 200, JSON.stringify(stockDetail.data));
+  assert.equal(stockDetail.data.request.requisitionId, created.id);
+  assert.equal(stockDetail.data.request.supervisorDecision, null);
+  assert.equal(stockDetail.data.request.supervisorName, supervisor.name);
+  assert.equal(stockDetail.data.items[0].description, 'Routing QA line');
+  assert.equal(stockDetail.data.attachments.length, 1);
+  assert.equal(stockDetail.data.attachments[0].fileName, 'routing-proof.txt');
+
+  const attachmentId = stockDetail.data.attachments[0].id;
+  const download = await fetch(
+    `${baseUrl}/portal/stockkeeper/routed-requests/${storeRequestId}/attachments/${attachmentId}`,
+    { headers: { Authorization: `Bearer ${tokenFor(stockkeeper)}` } }
+  );
+  assert.equal(download.status, 200);
+  assert.equal(await download.text(), attachmentText);
+
+  const [originalRequest] = await pool.execute(
+    `SELECT COUNT(*) AS total FROM requisitions
+      WHERE id = ? AND supervisor_decision IS NULL AND supervisor_id = ?`,
+    [created.id, supervisor.id]
+  );
+  assert.equal(Number(originalRequest[0].total), 1);
+  const procurementQueue = await received(created.id);
+  assert.equal(procurementQueue.status, 404);
+});
+
+test('Critical regression - split routing and direct Procurement routing are rejected for Supervisors', async () => {
   const item = await createItem(`QA critical split ${Date.now()}`, 6, department.id);
   const created = await submit(item.name, 10, 'critical-split');
   await approve(created.id);
   const split = await route(created.id, 'Split');
-  assert.equal(split.status, 200, JSON.stringify(split.data));
-  assert.ok(split.data.storeRequestId);
-  const storeRequestId = Number(split.data.storeRequestId);
-  storeRequestIds.push(storeRequestId);
-
-  const [notifications] = await pool.execute(
-    `SELECT id, body, link FROM notifications
-      WHERE user_id = ? AND category = 'stock_routing' AND link LIKE ?`,
-    [stockkeeper.id, `%request=${storeRequestId}%`]
-  );
-  assert.equal(notifications.length, 1, 'Split routes must notify Stock Keepers too');
-  assert.match(notifications[0].body, /forwarded to Procurement/);
-  assert.ok(notifications[0].body.includes(created.reference));
-
-  const [assignments] = await pool.execute(
-    'SELECT user_id AS userId FROM store_request_assignments WHERE store_request_id = ?', [storeRequestId]
-  );
-  assert.equal(assignments.length, 1);
-  assert.equal(Number(assignments[0].userId), stockkeeper.id);
-
-  const procurementQueue = await received(created.id);
-  assert.equal(procurementQueue.status, 200);
-  assert.equal(procurementQueue.data.requisition.items[0].quantity, 4);
-  const keeperQueue = await request('/portal/stockkeeper/routed-requests', { user: stockkeeper });
-  const row = keeperQueue.data.requests.find((entry) => Number(entry.requestId) === storeRequestId);
-  assert.ok(row);
-  assert.equal(Number(row.requestedQuantity), 6);
+  assert.equal(split.status, 400);
+  const procurementRoute = await route(created.id, 'Procurement');
+  assert.equal(procurementRoute.status, 400);
+  assert.equal((await received(created.id)).status, 404);
 });
 
-test('Critical regression - Stock Keeper scope blocks another department and failed routes notify nobody', async () => {
+test('Critical regression - unrelated Stock Keepers stay blocked and central Stores handles unassigned departments', async () => {
   const item = await createItem(`QA critical scope ${Date.now()}`, 5, department.id);
   const created = await submit(item.name, 2, 'critical-scope');
   await approve(created.id);
@@ -1090,6 +1164,7 @@ test('Critical regression - Stock Keeper scope blocks another department and fai
   const unassignedDepartment = await createDepartment(`QA Critical Unassigned ${Date.now()}`);
   const unassignedRequester = await createUser('QA Critical Unassigned Requester', 'unassigned-requester', 'requestor', unassignedDepartment.id);
   const unassignedSupervisor = await createUser('QA Critical Unassigned Supervisor', 'unassigned-supervisor', 'supervisor', unassignedDepartment.id);
+  await createItem('Unassigned department item', 5, centralStoresStockkeeper.departmentId);
   const submitted = await request('/portal/requester/requisitions', {
     method: 'POST',
     user: unassignedRequester,
@@ -1109,24 +1184,44 @@ test('Critical regression - Stock Keeper scope blocks another department and fai
     user: unassignedSupervisor,
     body: { decision: 'Approve', reason: 'Approved for the failed-route test' }
   });
-  assert.equal(approved.status, 200, JSON.stringify(approved.data));
-  const failed = await request(`/portal/supervisor/requisitions/${submitted.data.id}/route`, {
+  assert.equal(approved.status, 403, 'the Supervisor must not approve requests before routing');
+  const centralRouted = await request(`/portal/supervisor/requisitions/${submitted.data.id}/route`, {
     method: 'POST',
     user: unassignedSupervisor,
     body: { destination: 'Stock Keeper' }
   });
-  assert.equal(failed.status, 409, JSON.stringify(failed.data));
-  assert.match(failed.data.message, /No active Stock Keeper/i);
+  assert.equal(centralRouted.status, 200, JSON.stringify(centralRouted.data));
+  assert.equal(centralRouted.data.destination, 'Stock Keeper');
+  storeRequestIds.push(Number(centralRouted.data.storeRequestId));
 
-  const [orphanStoreRequests] = await pool.execute(
+  const [assignments] = await pool.execute(
+    'SELECT user_id AS userId FROM store_request_assignments WHERE store_request_id = ?',
+    [centralRouted.data.storeRequestId]
+  );
+  assert.ok(assignments.some((row) => Number(row.userId) === centralStoresStockkeeper.id));
+  const centralDetail = await request(
+    `/portal/stockkeeper/routed-requests/${centralRouted.data.storeRequestId}`,
+    { user: centralStoresStockkeeper }
+  );
+  assert.equal(centralDetail.status, 200, JSON.stringify(centralDetail.data));
+  const unrelatedDetail = await request(
+    `/portal/stockkeeper/routed-requests/${centralRouted.data.storeRequestId}`,
+    { user: otherStockkeeper }
+  );
+  assert.equal(unrelatedDetail.status, 404);
+  const procurementQueue = await received(submitted.data.id);
+  assert.equal(procurementQueue.status, 404);
+
+  const [routedNotifications] = await pool.execute(
+    `SELECT COUNT(*) AS total FROM notifications
+      WHERE user_id = ? AND category = 'stock_routing' AND link LIKE ?`,
+    [centralStoresStockkeeper.id, `%request=${centralRouted.data.storeRequestId}%`]
+  );
+  assert.equal(Number(routedNotifications[0].total), 1);
+  const [duplicateStoreRequests] = await pool.execute(
     'SELECT COUNT(*) AS total FROM store_requests WHERE requisition_id = ?', [submitted.data.id]
   );
-  assert.equal(Number(orphanStoreRequests[0].total), 0, 'a failed route must not write a store request');
-  const [orphanNotifications] = await pool.execute(
-    `SELECT COUNT(*) AS total FROM notifications
-      WHERE category = 'stock_routing' AND link LIKE ?`, [`%request=${submitted.data.id}%`]
-  );
-  assert.equal(Number(orphanNotifications[0].total), 0, 'a failed route must not notify Stock Keepers');
+  assert.equal(Number(duplicateStoreRequests[0].total), 1, 'routing must not create duplicate requests');
 });
 
 test('Critical regression - routed request persists after login and its badge clears on read', async () => {

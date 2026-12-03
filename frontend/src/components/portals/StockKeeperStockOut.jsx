@@ -80,7 +80,8 @@ export default function StockKeeperStockOut({ portalApi, initial = null }) {
         outstanding: number(line.remainingQuantity),
         available: number(line.availableBalance),
         quantity: String(Math.min(number(line.remainingQuantity), number(line.availableBalance))),
-        selected: true
+        remarks: '',
+        selected: number(line.remainingQuantity) > 0 && number(line.availableBalance) > 0
       }))
     });
   }
@@ -92,6 +93,11 @@ export default function StockKeeperStockOut({ portalApi, initial = null }) {
       setError('Select at least one item to issue.');
       return;
     }
+    const partial = issue.lines.some((line) => (line.selected ? number(line.quantity) : 0) < line.outstanding);
+    if (partial && !issue.comments.trim()) {
+      setError('Add a reason for any requested quantities that remain unissued.');
+      return;
+    }
     setBusy(true);
     setNotice('');
     setError('');
@@ -101,7 +107,11 @@ export default function StockKeeperStockOut({ portalApi, initial = null }) {
         date: issue.date,
         receivedBy: issue.receivedBy,
         comments: issue.comments,
-        lines: selected.map((line) => ({ storeRequestItemId: line.storeRequestItemId, quantity: Number(line.quantity) }))
+        lines: selected.map((line) => ({
+          storeRequestItemId: line.storeRequestItemId,
+          quantity: Number(line.quantity),
+          remarks: line.remarks
+        }))
       });
       setNotice(`${result.referenceNo || 'Stock-out'} saved. ${result.total || 0} unit(s) issued. ${result.message || ''}`);
       setIssue(null);
@@ -163,7 +173,7 @@ export default function StockKeeperStockOut({ portalApi, initial = null }) {
         <TableScroll minWidth={840}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Issue', 'Item', 'Outstanding', 'Available', 'Quantity'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
+              <tr>{['Issue', 'Item', 'Outstanding', 'Available', 'Quantity', 'Unit', 'Remarks'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
               {issue.lines.map((line, index) => <tr key={line.storeRequestItemId}>
@@ -180,11 +190,20 @@ export default function StockKeeperStockOut({ portalApi, initial = null }) {
                     ...issue,
                     lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, quantity: event.target.value } : item)
                   })} className="field h-9 w-28" /></td>
+                <td className="px-2 py-2">{line.unit}</td>
+                <td className="px-2 py-2"><input value={line.remarks} disabled={!line.selected} onChange={(event) => setIssue({
+                  ...issue,
+                  lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, remarks: event.target.value } : item)
+                })} className="field h-9 min-w-32" /></td>
               </tr>)}
             </tbody>
           </table>
         </TableScroll>
-        <label className="block font-bold">Bin Card / issue comments
+        <div className="rounded-lg border border-subtle bg-white p-3">
+          <strong>Items to issue:</strong> {issue.lines.filter((line) => line.selected && number(line.quantity) > 0)
+            .map((line) => `${line.itemName}: ${line.quantity} ${line.unit}`).join('; ') || 'None'}
+        </div>
+        <label className="block font-bold">Reason for quantities not issued / issue comments
           <textarea rows="3" value={issue.comments} onChange={(event) => setIssue({ ...issue, comments: event.target.value })} className="field h-auto py-2" />
         </label>
         <div className="flex flex-wrap justify-end gap-2">

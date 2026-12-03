@@ -5,7 +5,7 @@ import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { currency, dateTimeLabel } from '../../utils/format.js';
 import { api } from '../../services/api.js';
 
-const blankForm = { notes: '', prices: {} };
+const blankForm = { notes: '', prices: {}, deliveryDays: '', validityDays: '' };
 
 export default function SupplierRfqPage({ token }) {
   const [rfq, setRfq] = useState(null);
@@ -27,7 +27,12 @@ export default function SupplierRfqPage({ token }) {
         const saved = (quotation?.items || []).find((entry) => entry.requisitionItemId === item.requisitionItemId);
         prices[item.requisitionItemId] = saved ? String(saved.unitPrice) : '';
       }
-      setForm({ notes: quotation?.notes || '', prices });
+      setForm({
+        notes: quotation?.notes || '',
+        prices,
+        deliveryDays: quotation?.deliveryDays ? String(quotation.deliveryDays) : '',
+        validityDays: quotation?.validityDays ? String(quotation.validityDays) : ''
+      });
     } catch (exception) {
       setError(exception.message || 'This response link could not be opened.');
     } finally { setLoading(false); }
@@ -57,7 +62,12 @@ export default function SupplierRfqPage({ token }) {
     try {
       const result = await api(`/supplier/rfq/${encodeURIComponent(token)}/quotation`, {
         method: 'POST',
-        body: JSON.stringify({ notes: form.notes.trim(), items })
+        body: JSON.stringify({
+          notes: form.notes.trim(),
+          deliveryDays: Number(form.deliveryDays),
+          validityDays: Number(form.validityDays),
+          items
+        })
       });
       setNotice(result.message || 'Response submitted.');
       await load();
@@ -76,18 +86,22 @@ export default function SupplierRfqPage({ token }) {
     <header className="no-print border-b bg-white">
       <div className="flex w-full max-w-none items-center justify-between px-4 py-4">
         <BrandLogo />
-        <span className="rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-black">Requisition response portal</span>
+        <span className="rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-black">Supplier quotation portal</span>
       </div>
     </header>
 
     <main className="w-full max-w-none space-y-5 px-4 py-8">
       {loading && <div className="rounded-xl border bg-white p-8 text-center text-sm text-black">Opening your request form…</div>}
-      {!loading && error && <div className="rounded-xl border border-red-200 bg-red-50 p-5 text-sm font-semibold text-black">{error}</div>}
+      {!loading && error && <section role="alert" className="rounded-xl border border-red-200 bg-white p-6 text-black shadow-sm">
+        <h1 className="text-lg font-extrabold">Unable to open RFQ</h1>
+        <p className="mt-2 text-sm">{error}</p>
+        <p className="mt-2 text-xs">If this invitation should be active, contact Procurement and request a replacement link.</p>
+      </section>}
       {!loading && notice && <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-black"><CheckCircle2 size={16} />{notice}</div>}
 
       {!loading && rfq && <form onSubmit={submit} className="space-y-5">
         <PublicPrintToolbar
-          title="Supplier quotation form"
+          title="View RFQ & Submit Quotation"
           reference={`${rfq.supplierDisplayReference || rfq.requisitionReference} · RFQ ${rfq.reference}`}
           label="Print quotation form"
           note="Print the signed-link RFQ and your submitted prices for your records."
@@ -96,14 +110,18 @@ export default function SupplierRfqPage({ token }) {
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-black">Requested items form</p>
-              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">{rfq.supplierDisplayReference || rfq.requisitionReference}</h1>
-              <p className="mt-1 text-sm text-black">RFQ {rfq.reference} · {rfq.title || 'Procurement request'}</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black">View RFQ & Submit Quotation</p>
+              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">RFQ {rfq.reference}</h1>
+              <p className="mt-1 text-sm text-black">{rfq.title || 'Procurement request'}</p>
             </div>
             <div className="rounded-lg bg-slate-50 px-4 py-3 text-right text-xs">
-              <div className="font-bold text-black">Response deadline</div>
+              <div className="font-bold text-black">RFQ date</div>
+              <div className="mt-1 text-black">{dateTimeLabel(rfq.createdAt)}</div>
+              <div className="mt-2 font-bold text-black">Submission deadline</div>
               <div className="mt-1 text-base font-extrabold text-black">{dateTimeLabel(rfq.dueDate)}</div>
-              <div className="mt-1 text-black">Invited supplier: {rfq.supplier.name}</div>
+              <div className="mt-2 text-black">Purchasing organization contact</div>
+              <div className="mt-1 font-bold text-black">{rfq.senderName || 'Procurement Office'}</div>
+              <div className="mt-2 text-black">Invited supplier: {rfq.supplier.name}</div>
             </div>
           </div>
           {rfq.message && <div className="mt-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-5 shadow-sm">
@@ -111,9 +129,19 @@ export default function SupplierRfqPage({ token }) {
             <p className="mt-2 whitespace-pre-wrap text-base font-bold leading-relaxed text-black">{rfq.message}</p>
           </div>}
           {(rfq.senderName || rfq.senderSignature) && <div className="mt-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <strong className="block text-xs font-extrabold uppercase tracking-wide text-black">Sent by</strong>
+            <strong className="block text-xs font-extrabold uppercase tracking-wide text-black">Procurement contact</strong>
             <p className="mt-2 text-sm font-bold text-black">{rfq.senderName || 'Hope Haven Procurement'}</p>
             {rfq.senderSignature && <img src={rfq.senderSignature} alt="Procurement signature" className="mt-3 max-h-20 max-w-full object-contain" />}
+          </div>}
+          {(rfq.instructions || rfq.terms) && <div className="mt-5 grid gap-3 md:grid-cols-2">
+            {rfq.instructions && <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="text-xs font-extrabold uppercase tracking-wide">Quotation instructions</h2>
+              <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-black">{rfq.instructions}</p>
+            </div>}
+            {rfq.terms && <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="text-xs font-extrabold uppercase tracking-wide">Quotation terms and conditions</h2>
+              <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-black">{rfq.terms}</p>
+            </div>}
           </div>}
         </section>
 
@@ -127,7 +155,10 @@ export default function SupplierRfqPage({ token }) {
             <tbody className="divide-y">{rfq.items.map((item) => {
               const price = Number(form.prices[item.requisitionItemId]) || 0;
               return <tr key={item.requisitionItemId}>
-                <td className="px-4 py-3 font-bold">{item.itemName}</td>
+                <td className="px-4 py-3 font-bold">
+                  {item.itemName}
+                  {item.description && <span className="mt-1 block whitespace-pre-wrap font-normal text-black">{item.description}</span>}
+                </td>
                 <td className="px-4 py-3">{item.quantity}</td>
                 <td className="px-4 py-3">{item.unit}</td>
                 <td className="px-4 py-3">{responded ? <strong>{currency(price)}</strong> : <input required type="number" min="0.01" step="0.01" value={form.prices[item.requisitionItemId] || ''} onChange={(event) => setPrice(item.requisitionItemId, event.target.value)} className="field w-32" placeholder="0.00" />}</td>
@@ -147,17 +178,34 @@ export default function SupplierRfqPage({ token }) {
               <span className="flex items-center gap-2 text-sm font-bold text-black"><CheckCircle2 size={17} />Response submitted{rfq.quotation.submittedAt ? ` ${dateTimeLabel(rfq.quotation.submittedAt)}` : ''}</span>
               <span className="text-xs font-bold text-black">Only one response is accepted for each form.</span>
             </div>
-            {rfq.quotation.notes && <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-4">
-              <strong className="text-xs font-extrabold uppercase tracking-wide text-black">Overall comment</strong>
-              <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-black">{rfq.quotation.notes}</p>
-            </div>}
+            <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-4">
+              <strong className="text-xs font-extrabold uppercase tracking-wide text-black">Your quotation terms</strong>
+              <p className="mt-2 text-xs text-black">Delivery lead time: {rfq.quotation.deliveryDays} days</p>
+              {rfq.quotation.validityDays && <p className="mt-1 text-xs text-black">Quotation validity: {rfq.quotation.validityDays} days</p>}
+              {rfq.quotation.notes && <>
+                <strong className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-black">Supplier remarks</strong>
+                <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-black">{rfq.quotation.notes}</p>
+              </>}
+            </div>
           </> : <>
-            <label className="block text-xs font-bold">Overall comment<textarea rows="3" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="field mt-1 h-auto py-2" placeholder="Add any comment that should reach Procurement…" /></label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-bold">Delivery lead time (days)
+                <input required type="number" min="1" step="1" value={form.deliveryDays}
+                  onChange={(event) => setForm({ ...form, deliveryDays: event.target.value })}
+                  className="field mt-1" placeholder="Enter delivery days" />
+              </label>
+              <label className="block text-xs font-bold">Quotation validity (days)
+                <input required type="number" min="1" max="3650" step="1" value={form.validityDays}
+                  onChange={(event) => setForm({ ...form, validityDays: event.target.value })}
+                  className="field mt-1" placeholder="Enter validity days" />
+              </label>
+            </div>
+            <label className="mt-4 block text-xs font-bold">Supplier remarks<textarea rows="3" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="field mt-1 h-auto py-2" placeholder="Add any comment that should reach Procurement…" /></label>
             <p className="mt-3 text-xs text-black">Your response, item prices, and comments are visible to Procurement only. Other invited suppliers cannot see them.</p>
             <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
               <button disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-brand px-5 py-2.5 text-xs font-bold text-black hover:bg-brand/90 disabled:opacity-50">
                 {busy ? <RefreshCw size={14} className="animate-spin" /> : <Send size={14} />}
-                {busy ? 'Submitting…' : 'Submit response'}
+                {busy ? 'Submitting…' : 'Submit Quotation'}
               </button>
             </div>
           </>}

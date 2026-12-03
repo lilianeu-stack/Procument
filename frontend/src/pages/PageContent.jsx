@@ -193,7 +193,8 @@ export default function PageContent({
       onLoadQuotes={actions.onLoadQuotes}
       onSendForApproval={actions.sendPurchaseOrderForApproval}
       onRevokeApproval={actions.revokePurchaseOrderApproval}
-      sendPurchaseOrderToSupplier={actions.sendPurchaseOrderToSupplier} />;
+      sendPurchaseOrderToSupplier={actions.sendPurchaseOrderToSupplier}
+      getPurchaseOrderStockKeepers={actions.getPurchaseOrderStockKeepers} />;
   } else if (page === 'Goods receipts') {
     content = <GoodsReceiptsPage
       user={data.user}

@@ -14,7 +14,9 @@ const MODULE_READ_PAGES = new Set([
   RECEIVED_REQUESTS_PAGE, 'RFQs', 'Email Inbox', PURCHASE_ORDERS_PAGE,
   'Approvals', 'Procurement Requests', 'Notifications',
   'My Procurement Requests', 'Requests from Supervisors', 'Stock Overview',
-  'Stock In', 'Stock Out', 'Inventory Reports', 'Bin Card'
+  'Stock In', 'Stock Out', 'Inventory Reports', 'Bin Card',
+  'Payment Requests', 'Requests from Supervisors', 'Instructions', 'Payment Records',
+  'All Documents', 'Reports', 'Ledger'
 ]);
 
 export function shouldMarkModuleOnOpen(page) {
