@@ -1486,6 +1486,9 @@ export async function applySchemaMigrations() {
     await pool.query("UPDATE items SET storage_location = 'General storage' WHERE storage_location IS NULL OR storage_location = ''");
     await pool.query("INSERT INTO schema_migrations (name) VALUES ('stock-location-backfill')");
   }
+
+  const { migrateRbac } = await import('../scripts/migrate-rbac.js');
+  await migrateRbac(pool);
 }
 
 export default pool;

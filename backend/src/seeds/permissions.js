@@ -1,0 +1,20 @@
+export const permissions = [
+  ['manage_settings', 'manage', 'Settings', false, 'Manage application settings.'],
+  ['manage_terms', 'manage', 'Terms', false, 'Manage application terms.'],
+  ['manage_users', 'manage', 'Users', false, 'Manage user accounts and role assignments.'],
+  ['manage_calendar_settings', 'manage', 'CalendarSettings', false, 'Manage calendar settings.'],
+  ['manage_roles', 'manage', 'Roles', false, 'Manage roles and role permissions.'],
+  ['manage_permissions', 'manage', 'Permissions', false, 'Create, update, and remove permissions.'],
+  ['read_users', 'read', 'Users', false, 'View user accounts.'],
+  ['read_profile', 'read', 'User', true, 'View the signed-in user profile only.'],
+  ['manage_profile', 'manage', 'User', true, 'Manage the signed-in user profile only.'],
+  ['read_requisitions', 'read', 'Requisition', true, 'View own requisitions.'],
+  ['create_requisitions', 'create', 'Requisition', true, 'Create requisitions for own account.'],
+  ['review_requisitions', 'review', 'Requisition', false, 'Review department requisitions.'],
+  ['manage_inventory', 'manage', 'Inventory', false, 'Manage inventory and stock records.'],
+  ['manage_suppliers', 'manage', 'Supplier', false, 'Manage supplier records.'],
+  ['manage_rfqs', 'manage', 'RFQ', false, 'Manage requests for quotation.'],
+  ['review_quotations', 'review', 'Quotation', false, 'Review and evaluate quotations.'],
+  ['manage_purchase_orders', 'manage', 'PurchaseOrder', false, 'Manage purchase orders.'],
+  ['review_invoices', 'review', 'Invoice', false, 'Review submitted invoices.']
+];

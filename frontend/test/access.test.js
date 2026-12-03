@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES, defaultPageForPortal, portalForRole, PORTALS,
+  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES, defaultPageForPortal, portalForRole, PORTALS,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
   PURCHASE_ORDERS_PAGE, SETTINGS_PAGE, STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES,
   SUPERVISOR_INCOMING_PAGE, SUPERVISOR_PAGES, PROFILE_PAGE
@@ -25,6 +25,10 @@ test('restricted pages match the backend role policy', () => {
   assert.equal(canAccessPage('storekeeper', 'Stock movements'), false);
   assert.equal(canAccessPage('finance', 'Stock movements'), false);
   assert.equal(canAccessPage('admin', 'Users'), true);
+  assert.equal(canAccessPage('admin', ACCESS_CONTROL_PAGE), true);
+  for (const role of ['procurement', 'approver', 'finance', 'supervisor', 'requestor', 'storekeeper']) {
+    assert.equal(canAccessPage(role, ACCESS_CONTROL_PAGE), false);
+  }
 });
 
 test('the Administrator Settings page is no longer a user-facing route', () => {

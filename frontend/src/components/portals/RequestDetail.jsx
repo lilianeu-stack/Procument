@@ -137,7 +137,6 @@ export default function RequestDetail({
           <KeyValue label="Department">{requisition.department || '—'}</KeyValue>
           <KeyValue label="Location">{requisition.location || '—'}</KeyValue>
           <KeyValue label="Requested At">{dateTimeLabel(requestedAt)}</KeyValue>
-          <KeyValue label="Estimated total"><span className="text-black">{currency(total)}</span></KeyValue>
           <KeyValue label="Supervisor">{requisition.supervisorName || '—'}</KeyValue>
         </dl>
         {requisition.supervisorNotes && <p className="mt-4 rounded-lg bg-white p-3 text-xs leading-5 text-black">
@@ -156,15 +155,13 @@ export default function RequestDetail({
         {items.length ? <TableScroll minWidth={460}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr><th className="px-2 py-2">Item</th><th className="px-2 py-2">Qty</th><th className="px-2 py-2">Unit cost</th><th className="px-2 py-2">Remarks</th><th className="px-2 py-2 text-right">Total</th></tr>
+              <tr><th className="px-2 py-2">Item</th><th className="px-2 py-2">Qty</th><th className="px-2 py-2">Remarks</th></tr>
             </thead>
             <tbody className="divide-y">
               {items.map((item) => <tr key={item.id}>
                 <td className="px-2 py-2 font-bold">{item.itemName}{item.description && <div className="text-[10px] font-normal text-black">{item.description}</div>}</td>
                 <td className="px-2 py-2">{item.quantity} {item.unit}</td>
-                <td className="px-2 py-2">{currency(item.estimatedUnitCost)}</td>
                 <td className="px-2 py-2 text-black">{item.remarks || '—'}</td>
-                <td className="px-2 py-2 text-right font-bold">{currency(item.lineTotal ?? item.quantity * item.estimatedUnitCost)}</td>
               </tr>)}
             </tbody>
           </table>

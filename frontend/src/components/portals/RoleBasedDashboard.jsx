@@ -7,7 +7,7 @@ import StatusBadge from '../ui/StatusBadge.jsx';
 import {
   EmptyState, ErrorState, LoadingState, TableScroll, TextLink, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
-import { currency, dateLabel } from '../../utils/format.js';
+import { dateLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
@@ -189,7 +189,7 @@ export default function RoleBasedDashboard({
             <TableScroll minWidth={720}>
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-subtle bg-white text-[10px] uppercase tracking-[.06em] text-black">
-                  <tr>{['Reference', isSupervisor ? 'Requester' : 'Title', 'Submitted', 'Cost', 'Status'].map((heading) =>
+                  <tr>{['Reference', isSupervisor ? 'Requester' : 'Title', 'Submitted', 'Status'].map((heading) =>
                     <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-subtle">
@@ -199,7 +199,6 @@ export default function RoleBasedDashboard({
                     </td>
                     <td className="max-w-[230px] truncate px-4 py-3">{isSupervisor ? request.requester : request.title}</td>
                     <td className="whitespace-nowrap px-4 py-3">{dateLabel(request.submittedAt || request.createdAt)}</td>
-                    <td className="whitespace-nowrap px-4 py-3 font-bold">{currency(request.total)}</td>
                     <td className="whitespace-nowrap px-4 py-3"><StatusBadge value={request.status} /></td>
                   </tr>)}
                 </tbody>

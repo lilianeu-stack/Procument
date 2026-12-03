@@ -3,7 +3,7 @@ import { CheckCircle2, FileText, MessageSquare, RefreshCw, Send } from 'lucide-r
 import BrandLogo from '../ui/BrandLogo.jsx';
 import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { api } from '../../services/api.js';
-import { currency, dateTimeLabel } from '../../utils/format.js';
+import { dateTimeLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { clearResponseDraft, readResponseDraft, saveResponseDraft } from '../../utils/responseDraft.js';
 
@@ -82,10 +82,6 @@ export default function RequestResponsePage({ token }) {
   }
 
   const items = request?.items || [];
-  const total = items.reduce(
-    (sum, item) => sum + Number(item.lineTotal ?? Number(item.quantity) * Number(item.estimatedUnitCost)),
-    0
-  );
   const responded = submitted || Boolean(request?.responded);
   const displayReference = requisitionDisplayReference(request || {});
 
@@ -117,10 +113,9 @@ export default function RequestResponsePage({ token }) {
           <p className="text-[10px] font-bold uppercase tracking-widest text-black">Requested items form</p>
           <h1 className="display-font mt-1 text-2xl font-extrabold text-black">{displayReference}</h1>
           <p className="mt-1 text-sm text-black">{request.title || 'Procurement request'}</p>
-          <div className="mt-5 grid gap-3 text-xs sm:grid-cols-3">
+          <div className="mt-5 grid gap-3 text-xs sm:grid-cols-2">
             <div className="rounded-lg border p-3"><span className="block text-black">Department</span><strong className="mt-1 block">{request.department || '—'}</strong></div>
             <div className="rounded-lg border p-3"><span className="block text-black">Requester</span><strong className="mt-1 block">{request.requester || '—'}</strong></div>
-            <div className="rounded-lg border p-3"><span className="block text-black">Grand total</span><strong className="mt-1 block text-black">{currency(total)}</strong></div>
           </div>
         </section>
 
@@ -145,7 +140,7 @@ export default function RequestResponsePage({ token }) {
             <table className="w-full min-w-[720px] text-left text-xs">
               <thead className="bg-slate-50 text-[10px] uppercase text-black">
                 <tr>
-                  {['Item', 'Description', 'Quantity', 'Unit price', 'Total'].map((heading) =>
+                  {['Item', 'Description', 'Quantity'].map((heading) =>
                     <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}
                 </tr>
               </thead>
@@ -154,16 +149,8 @@ export default function RequestResponsePage({ token }) {
                   <td className="px-4 py-3 font-bold">{item.itemName}</td>
                   <td className="max-w-[260px] px-4 py-3 text-black">{item.description || '—'}</td>
                   <td className="whitespace-nowrap px-4 py-3 font-bold">{item.quantity} {item.unit || 'unit'}</td>
-                  <td className="whitespace-nowrap px-4 py-3">{currency(item.estimatedUnitCost)}</td>
-                  <td className="whitespace-nowrap px-4 py-3 text-right font-bold">{currency(item.lineTotal)}</td>
                 </tr>)}
               </tbody>
-              <tfoot>
-                <tr>
-                  <td colSpan="4" className="px-4 py-3 text-right text-xs font-bold">Grand total</td>
-                  <td className="px-4 py-3 text-right text-xs font-extrabold text-black">{currency(total)}</td>
-                </tr>
-              </tfoot>
             </table>
           </div> : <p className="p-6 text-sm text-black">No item lines were supplied with this request.</p>}
         </section>

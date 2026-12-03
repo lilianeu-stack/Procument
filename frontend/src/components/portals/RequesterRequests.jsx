@@ -7,7 +7,7 @@ import {
   EmptyState, ErrorState, LoadingState, Pagination,
   SearchField, TableScroll, TextLink, primaryButtonClass
 } from './PortalUi.jsx';
-import { currency, dateLabel, dateTimeLabel, formatDate } from '../../utils/format.js';
+import { dateLabel, dateTimeLabel, formatDate } from '../../utils/format.js';
 import { validateDateRange } from '../../utils/dates.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import {
@@ -250,7 +250,7 @@ export default function RequesterRequests({
       <table className="print-register-table">
         <thead>
           <tr>
-            {['Reference', 'Title', 'Department', 'Submission date', 'Estimated cost', 'Supervisor action'].map((heading) =>
+            {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor action'].map((heading) =>
               <th key={heading}>{heading}</th>)}
           </tr>
         </thead>
@@ -260,9 +260,8 @@ export default function RequesterRequests({
             <td>{request.title}<br />{request.itemsSummary || ''}</td>
             <td>{request.department || '—'}</td>
             <td>{request.submittedAt || request.createdAt ? dateLabel(request.submittedAt || request.createdAt) : '—'}</td>
-            <td>{request.total === null || request.total === undefined ? '—' : currency(request.total)}</td>
             <td>{supervisorActionLabel(request)}</td>
-          </tr>) : <tr><td colSpan={6}>No records match the active filters.</td></tr>}
+          </tr>) : <tr><td colSpan={5}>No records match the active filters.</td></tr>}
         </tbody>
       </table>
       <p className="print-register-note">
@@ -328,18 +327,17 @@ export default function RequesterRequests({
             <TableScroll minWidth={1080} label="My procurement requests table" className="scrollbar-hide">
               <table className="w-full table-fixed border-collapse text-left text-[13px] text-black">
                 <colgroup>
-                  <col style={{ width: '12%' }} />
-                  <col style={{ width: '24%' }} />
-                  <col style={{ width: '11%' }} />
-                  <col style={{ width: '11%' }} />
-                  <col style={{ width: '11%' }} />
-                  <col style={{ width: '19%' }} />
-                  <col style={{ width: '12%' }} />
+                  <col style={{ width: '13%' }} />
+                  <col style={{ width: '30%' }} />
+                  <col style={{ width: '13%' }} />
+                  <col style={{ width: '14%' }} />
+                  <col style={{ width: '17%' }} />
+                  <col style={{ width: '13%' }} />
                 </colgroup>
                 <thead className="bg-black/[0.025]">
                   <tr className="border-b border-brand">
-                    {['Reference', 'Title', 'Department', 'Submission date', 'Estimated cost', 'Supervisor action', 'Actions'].map((heading, index) =>
-                      <th key={heading} scope="col" className={`${HEADER_CLASS} ${index === 6 ? 'sticky right-0 z-10 border-l border-subtle bg-white' : ''}`}>{heading}</th>)}
+                    {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor action', 'Actions'].map((heading, index) =>
+                      <th key={heading} scope="col" className={`${HEADER_CLASS} ${index === 5 ? 'sticky right-0 z-10 border-l border-subtle bg-white' : ''}`}>{heading}</th>)}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-subtle">
@@ -365,9 +363,6 @@ export default function RequesterRequests({
                       <td className={`${CELL_CLASS} whitespace-nowrap tabular-nums text-black`}
                         title={submitted ? dateTimeLabel(submitted) : ''}>
                         {submitted ? dateLabel(submitted) : '—'}
-                      </td>
-                      <td className={`${CELL_CLASS} whitespace-nowrap font-bold tabular-nums`}>
-                        {request.total === null || request.total === undefined ? '—' : currency(request.total)}
                       </td>
                       <td className={CELL_CLASS}>
                         <span className="inline-flex max-w-full flex-col items-start gap-0.5">

@@ -6,7 +6,7 @@ import {
   ErrorState, KeyValue, LoadingState, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { RFQForm, emailResultNotice } from '../../pages/RfqsPage.jsx';
-import { currency, dateTimeLabel } from '../../utils/format.js';
+import { dateTimeLabel } from '../../utils/format.js';
 import { RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
@@ -76,7 +76,6 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
         <KeyValue label="Department">{request.department || '—'}</KeyValue>
         <KeyValue label="Request status"><StatusBadge value={request.status} /></KeyValue>
         <KeyValue label="Forwarded to procurement">{dateTimeLabel(request.forwardedAt)}</KeyValue>
-        <KeyValue label="Estimated total">{currency(request.financials?.grandTotal ?? request.total)}</KeyValue>
       </div>
       <div className="border-t border-slate-100 px-5 py-3">
         <h3 className="text-[11px] font-extrabold uppercase tracking-[.12em] text-black">
@@ -90,8 +89,6 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
                 <th className="px-3 py-2.5">Description</th>
                 <th className="px-3 py-2.5">Quantity</th>
                 <th className="px-3 py-2.5">Unit</th>
-                <th className="px-3 py-2.5">Unit cost</th>
-                <th className="px-3 py-2.5 text-right">Total</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -100,14 +97,9 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
                 <td className="px-3 py-3 text-black">{item.description || '—'}</td>
                 <td className="px-3 py-3 font-semibold">{item.quantity}</td>
                 <td className="px-3 py-3">{item.unit || 'unit'}</td>
-                <td className="px-3 py-3">{currency(item.estimatedUnitCost)}</td>
-                <td className="px-3 py-3 text-right font-bold">{currency(item.lineTotal ?? Number(item.quantity) * Number(item.estimatedUnitCost))}</td>
               </tr>)}
             </tbody>
           </table>
-          <div className="flex justify-end border-t border-slate-100 pt-3 text-sm font-extrabold">
-            <span>Total</span><span className="ml-3 text-black">{currency(request.financials?.grandTotal ?? request.total)}</span>
-          </div>
         </div> : <p className="mt-2 text-xs text-black">No items recorded.</p>}
       </div>
       <div className="border-t border-slate-100 px-5 py-3 text-[11px] leading-5 text-black">

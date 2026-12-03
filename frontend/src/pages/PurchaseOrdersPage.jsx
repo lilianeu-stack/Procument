@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Mail, Pencil, Plus, Send, Trash2 } from 'lucide-react';
+import { Eye, Mail, Pencil, Send } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
@@ -29,7 +29,6 @@ const createPoButtonClass = 'inline-flex min-h-10 w-full items-center justify-ce
 const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 const rowPrimaryActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-reference px-2.5 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 
-const emptyLine = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit', unitPrice: '' });
 const TODAY = toDateInputValue();
 
 function normalizeDetail(response) {
@@ -165,31 +164,7 @@ function canSendForApproval(order) {
   return !['Required', 'Collecting'].includes(order?.supplierPricingStatus);
 }
 
-// The awarded quotation, not the requisition estimate, is authoritative. Mirror
-// the backend's distribution across the original lines so the on-screen totals
-// agree with what will be saved.
-function distributeAwardedAmount(lines, amount) {
-  const totalCents = Math.round(Number(amount) * 100);
-  if (!Number.isFinite(totalCents) || totalCents <= 0 || !lines.length) return lines;
-  const totalUnits = lines.reduce((sum, line) => sum + (Number(line.quantity) || 0), 0) || 1;
-  const estimateTotal = lines.reduce((sum, line) => (
-    sum + (Number(line.quantity) || 0) * (Number(line.estimatedUnitCost) || 0)
-  ), 0);
-  let remainingCents = totalCents;
-  return lines.map((line, index) => {
-    const weight = estimateTotal > 0
-      ? (Number(line.quantity) || 0) * (Number(line.estimatedUnitCost) || 0) / estimateTotal
-      : (Number(line.quantity) || 0) / totalUnits;
-    const lineCents = index === lines.length - 1 ? remainingCents : Math.round(totalCents * weight);
-    remainingCents -= lineCents;
-    const quantity = Number(line.quantity) || 1;
-    return { ...line, unitPrice: String((lineCents / 100) / quantity) };
-  });
-}
-
-// Only lines the supplier actually entered in its quotation are shown on the
-// purchase order form. Requisition estimates are used solely as a fallback
-// when no itemised quotation exists.
+// Only itemized lines submitted by the supplier can be placed on a purchase order.
 function supplierQuoteLines(items) {
   return (Array.isArray(items) ? items : [])
     .filter((line) => String(line.itemName || '').trim())
@@ -208,51 +183,39 @@ function validateLines(lines) {
   for (const [index, line] of lines.entries()) {
     if (!String(line.itemName || '').trim()) return `Line ${index + 1} needs a description.`;
     if (!Number.isInteger(Number(line.quantity)) || Number(line.quantity) < 1) return `Line ${index + 1} needs a whole quantity of at least 1.`;
-    if (line.unitPrice === '' || !Number.isFinite(Number(line.unitPrice)) || Number(line.unitPrice) < 0) return `Line ${index + 1} needs a valid unit price.`;
+    if (line.unitPrice === '' || !Number.isFinite(Number(line.unitPrice)) || Number(line.unitPrice) <= 0) return `Line ${index + 1} needs a valid supplier unit price.`;
   }
   return '';
 }
 
-function ItemTable({ lines, onChange, onAdd, onRemove }) {
+function ItemTable({ lines }) {
   return <div className="space-y-3">
     <div className="overflow-x-auto rounded-lg border border-brand">
       <table className="w-full min-w-[760px] text-left text-xs">
         <thead className="bg-white text-[10px] uppercase text-black">
-          <tr>{['Item No.', 'Quantity', 'Unit', 'Description', 'Unit Price', 'Total Price', ''].map((heading) =>
+          <tr>{['Item No.', 'Quantity', 'Unit', 'Description', 'Supplier unit price', 'Total price'].map((heading) =>
             <th key={heading} className="whitespace-nowrap px-3 py-3 font-bold">{heading}</th>)}</tr>
         </thead>
         <tbody className="divide-y">
           {lines.map((line, index) => <tr key={line.id || `line-${index}`} className="align-top">
             <td className="px-3 py-3 font-bold text-black">{index + 1}</td>
-            <td className="px-3 py-3"><input required type="number" min="1" step="1" value={line.quantity}
-              onChange={(event) => onChange(index, 'quantity', event.target.value)} className="field mt-0 w-20" /></td>
-            <td className="px-3 py-3"><input required value={line.unit}
-              onChange={(event) => onChange(index, 'unit', event.target.value)} className="field mt-0 w-24" /></td>
+            <td className="px-3 py-3">{line.quantity}</td>
+            <td className="px-3 py-3">{line.unit}</td>
             <td className="min-w-[220px] px-3 py-3">
-              <input required value={line.itemName} placeholder="Item name"
-                onChange={(event) => onChange(index, 'itemName', event.target.value)} className="field mt-0" />
-              <input value={line.description} placeholder="Description / specification"
-                onChange={(event) => onChange(index, 'description', event.target.value)} className="field mt-1.5" />
+              <span className="font-bold">{line.itemName}</span>
+              {line.description && <span className="mt-1 block text-black">{line.description}</span>}
             </td>
-            <td className="px-3 py-3"><input required type="number" min="0" step="0.01" value={line.unitPrice}
-              onChange={(event) => onChange(index, 'unitPrice', event.target.value)} className="field mt-0 w-28" /></td>
+            <td className="whitespace-nowrap px-3 py-4">{formatRwf(line.unitPrice)}</td>
             <td className="whitespace-nowrap px-3 py-4 font-bold">{formatRwf((Number(line.quantity) || 0) * (Number(line.unitPrice) || 0))}</td>
-            <td className="px-3 py-3"><button type="button" onClick={() => onRemove(index)} aria-label={`Remove line ${index + 1}`}
-              className="inline-flex items-center gap-1 rounded-lg p-2 text-black hover:bg-white hover:text-black">
-              <Trash2 size={14} /><span className="text-[10px] font-bold">Remove</span>
-            </button></td>
           </tr>)}
         </tbody>
       </table>
     </div>
-    <button type="button" onClick={onAdd} className="inline-flex items-center gap-1.5 rounded-lg border border-brand px-3 py-2 text-xs font-bold text-black">
-      <Plus size={14} />Add line
-    </button>
   </div>;
 }
 
 export function OrderForm({
-  rfqs, recommendations = [], requisition, initialRfqId, initialSupplierId,
+  rfqs, recommendations = [], initialRfqId, initialSupplierId,
   initialItems = [], onLoadQuotes, onClose, onSubmit, onSendIntent
 }) {
   const awardedRfqs = rfqs.filter((rfq) => rfq.status === 'Awarded').map((rfq) => {
@@ -290,26 +253,14 @@ export function OrderForm({
   const initialKey = selectableRfqs.find((rfq) =>
     Number(rfq.id) === Number(initialRfqId) &&
     (!initialSupplierId || Number(rfq.__supplierId) === Number(initialSupplierId)))?.__key || '';
-  const requisitionItemsKey = JSON.stringify(requisition?.items || []);
   const initialItemsKey = JSON.stringify(initialItems || []);
   const initialSupplierLines = useMemo(() => supplierQuoteLines(initialItems), [initialItemsKey]);
-  const requisitionLines = useMemo(() => (Array.isArray(requisition?.items)
-    ? requisition.items.filter((line) => String(line.itemName || '').trim()).map((line) => ({
-        itemName: line.itemName || '',
-        description: line.description || '',
-        quantity: String(line.quantity ?? 1),
-        unit: line.unit || 'unit',
-        unitPrice: String(line.estimatedUnitCost ?? '')
-      }))
-    : []), [requisitionItemsKey]);
   const [form, setForm] = useState({
     selection: initialKey,
     deliveryDate: '',
     type: 'Standard'
   });
-  const [lines, setLines] = useState(initialSupplierLines.length
-    ? initialSupplierLines
-    : requisitionLines.length ? requisitionLines : [emptyLine()]);
+  const [lines, setLines] = useState(initialSupplierLines);
   const [preparedSignature, setPreparedSignature] = useState('');
   const [approvedSignature, setApprovedSignature] = useState('');
   const [error, setError] = useState('');
@@ -317,16 +268,16 @@ export function OrderForm({
 
   const selectedRfq = selectableRfqs.find((rfq) => rfq.__key === form.selection);
   const selectedKey = selectedRfq?.__key || '';
-  const awardedAmount = Number(selectedRfq?.awardedAmount) || 0;
   const supplier = supplierFor(selectedRfq);
 
   useEffect(() => {
     let active = true;
     async function applySupplierLines() {
       if (!selectedRfq) {
-        if (active) setLines([emptyLine()]);
+        if (active) setLines([]);
         return;
       }
+      if (active) setError('');
       // The recommendation card already carries the exact lines the supplier submitted.
       const passedLines = selectedKey === initialKey ? initialSupplierLines : [];
       if (passedLines.length) {
@@ -341,8 +292,6 @@ export function OrderForm({
         if (active) setLines(recommendedLines);
         return;
       }
-      // Awarded RFQs have no recommendation snapshot, so read the selected
-      // quotation and its itemised lines from the RFQ response record.
       if (onLoadQuotes && selectedRfq.id) {
         try {
           const detail = await onLoadQuotes(selectedRfq.id);
@@ -356,18 +305,21 @@ export function OrderForm({
             setLines(quotedLines);
             return;
           }
-        } catch { /* the requisition estimate remains a safe fallback */ }
+        } catch {
+          if (active) {
+            setLines([]);
+            setError('The selected supplier quotation could not be loaded. Please try again.');
+          }
+          return;
+        }
       }
       if (!active) return;
-      setLines(requisitionLines.length ? distributeAwardedAmount(requisitionLines, awardedAmount) : [emptyLine()]);
+      setLines([]);
+      setError('The selected supplier quotation has no itemized prices. A purchase order cannot be created until the supplier submits prices for every requested item.');
     }
     void applySupplierLines();
     return () => { active = false; };
-  }, [selectedKey, initialKey, initialItemsKey, requisitionItemsKey, awardedAmount, recommendations, onLoadQuotes]);
-
-  function updateLine(index, key, value) {
-    setLines((current) => current.map((line, position) => position === index ? { ...line, [key]: value } : line));
-  }
+  }, [selectedKey, initialKey, initialItemsKey, recommendations, onLoadQuotes]);
 
   function formPayload() {
     // The backend derives lines, VAT and totals from the quotation. When the
@@ -389,6 +341,7 @@ export function OrderForm({
     if (form.deliveryDate < TODAY) return 'The delivery date cannot be in the past.';
     if (!preparedSignature) return 'Upload the Prepared by signature image.';
     if (!approvedSignature) return 'Upload the Approved by signature image.';
+    if (!lines.length) return 'The selected supplier quotation must include itemized prices for every requested item.';
     return validateLines(lines);
   }
 
@@ -475,9 +428,8 @@ export function OrderForm({
 
       <section>
         <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Purchase order items</h3>
-        <ItemTable lines={lines} onChange={updateLine} onAdd={() => setLines((current) => [...current, emptyLine()])}
-          onRemove={(index) => setLines((current) => current.length === 1 ? current : current.filter((_, position) => position !== index))} />
-        <p className="mt-2 text-[10px] text-black">Items, quantities, descriptions and prices are the lines the selected supplier entered in its quotation. Requisition estimates are used only when a supplier did not provide itemised lines.</p>
+        {lines.length ? <ItemTable lines={lines} /> : <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-black">No itemized supplier prices are available for this RFQ.</p>}
+        <p className="mt-2 text-[10px] text-black">Item descriptions, quantities and prices are read-only and come directly from the selected supplier quotation.</p>
       </section>
 
       <ErrorMessage>{error}</ErrorMessage>
@@ -499,13 +451,8 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
     supplierContact: order.supplierContact || '',
     supplierAddress: order.supplierAddress || ''
   });
-  const [lines, setLines] = useState(detailLines(order).length ? detailLines(order) : [emptyLine()]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-
-  function updateLine(index, key, value) {
-    setLines((current) => current.map((line, position) => position === index ? { ...line, [key]: value } : line));
-  }
 
   function formPayload() {
     // Totals are deliberately not sent: the backend recalculates them.
@@ -513,23 +460,13 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
       type: form.type,
       deliveryDate: form.deliveryDate,
       supplierContact: form.supplierContact,
-      supplierAddress: form.supplierAddress,
-      items: lines.map((line) => ({
-        ...(line.id ? { id: Number(line.id) } : {}),
-        itemName: String(line.itemName).trim(),
-        description: String(line.description || '').trim(),
-        quantity: Number(line.quantity),
-        unit: line.unit || 'unit',
-        unitPrice: Number(line.unitPrice)
-      }))
+      supplierAddress: form.supplierAddress
     };
   }
 
   async function startSend() {
     if (!form.deliveryDate) { setError('Choose the delivery date.'); return; }
     if (form.deliveryDate < TODAY) { setError('The delivery date cannot be in the past.'); return; }
-    const problem = validateLines(lines);
-    if (problem) { setError(problem); return; }
     setError('');
     setBusy(true);
     try {
@@ -581,8 +518,8 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
 
       <section>
         <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Purchase order items</h3>
-        <ItemTable lines={lines} onChange={updateLine} onAdd={() => setLines((current) => [...current, emptyLine()])}
-          onRemove={(index) => setLines((current) => current.length === 1 ? current : current.filter((_, position) => position !== index))} />
+        <ItemTable lines={detailLines(order)} />
+        <p className="mt-2 text-[10px] text-black">Supplier quotation items and prices cannot be changed after they are added to the purchase order.</p>
       </section>
 
       <ErrorMessage>{error}</ErrorMessage>
@@ -1088,7 +1025,7 @@ export default function PurchaseOrdersPage({
       </div> : <EmptyState>{requestId ? 'No purchase orders for this request yet.' : 'No purchase orders are ready.'}</EmptyState>}
     </PageCard>
 
-    {creating && <OrderForm rfqs={scopedRfqs} recommendations={visibleRecommendations} requisition={requisition}
+    {creating &&     <OrderForm rfqs={scopedRfqs} recommendations={visibleRecommendations}
       initialRfqId={initialRfqId} initialSupplierId={initialSupplierId}
       initialItems={poSelection?.items || linkedRecommendation?.items || []}
       onLoadQuotes={onLoadQuotes}

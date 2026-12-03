@@ -9,7 +9,7 @@ import PurchaseOrdersPage from './PurchaseOrdersPage.jsx';
 import GoodsReceiptsPage from './GoodsReceiptsPage.jsx';
 import InvoicesPage from './InvoicesPage.jsx';
 import StoreRequestsPage from './StoreRequestsPage.jsx';
-import { UsersPage } from './AdminPages.jsx';
+import { AccessControlPage, UsersPage } from './AdminPages.jsx';
 import ReceivedRequests from '../components/portals/ReceivedRequests.jsx';
 import ProcurementDocumentView from '../components/portals/ProcurementDocumentView.jsx';
 import ProcurementProcessingPage from '../components/portals/ProcurementProcessingPage.jsx';
@@ -17,8 +17,8 @@ import PortalMessages from '../components/portals/PortalMessages.jsx';
 import NotificationsPage from '../notifications/NotificationsPage.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
 import {
-  PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, RECEIVED_REQUESTS_PAGE,
-  roleLabel
+  ACCESS_CONTROL_PAGE, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE,
+  PROFILE_PAGE, RECEIVED_REQUESTS_PAGE, roleLabel
 } from '../utils/access.js';
 import { reportForPage } from '../utils/reportFields.js';
 import { SUPERVISOR_PENDING } from '../utils/status.js';
@@ -95,6 +95,19 @@ export default function PageContent({
       onUpdated={actions.onProfileUpdated}
       onClose={() => navigate('Overview')}
     />;
+  } else if (page === ACCESS_CONTROL_PAGE) {
+    content = <AccessControlPage
+      user={data.user}
+      users={data.users}
+      onGetRoles={actions.onGetRbacRoles}
+      onGetPermissions={actions.onGetRbacPermissions}
+      onUpdateUserRoles={actions.onUpdateUserRoles}
+      onUpdateRolePermissions={actions.onUpdateRolePermissions}
+      onCreateRole={actions.onCreateRbacRole}
+      onCreatePermission={actions.onCreateRbacPermission}
+      onUpdatePermission={actions.onUpdateRbacPermission}
+      onDeletePermission={actions.onDeleteRbacPermission}
+    />;
   } else if (page === 'Email Inbox') {
     content = <Suspense fallback={<div role="status" className="rounded-xl border border-slate-100 bg-white p-8 text-sm text-black">Loading email inbox…</div>}>
       <EmailInboxPage actions={actions} query={query} />
@@ -159,7 +172,7 @@ export default function PageContent({
       onPreviewCommittee={actions.onPreviewCommittee}
       onLoadCommitteeReviews={actions.onLoadCommitteeReviews}
       onResendCommitteeReview={actions.onResendCommitteeReview}
-      onQuote={actions.onQuote} onAward={actions.onAward}
+      onAward={actions.onAward}
       onLoadEmailDeliveries={actions.onLoadEmailDeliveries}
       onRetryFailedEmails={actions.onRetryFailedEmails}
       onResendRfqEmail={actions.onResendRfqEmail}
@@ -195,6 +208,7 @@ export default function PageContent({
     content = <StoreRequestsPage requests={data.storeRequests} items={data.items} user={data.user} onCreate={actions.onCreateStoreRequest} onDecision={actions.onStoreDecision} onIssue={actions.onIssueStoreRequest} />;
   } else if (page === 'Users') {
     content = <UsersPage
+      user={data.user}
       users={data.users}
       departments={data.departments}
       onCreateUser={actions.onCreateUser}

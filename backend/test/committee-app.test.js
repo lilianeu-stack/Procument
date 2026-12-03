@@ -958,7 +958,8 @@ test('requester submits a request routed only to the assigned Department Supervi
   assert.equal(own.response.status, 200, own.data.message);
   assert.equal(own.data.requisition.items.length, 1);
   assert.equal(own.data.requisition.attachmentCount, 1);
-  assert.equal(own.data.requisition.total, 50);
+  assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition, 'total'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition.items[0], 'estimatedUnitCost'), false);
 
   const supervisorA = await request('/portal/supervisor/requisitions', { user: users.supervisorA });
   assert.equal(supervisorA.response.status, 200);
@@ -996,7 +997,10 @@ test('requester can submit a request without a budget code', async () => {
   assert.equal(detail.data.requisition.items.length, 2);
   assert.equal(detail.data.requisition.items[0].itemName, 'QA item one');
   assert.equal(detail.data.requisition.items[1].itemName, 'QA item two');
-  assert.equal(detail.data.requisition.total, 80);
+  assert.equal(Object.prototype.hasOwnProperty.call(detail.data.requisition, 'total'), false);
+  assert.ok(detail.data.requisition.items.every((item) =>
+    !Object.prototype.hasOwnProperty.call(item, 'estimatedUnitCost')
+  ));
 });
 
 test('supervisor approval requires an explicit Procurement forwarding decision', async () => {
@@ -1792,6 +1796,17 @@ test('purchase orders stay linked to their original department request', async (
      VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
     [rfq.data.id, supplierId, 150, 5, 4, 4]
   );
+  const [[requestItem]] = await pool.execute(
+    'SELECT id, item_name AS itemName, description, quantity, unit FROM requisition_items WHERE requisition_id = ? ORDER BY id LIMIT 1',
+    [requisitionId]
+  );
+  await pool.execute(
+    `INSERT INTO quotation_items
+       (quotation_id, requisition_item_id, item_name, description, quantity, unit, unit_price, line_total)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [quoteRows.insertId, requestItem.id, requestItem.itemName, requestItem.description,
+      requestItem.quantity, requestItem.unit, 75, 150]
+  );
   const award = await request(`/rfqs/${rfq.data.id}/award`, {
     method: 'POST', user: admin, body: { quotationId: Number(quoteRows.insertId) }
   });
@@ -2058,7 +2073,24 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
         notes: 'QA batch response'
       }
     });
-    assert.equal(recordedQuote.response.status, 201, recordedQuote.data.message);
+    assert.equal(recordedQuote.response.status, 403);
+    const [[singleItem]] = await pool.execute(
+      'SELECT id, item_name AS itemName, description, quantity, unit FROM requisition_items WHERE requisition_id = ? ORDER BY id LIMIT 1',
+      [singleRequisition.id]
+    );
+    const [supplierQuote] = await pool.execute(
+      `INSERT INTO quotations (rfq_id, supplier_id, amount, delivery_days, notes, submitted_at)
+       VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+      [singleRfq.data.id, singleSupplier.id, 456, 3, 'QA batch response']
+    );
+    await pool.execute(
+      `INSERT INTO quotation_items
+         (quotation_id, requisition_item_id, item_name, description, quantity, unit, unit_price, line_total)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [supplierQuote.insertId, singleItem.id, singleItem.itemName, singleItem.description,
+        singleItem.quantity, singleItem.unit, 228, 456]
+    );
+    await pool.execute("UPDATE rfqs SET status = 'Evaluating' WHERE id = ?", [singleRfq.data.id]);
 
     const committeeSend = await request('/rfqs/send-to-committee', {
       method: 'POST', user: users.procurement,

@@ -54,14 +54,15 @@ test('requested items email contains a quantity form and reply instructions', ()
   assert.match(email.text, /Department: IT/);
   assert.match(email.html, /Department/);
   assert.match(email.html, /IT/);
-  assert.match(email.text, /Item \| Description \| Quantity \| Unit price \| Total/);
-  assert.match(email.text, /PC \| Desktop computer \| 2 pieces \| RWF 300\.00 \| RWF 600\.00/);
-  assert.match(email.text, /GRAND TOTAL: RWF 600\.00/);
+  assert.match(email.text, /Item \| Description \| Quantity/);
+  assert.match(email.text, /PC \| Desktop computer \| 2 pieces/);
+  assert.doesNotMatch(email.text, /Unit price|RWF 300\.00|RWF 600\.00|GRAND TOTAL/);
   assert.match(email.text, /ADD A COMMENT \/ RESPOND ONLINE/);
   assert.match(email.text, /http:\/\/localhost:5173\/#\/response\?token=a{32}/);
   assert.match(email.text, /TO ADD A COMMENT/);
   assert.match(email.html, /<th[^>]*>Quantity<\/th>/);
   assert.match(email.html, /2 pieces/);
+  assert.doesNotMatch(email.html, /Unit price|RWF 300\.00|RWF 600\.00|Grand total/);
   assert.match(email.html, /href="http:\/\/localhost:5173\/#\/response\?token=a{32}"/);
   assert.match(email.html, /Add a comment \/ respond online/);
   assert.match(email.html, /To add a comment/);
@@ -90,6 +91,7 @@ test('requested items email carries the sender name and inline signature image',
   assert.match(email.text, /Sent by: Jane Sender/);
   assert.match(email.html, /Sent by/);
   assert.match(email.html, /Jane Sender/);
+  assert.doesNotMatch(email.html, /RWF 300\.00|RWF 600\.00|Unit price|Grand total/);
   assert.match(email.html, /src="cid:requisition-sender-signature"/);
   assert.equal(email.inlineImages.length, 1);
   assert.equal(email.inlineImages[0].cid, 'requisition-sender-signature');
@@ -166,8 +168,9 @@ test('supplier form email reuses the requisition item table and secure supplier 
   });
 
   assert.equal(email.subject, 'Requested items - RFQ-1');
-  assert.match(email.text, /Item \| Description \| Quantity \| Unit price \| Total/);
-  assert.match(email.text, /PC \| Desktop computer \| 2 pieces \| RWF 300\.00 \| RWF 600\.00/);
+  assert.match(email.text, /Item \| Description \| Quantity/);
+  assert.match(email.text, /PC \| Desktop computer \| 2 pieces/);
+  assert.doesNotMatch(email.text, /Unit price|RWF 300\.00|RWF 600\.00|GRAND TOTAL/);
   assert.match(email.text, /VIEW REQUEST AND RESPOND/);
   assert.match(email.text, /#\/supplier\/RFQ\?token=v1\.test\.token/);
   assert.doesNotMatch(email.text, /\[REQ:42:a{32}\]/);

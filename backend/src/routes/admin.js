@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
 import pool from '../config/db.js';
 import { writeAudit } from '../lib/events.js';
-import { allowRoles } from '../middleware/auth.js';
+import { allowPermission, allowRoles } from '../middleware/auth.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { USER_ROLES } from '../utils/roles.js';
 import { clearSettingsCache, getSettings, saveSettings, SETTINGS_DEFAULTS } from '../services/settings.js';
@@ -13,8 +13,283 @@ const ROLES = USER_ROLES;
 const DEPARTMENT_ASSIGNED_ROLES = ['supervisor', 'requestor', 'storekeeper', 'head_of_department'];
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_ROWS = 500;
+const SLUG_PATTERN = /^[a-z][a-z0-9_]{1,99}$/;
+const REQUIRED_ADMIN_PERMISSIONS = ['manage_roles', 'manage_permissions'];
 
 router.use(allowRoles('admin'));
+
+router.get('/rbac/roles', allowPermission('manage', 'Roles'), async (_req, res, next) => {
+  try {
+    const [roles] = await pool.query(
+      `SELECT r.id, r.slug, r.name, r.description,
+          COUNT(DISTINCT ur.user_id) AS userCount,
+          GROUP_CONCAT(DISTINCT p.action_slug ORDER BY p.action_slug SEPARATOR ',') AS permissionSlugs
+         FROM roles r
+         LEFT JOIN user_roles ur ON ur.role_id = r.id
+         LEFT JOIN role_permissions rp ON rp.role_id = r.id
+         LEFT JOIN permissions p ON p.id = rp.permission_id
+        GROUP BY r.id
+        ORDER BY r.name`
+    );
+    return res.json({
+      roles: roles.map((role) => ({
+        ...role,
+        userCount: Number(role.userCount),
+        permissionSlugs: role.permissionSlugs ? role.permissionSlugs.split(',') : []
+      }))
+    });
+  } catch (error) { return next(error); }
+});
+
+router.post('/rbac/roles', allowPermission('manage', 'Roles'), async (req, res, next) => {
+  const name = text(req.body.name, 100);
+  const suppliedSlug = text(req.body.slug, 80);
+  const slug = suppliedSlug || name.normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  const description = text(req.body.description, 255) || null;
+  const permissionSlugs = req.body.permissionSlugs === undefined ? [] : req.body.permissionSlugs;
+  if (!SLUG_PATTERN.test(slug) || !name || !Array.isArray(permissionSlugs) ||
+      permissionSlugs.some((permissionSlug) => typeof permissionSlug !== 'string')) {
+    return badRequest(res, 'Enter a role name that produces a valid slug and valid permissions.');
+  }
+  const slugs = [...new Set(permissionSlugs)];
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [permissions] = slugs.length
+      ? await connection.query('SELECT id, action_slug FROM permissions WHERE action_slug IN (?)', [slugs])
+      : [[]];
+    if (permissions.length !== slugs.length) {
+      await connection.rollback();
+      return badRequest(res, 'One or more permission slugs do not exist.');
+    }
+    const [result] = await connection.execute(
+      'INSERT INTO roles (slug, name, description) VALUES (?, ?, ?)',
+      [slug, name, description]
+    );
+    for (const permission of permissions) {
+      await connection.execute(
+        'INSERT INTO role_permissions (role_id, permission_id, granted_by) VALUES (?, ?, ?)',
+        [result.insertId, permission.id, req.user.id]
+      );
+    }
+    await writeAudit(connection, req.user.id, 'role_created', 'role', slug, {
+      name, description, permissionSlugs: slugs
+    });
+    await connection.commit();
+    return res.status(201).json({ id: result.insertId, slug, name, description, permissionSlugs: slugs });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A role with that slug already exists.' });
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.get('/rbac/permissions', allowPermission('manage', 'Permissions'), async (_req, res, next) => {
+  try {
+    const [permissions] = await pool.query(
+      `SELECT id, action_slug AS actionSlug, action, subject,
+          own_user_only AS ownUserOnly, description
+         FROM permissions ORDER BY subject, action`
+    );
+    return res.json({ permissions: permissions.map((permission) => ({
+      ...permission, ownUserOnly: Boolean(permission.ownUserOnly)
+    })) });
+  } catch (error) { return next(error); }
+});
+
+router.post('/rbac/permissions', allowPermission('manage', 'Permissions'), async (req, res, next) => {
+  const actionSlug = text(req.body.actionSlug, 100);
+  const action = text(req.body.action, 80);
+  const subject = text(req.body.subject, 100);
+  const description = text(req.body.description, 255) || null;
+  const ownUserOnly = req.body.ownUserOnly === true;
+  if (!SLUG_PATTERN.test(actionSlug) || !action || !subject ||
+      (req.body.ownUserOnly !== undefined && typeof req.body.ownUserOnly !== 'boolean')) {
+    return badRequest(res, 'Enter a valid action slug, action, subject, and own-user-only setting.');
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [result] = await connection.execute(
+      `INSERT INTO permissions (action_slug, action, subject, own_user_only, description)
+       VALUES (?, ?, ?, ?, ?)`,
+      [actionSlug, action, subject, ownUserOnly, description]
+    );
+    await writeAudit(connection, req.user.id, 'permission_created', 'permission', String(result.insertId), {
+      actionSlug, action, subject, ownUserOnly
+    });
+    await connection.commit();
+    return res.status(201).json({ id: result.insertId, actionSlug, action, subject, ownUserOnly, description });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A permission with that slug or action and subject already exists.' });
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.patch('/rbac/permissions/:id', allowPermission('manage', 'Permissions'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return badRequest(res, 'Invalid permission identifier.');
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.execute('SELECT * FROM permissions WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Permission not found.' });
+    }
+    const current = rows[0];
+    const actionSlug = req.body.actionSlug === undefined ? current.action_slug : text(req.body.actionSlug, 100);
+    const action = req.body.action === undefined ? current.action : text(req.body.action, 80);
+    const subject = req.body.subject === undefined ? current.subject : text(req.body.subject, 100);
+    const ownUserOnly = req.body.ownUserOnly === undefined
+      ? Boolean(current.own_user_only) : req.body.ownUserOnly;
+    const description = req.body.description === undefined
+      ? current.description : (text(req.body.description, 255) || null);
+    if (!SLUG_PATTERN.test(actionSlug) || !action || !subject || typeof ownUserOnly !== 'boolean') {
+      await connection.rollback();
+      return badRequest(res, 'Enter a valid action slug, action, subject, and own-user-only setting.');
+    }
+    if (REQUIRED_ADMIN_PERMISSIONS.includes(current.action_slug) &&
+        (actionSlug !== current.action_slug || action !== 'manage' ||
+          subject !== (current.action_slug === 'manage_roles' ? 'Roles' : 'Permissions'))) {
+      await connection.rollback();
+      return badRequest(res, 'Core administrator access permissions cannot be renamed or repurposed.');
+    }
+    if (REQUIRED_ADMIN_PERMISSIONS.includes(current.action_slug) && ownUserOnly) {
+      await connection.rollback();
+      return badRequest(res, 'Core administrator access permissions cannot be restricted to own-user records.');
+    }
+    await connection.execute(
+      `UPDATE permissions SET action_slug = ?, action = ?, subject = ?,
+          own_user_only = ?, description = ? WHERE id = ?`,
+      [actionSlug, action, subject, ownUserOnly, description, id]
+    );
+    await writeAudit(connection, req.user.id, 'permission_updated', 'permission', String(id), {
+      actionSlug, action, subject, ownUserOnly
+    });
+    await connection.commit();
+    return res.json({ id, actionSlug, action, subject, ownUserOnly, description });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A permission with that slug or action and subject already exists.' });
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.delete('/rbac/permissions/:id', allowPermission('manage', 'Permissions'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return badRequest(res, 'Invalid permission identifier.');
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.execute('SELECT action_slug FROM permissions WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Permission not found.' });
+    }
+    if (REQUIRED_ADMIN_PERMISSIONS.includes(rows[0].action_slug)) {
+      await connection.rollback();
+      return badRequest(res, 'Core administrator access permissions cannot be deleted.');
+    }
+    await connection.execute('DELETE FROM permissions WHERE id = ?', [id]);
+    await writeAudit(connection, req.user.id, 'permission_deleted', 'permission', String(id), {
+      actionSlug: rows[0].action_slug
+    });
+    await connection.commit();
+    return res.json({ message: 'Permission deleted.' });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.put('/rbac/roles/:slug/permissions', allowPermission('manage', 'Roles'), async (req, res, next) => {
+  const roleSlug = text(req.params.slug, 80);
+  const permissionSlugs = req.body.permissionSlugs;
+  if (!Array.isArray(permissionSlugs) || permissionSlugs.some((slug) => typeof slug !== 'string')) {
+    return badRequest(res, 'permissionSlugs must be an array of permission slugs.');
+  }
+  const slugs = [...new Set(permissionSlugs)];
+  if (roleSlug === 'admin' && REQUIRED_ADMIN_PERMISSIONS.some((slug) => !slugs.includes(slug))) {
+    return badRequest(res, 'The Administrator role must retain its core role and permission management access.');
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [roles] = await connection.execute('SELECT id FROM roles WHERE slug = ? LIMIT 1 FOR UPDATE', [roleSlug]);
+    if (!roles.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Role not found.' });
+    }
+    const [permissions] = slugs.length
+      ? await connection.query('SELECT id, action_slug FROM permissions WHERE action_slug IN (?)', [slugs])
+      : [[]];
+    if (permissions.length !== slugs.length) {
+      await connection.rollback();
+      return badRequest(res, 'One or more permission slugs do not exist.');
+    }
+    await connection.execute('DELETE FROM role_permissions WHERE role_id = ?', [roles[0].id]);
+    for (const permission of permissions) {
+      await connection.execute(
+        'INSERT INTO role_permissions (role_id, permission_id, granted_by) VALUES (?, ?, ?)',
+        [roles[0].id, permission.id, req.user.id]
+      );
+    }
+    await writeAudit(connection, req.user.id, 'role_permissions_updated', 'role', roleSlug, {
+      permissionSlugs: slugs
+    });
+    await connection.commit();
+    return res.json({ role: roleSlug, permissionSlugs: slugs });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.put('/rbac/users/:id/roles', allowPermission('manage', 'Users'), async (req, res, next) => {
+  const userId = parseId(req.params.id);
+  const roleSlugs = req.body.roleSlugs;
+  if (!userId || !Array.isArray(roleSlugs) || !roleSlugs.length ||
+      roleSlugs.some((slug) => typeof slug !== 'string')) {
+    return badRequest(res, 'Select at least one valid role for the user.');
+  }
+  const slugs = [...new Set(roleSlugs)];
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [users] = await connection.execute('SELECT id FROM users WHERE id = ? LIMIT 1 FOR UPDATE', [userId]);
+    if (!users.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'User not found.' });
+    }
+    const [roles] = await connection.query('SELECT id, slug FROM roles WHERE slug IN (?)', [slugs]);
+    if (roles.length !== slugs.length) {
+      await connection.rollback();
+      return badRequest(res, 'One or more role slugs do not exist.');
+    }
+    await connection.execute('DELETE FROM user_roles WHERE user_id = ?', [userId]);
+    for (const role of roles) {
+      await connection.execute(
+        'INSERT INTO user_roles (user_id, role_id, granted_by) VALUES (?, ?, ?)',
+        [userId, role.id, req.user.id]
+      );
+    }
+    await writeAudit(connection, req.user.id, 'user_roles_updated', 'user', String(userId), {
+      roleSlugs: slugs
+    });
+    await connection.commit();
+    return res.json({ userId, roleSlugs: slugs });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally { connection.release(); }
+});
 
 router.get('/settings', async (_req, res, next) => {
   try {
@@ -70,6 +345,7 @@ function mapUser(row) {
     email: row.email,
     phone: row.phone || '',
     role: row.role,
+    roleSlugs: row.roleSlugs ? row.roleSlugs.split(',') : [],
     active: Boolean(row.active),
     departmentId: row.departmentId ?? null,
     department: row.department || '',
@@ -182,6 +458,14 @@ async function replaceActiveSupervisors(connection, departmentId, exceptId, acto
   return existing;
 }
 
+async function assignRole(connection, userId, roleSlug, grantedBy) {
+  await connection.execute(
+    `INSERT IGNORE INTO user_roles (user_id, role_id, granted_by)
+     SELECT ?, id, ? FROM roles WHERE slug = ?`,
+    [userId, grantedBy, roleSlug]
+  );
+}
+
 function temporaryPassword() {
   return randomBytes(18).toString('base64url');
 }
@@ -197,7 +481,10 @@ router.get('/users', async (req, res, next) => {
       `SELECT u.id, u.name, u.email, u.phone, u.role, u.active,
         u.created_at AS createdAt, u.updated_at AS updatedAt,
         u.last_login_at AS lastLoginAt,
-        u.department_id AS departmentId, d.name AS department
+        u.department_id AS departmentId, d.name AS department,
+        (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
+           FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = u.id) AS roleSlugs
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
        WHERE 1 = 1 ${clause}
        ORDER BY u.id`,
@@ -274,7 +561,10 @@ router.get('/departments/:id/users', async (req, res, next) => {
     if (!department) return res.status(404).json({ message: 'Department not found.' });
     const [users] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at AS createdAt,
-        u.department_id AS departmentId, d.name AS department
+        u.department_id AS departmentId, d.name AS department,
+        (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
+           FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = u.id) AS roleSlugs
        FROM users u JOIN departments d ON d.id = u.department_id
        WHERE u.department_id = ? ORDER BY u.name, u.id`,
       [id]
@@ -490,6 +780,7 @@ router.post('/users', async (req, res, next) => {
       'INSERT INTO users (department_id, name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?, ?)',
       [departmentId, name, email, phone, passwordHash, role]
     );
+    await assignRole(connection, result.insertId, role, req.user.id);
     await writeAudit(connection, req.user.id, 'user_created', 'user', String(result.insertId), {
       email, role, departmentId, replacedSupervisor
     });
@@ -563,6 +854,14 @@ router.patch('/users/:id', async (req, res, next) => {
       [name === undefined ? current.name : name, nextEmail,
         phone === undefined ? current.phone : phone, nextRole, nextDepartmentId, id]
     );
+    if (nextRole !== current.role) {
+      await connection.execute(
+        `DELETE ur FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = ? AND r.slug = ?`,
+        [id, current.role]
+      );
+      await assignRole(connection, id, nextRole, req.user.id);
+    }
     await writeAudit(connection, req.user.id, 'user_updated', 'user', String(id), {
       email: nextEmail, role: nextRole, departmentId: nextDepartmentId, replacedSupervisor
     });
@@ -802,6 +1101,7 @@ router.post('/users/bulk', async (req, res, next) => {
           'INSERT INTO users (department_id, name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?, ?)',
           [record.departmentId, record.name, record.email, record.phone || null, passwordHash, record.role]
         );
+        await assignRole(connection, result.insertId, record.role, req.user.id);
         imported.push({ id: result.insertId, row: record.row, name: record.name, email: record.email, temporaryPassword: password });
         await writeAudit(connection, req.user.id, 'user_imported', 'user', String(result.insertId), {
           email: record.email, role: record.role, departmentId: record.departmentId

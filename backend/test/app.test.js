@@ -894,6 +894,86 @@ test('administrator keeps system-wide management access', async () => {
   assert.ok(Array.isArray(data.users));
 });
 
+test('administrator can manage roles and permissions which apply on the next request', async () => {
+  const [roleResult, permissionResult] = await Promise.all([
+    request('/admin/rbac/roles', { user: admin }),
+    request('/admin/rbac/permissions', { user: admin })
+  ]);
+  assert.equal(roleResult.response.status, 200);
+  assert.equal(permissionResult.response.status, 200);
+  assert.equal(roleResult.data.roles.some(({ slug }) => ['alumni', 'counselor'].includes(slug)), false);
+  const testPermissionSlug = `test_permission_${Date.now()}`;
+  const testRoleName = `RBAC Test Role ${Date.now()}`;
+  const testRoleSlug = testRoleName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  let createdPermission;
+  let createdRole;
+  try {
+    const created = await request('/admin/rbac/permissions', {
+      method: 'POST', user: admin,
+      body: {
+        actionSlug: testPermissionSlug, action: 'read', subject: 'TestRecord',
+        ownUserOnly: false, description: 'RBAC integration test permission'
+      }
+    });
+    assert.equal(created.response.status, 201, created.data.message);
+    createdPermission = created.data;
+
+    const newRole = await request('/admin/rbac/roles', {
+      method: 'POST', user: admin,
+      body: {
+        name: testRoleName,
+        description: 'Temporary integration test role',
+        permissionSlugs: [testPermissionSlug]
+      }
+    });
+    assert.equal(newRole.response.status, 201, newRole.data.message);
+    createdRole = newRole.data;
+    assert.equal(createdRole.slug, testRoleSlug);
+    assert.deepEqual(createdRole.permissionSlugs, [testPermissionSlug]);
+
+    const assignedToRole = await request(`/admin/rbac/roles/${testRoleSlug}/permissions`, {
+      method: 'PUT', user: admin,
+      body: { permissionSlugs: [testPermissionSlug] }
+    });
+    assert.equal(assignedToRole.response.status, 200, assignedToRole.data.message);
+
+    const assignedToUser = await request(`/admin/rbac/users/${users.requesterA.id}/roles`, {
+      method: 'PUT', user: admin,
+      body: { roleSlugs: ['requestor', testRoleSlug] }
+    });
+    assert.equal(assignedToUser.response.status, 200, assignedToUser.data.message);
+    const refreshed = await request('/auth/me', { user: users.requesterA });
+    assert.equal(refreshed.response.status, 200);
+    assert.ok(refreshed.data.user.roles.includes(testRoleSlug));
+    assert.ok(refreshed.data.user.roles.includes('requestor'));
+    assert.equal(refreshed.data.user.permissions.some((permission) => permission.actionSlug === testPermissionSlug), true);
+
+    const updated = await request(`/admin/rbac/permissions/${createdPermission.id}`, {
+      method: 'PATCH', user: admin,
+      body: { action: 'update', subject: 'TestRecord', ownUserOnly: true }
+    });
+    assert.equal(updated.response.status, 200, updated.data.message);
+    const updatedAuth = await request('/auth/me', { user: users.requesterA });
+    const effectivePermission = updatedAuth.data.user.permissions.find((permission) => permission.actionSlug === testPermissionSlug);
+    assert.equal(effectivePermission.action, 'update');
+    assert.equal(effectivePermission.ownUserOnly, true);
+
+    const deleted = await request(`/admin/rbac/permissions/${createdPermission.id}`, {
+      method: 'DELETE', user: admin
+    });
+    assert.equal(deleted.response.status, 200, deleted.data.message);
+    createdPermission = null;
+  } finally {
+    await request(`/admin/rbac/users/${users.requesterA.id}/roles`, {
+      method: 'PUT', user: admin, body: { roleSlugs: ['requestor'] }
+    });
+    if (createdPermission) {
+      await request(`/admin/rbac/permissions/${createdPermission.id}`, { method: 'DELETE', user: admin });
+    }
+    if (createdRole) await pool.execute('DELETE FROM roles WHERE slug = ?', [testRoleSlug]);
+  }
+});
+
 test('administrator settings are validated, persisted and restricted', async () => {
   const denied = await request('/admin/settings', { user: users.procurement });
   assert.equal(denied.response.status, 403);
@@ -943,7 +1023,13 @@ test('requester submits a request routed only to the assigned Department Supervi
   assert.equal(own.response.status, 200, own.data.message);
   assert.equal(own.data.requisition.items.length, 1);
   assert.equal(own.data.requisition.attachmentCount, 1);
-  assert.equal(own.data.requisition.total, 50);
+  assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition, 'total'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition.items[0], 'estimatedUnitCost'), false);
+  const [[storedItem]] = await pool.execute(
+    'SELECT estimated_unit_cost AS estimatedUnitCost FROM requisition_items WHERE requisition_id = ?',
+    [requisitionId]
+  );
+  assert.equal(Number(storedItem.estimatedUnitCost), 0);
 
   const supervisorA = await request('/portal/supervisor/requisitions', { user: users.supervisorA });
   assert.equal(supervisorA.response.status, 200);
@@ -2207,6 +2293,17 @@ async function createAwardedPurchaseOrder(suffix, options = {}) {
      VALUES (?, ?, ?, 5, 4, 4, UTC_TIMESTAMP())`,
     [rfq.data.id, supplierId, quoteAmount]
   );
+  const [[requestItem]] = await pool.execute(
+    'SELECT id, item_name AS itemName, description, quantity, unit FROM requisition_items WHERE requisition_id = ? ORDER BY id LIMIT 1',
+    [requisition.data.id]
+  );
+  await pool.execute(
+    `INSERT INTO quotation_items
+       (quotation_id, requisition_item_id, item_name, description, quantity, unit, unit_price, line_total)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [quotes.insertId, requestItem.id, requestItem.itemName, requestItem.description,
+      requestItem.quantity, requestItem.unit, quoteAmount / Number(requestItem.quantity), quoteAmount]
+  );
   const award = await request(`/rfqs/${rfq.data.id}/award`, {
     method: 'POST', user: admin, body: { quotationId: Number(quotes.insertId) }
   });
@@ -2382,6 +2479,17 @@ test('purchase orders stay linked to their original department request', async (
      VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
     [rfq.data.id, supplierId, 150, 5, 4, 4]
   );
+  const [[requestItem]] = await pool.execute(
+    'SELECT id, item_name AS itemName, description, quantity, unit FROM requisition_items WHERE requisition_id = ? ORDER BY id LIMIT 1',
+    [requisitionId]
+  );
+  await pool.execute(
+    `INSERT INTO quotation_items
+       (quotation_id, requisition_item_id, item_name, description, quantity, unit, unit_price, line_total)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [quoteRows.insertId, requestItem.id, requestItem.itemName, requestItem.description,
+      requestItem.quantity, requestItem.unit, 150 / Number(requestItem.quantity), 150]
+  );
   const award = await request(`/rfqs/${rfq.data.id}/award`, {
     method: 'POST', user: admin, body: { quotationId: Number(quoteRows.insertId) }
   });
@@ -2486,25 +2594,30 @@ test('purchase orders calculate VAT, amount words, linkage and supplier data fro
       method: 'PATCH', user: users.procurement,
       body: {
         type: 'Urgent', supplierContact: 'Updated contact', supplierAddress: 'Updated address',
-        subtotal: 1, vatAmount: 1, total: 1, amountInWords: 'Client supplied value',
-        items: [{
-          id: order.items[0].id, itemName: 'Revised item', description: 'Revised detail',
-          quantity: 4, unit: 'carton', unitPrice: 1000, lineTotal: 1
-        }]
+        subtotal: 1, vatAmount: 1, total: 1, amountInWords: 'Client supplied value'
       }
     });
     assert.equal(edited.response.status, 200, edited.data.message);
     assert.equal(edited.data.type, 'Urgent');
     assert.equal(edited.data.supplierContact, 'Updated contact');
     assert.equal(edited.data.supplierAddress, 'Updated address');
-    assert.equal(edited.data.subtotal, 4000);
+    assert.equal(edited.data.subtotal, 8996000);
     assert.equal(edited.data.vatRate, 10);
-    assert.equal(edited.data.vatAmount, 400);
-    assert.equal(edited.data.total, 4400);
-    assert.equal(edited.data.amountInWords, amountInWords(4400));
+    assert.equal(edited.data.vatAmount, 899600);
+    assert.equal(edited.data.total, 9895600);
+    assert.equal(edited.data.amountInWords, amountInWords(9895600));
     assert.equal(edited.data.items.length, 1);
-    assert.equal(edited.data.items[0].lineTotal, 4000);
-    assert.equal(edited.data.items[0].unitPrice, 1000);
+    assert.equal(edited.data.items[0].description, 'Official form line');
+    assert.equal(edited.data.items[0].quantity, 2);
+    assert.equal(edited.data.items[0].lineTotal, 8996000);
+    assert.equal(edited.data.items[0].unitPrice, 4498000);
+
+    const manualPrice = await request(`/purchase-orders/${created.id}`, {
+      method: 'PATCH', user: users.procurement,
+      body: { items: [{ id: order.items[0].id, itemName: 'Repriced item', quantity: 1, unitPrice: 1 }] }
+    });
+    assert.equal(manualPrice.response.status, 400);
+    assert.match(manualPrice.data.message, /cannot be edited/i);
 
     const approval = await request(`/purchase-orders/${created.id}/decision`, {
       method: 'PATCH', user: admin, body: { decision: 'Approved' }
@@ -2517,7 +2630,7 @@ test('purchase orders calculate VAT, amount words, linkage and supplier data fro
 
     const locked = await request(`/purchase-orders/${created.id}`, {
       method: 'PATCH', user: users.procurement,
-      body: { items: [{ itemName: 'Too late', quantity: 1, unitPrice: 1 }] }
+      body: { type: 'Late edit' }
     });
     assert.equal(locked.response.status, 409);
     assert.match(locked.data.message, /pending approval/i);
@@ -2575,7 +2688,9 @@ test('official requisition and purchase order PDFs render the supplied form temp
   );
   assert.equal(pendingPdf.response.status, 200);
   assertPdfIncludes(pendingPdf.buffer, 'Name(Approved by):');
-  assert.ok(!pdfText(pendingPdf.buffer).includes(supervisor.name),
+  const pendingPdfText = pdfText(pendingPdf.buffer);
+  assert.ok(!pendingPdfText.includes('Remarks'), 'empty item columns must not appear in the official PDF');
+  assert.ok(!pendingPdfText.includes(supervisor.name),
     'approval details must stay blank until the Supervisor actually approves');
 
   const context = await createAwardedPurchaseOrder('PDFPO', { quoteAmount: 8996000 });
@@ -2766,6 +2881,9 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       tokens.push(tokenFrom(links[0]));
       assert.ok(tokens[index], 'RFQ link must contain a token');
       assert.match(normalizedMessage(message), /HHR\/\d{2}\/\d{2}\/\d{4}/);
+      assert.ok(!normalizedMessage(message).includes(rfq.data.reference), 'supplier email uses the requisition reference, not the internal RFQ reference');
+      assert.ok(normalizedMessage(message).includes('QA item EMAIL3'));
+      assert.ok(!/Unit price|Estimated unit price|GRAND TOTAL/i.test(normalizedMessage(message)));
       const others = [supplierA, supplierB, supplierC].filter((entry) => entry.id !== supplier.id);
       for (const other of others) assert.ok(!normalizedMessage(message).includes(other.email));
     });
@@ -2782,10 +2900,19 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       assert.equal(Object.hasOwn(document.rfq, 'total'), false);
       assert.equal(Object.hasOwn(document.rfq.items[0], 'estimatedUnitCost'), false);
       assert.equal(Object.hasOwn(document.rfq.items[0], 'lineTotal'), false);
+      const items = document.rfq.items.map((item, itemIndex) => ({
+        requisitionItemId: item.requisitionItemId,
+        unitPrice: 100 + index + itemIndex
+      }));
 
       const quote = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[index])}/quotation`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: 100 + index, deliveryDays: 5 + index, notes: `QA quote ${index}` })
+        body: JSON.stringify({
+          amount: 100 + index,
+          deliveryDays: 5 + index,
+          notes: `QA quote ${index}`,
+          items
+        })
       });
       assert.equal(quote.status, 200, await quote.text());
     }
@@ -4681,7 +4808,22 @@ test('RFQ register statistics, filters, details, draft lifecycle and supplier li
       notes: 'Private supplier quotation.'
     }
   });
-  assert.equal(quoted.response.status, 200, quoted.data.message);
+  assert.equal(quoted.response.status, 400);
+  const internalQuote = await request(`/rfqs/${draft.data.id}/quotations`, {
+    method: 'POST', user: users.procurement,
+    body: { supplierId, amount: 12345.67, deliveryDays: 9, qualityScore: 4, ratingScore: 4 }
+  });
+  assert.equal(internalQuote.response.status, 403);
+  const itemizedQuote = await request(`/supplier/rfq/${encodeURIComponent(token)}/quotation`, {
+    method: 'POST',
+    body: {
+      deliveryDays: 9, notes: 'Private supplier quotation.',
+      items: publicRfq.data.rfq.items.map((item) => ({
+        requisitionItemId: item.requisitionItemId, unitPrice: 12345.67
+      }))
+    }
+  });
+  assert.equal(itemizedQuote.response.status, 200, itemizedQuote.data.message);
   const staffQuotations = await request(`/rfqs/${draft.data.id}/quotations`, { user: users.procurement });
   assert.equal(staffQuotations.response.status, 200, staffQuotations.data.message);
   assert.equal(staffQuotations.data.quotations.length, 1);

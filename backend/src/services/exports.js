@@ -75,21 +75,19 @@ const EXPORT_DEFINITIONS = {
         COALESCE(r.required_by, '—') AS 'Required by',
         COALESCE(r.submitted_at, '—') AS 'Submitted at',
         COALESCE(r.supervisor_decision_at, '—') AS 'Approved at',
-        COALESCE(r.forwarded_at, '—') AS 'Forwarded at',
-        COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS Total
+        COALESCE(r.forwarded_at, '—') AS 'Forwarded at'
       FROM requisitions r
       JOIN users u ON u.id = r.requester_id
       LEFT JOIN departments d ON d.id = r.department_id
       LEFT JOIN users su ON su.id = r.supervisor_id
-      LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
       WHERE 1 = 1 {{dateFilter}}
-      GROUP BY r.id ORDER BY COALESCE(r.submitted_at, r.created_at) DESC`
+      ORDER BY COALESCE(r.submitted_at, r.created_at) DESC`
   },
   receivedRequests: {
     label: 'Requests Received from Departments',
     role: 'procurement',
     dateFields: {
-      forwarded: 'r.forwarded_at', submitted: 'r.submitted_at', created: 'r.created_at',
+      forwarded: 'COALESCE(r.forwarded_at, r.hod_decision_at)', submitted: 'r.submitted_at', created: 'r.created_at',
       approved: 'r.supervisor_decision_at', required: 'r.required_by'
     },
     defaultField: 'forwarded',
@@ -98,7 +96,7 @@ const EXPORT_DEFINITIONS = {
       reference: 'r.reference', requester: 'u.name', department: 'COALESCE(d.name, \'\')',
       submitted: 'COALESCE(r.submitted_at, r.created_at)',
       submittedAt: 'COALESCE(r.submitted_at, r.created_at)',
-      forwarded: 'r.forwarded_at', status: 'r.status'
+      forwarded: 'COALESCE(r.forwarded_at, r.hod_decision_at)', status: 'r.status'
     },
     textFilters: [
       { key: 'reference', clause: 'r.reference LIKE ?' },
@@ -116,19 +114,17 @@ const EXPORT_DEFINITIONS = {
         COALESCE(d.name, '—') AS Department, u.name AS Requester,
         su.name AS 'Supervisor', COALESCE(fwd.name, routeHod.name) AS 'Forwarded by',
         r.status AS Status, COALESCE(r.submitted_at, '—') AS 'Submitted at',
-        r.forwarded_at AS 'Forwarded at',
-        (SELECT COUNT(*) FROM requisition_items ri WHERE ri.requisition_id = r.id) AS 'Number of items',
-        COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS Total
+        COALESCE(r.forwarded_at, r.hod_decision_at) AS 'Forwarded at',
+        (SELECT COUNT(*) FROM requisition_items ri WHERE ri.requisition_id = r.id) AS 'Number of items'
       FROM requisitions r
       JOIN users u ON u.id = r.requester_id
       LEFT JOIN departments d ON d.id = r.department_id
       LEFT JOIN users su ON su.id = r.supervisor_id
       LEFT JOIN users fwd ON fwd.id = r.forwarded_by_supervisor
       LEFT JOIN users routeHod ON routeHod.id = r.hod_id
-      LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
       WHERE ((r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
         OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL)) {{dateFilter}}
-      GROUP BY r.id ORDER BY r.forwarded_at DESC`
+      ORDER BY COALESCE(r.forwarded_at, r.hod_decision_at) DESC`
   },
   rfqs: {
     label: 'Requests for Quotation',
@@ -823,7 +819,6 @@ const RECORD_QUERIES = {
         u.name AS requester, u.department_id AS requesterDepartmentId,
         d.name AS department, su.name AS supervisorName,
         fwd.name AS forwardedByName, su.department_id AS supervisorDepartmentId,
-        COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS total,
         COUNT(ri.id) AS itemCount
       FROM requisitions r
       JOIN users u ON u.id = r.requester_id
@@ -835,9 +830,7 @@ const RECORD_QUERIES = {
     itemsSql: `
       SELECT ri.item_name AS Item, COALESCE(ri.description, '') AS Description,
         COALESCE(ri.remarks, '') AS Remarks,
-        ri.quantity AS Quantity, ri.unit AS Unit,
-        ri.estimated_unit_cost AS 'Unit cost',
-        ri.quantity * ri.estimated_unit_cost AS 'Line total'
+        ri.quantity AS Quantity, ri.unit AS Unit
       FROM requisition_items ri WHERE ri.requisition_id = ? ORDER BY ri.id`,
     activitySql: `
       SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
@@ -1342,19 +1335,24 @@ async function drawRequisitionDocument(doc, record) {
     unit: documentValue(item.Unit),
     remarks: documentValue(item.Remarks)
   }));
-  y = drawOfficialTable(doc, {
-    columns: [
-      { key: 'number', label: 'Item #', weight: 0.6, align: 'center' },
-      { key: 'description', label: 'Item Description', weight: 2.4 },
-      { key: 'quantity', label: 'Quantity', weight: 0.8, align: 'center' },
-      { key: 'unit', label: 'Unity of Measures', weight: 1.1 },
-      { key: 'remarks', label: 'Remarks', weight: 1.4 }
-    ],
-    rows: itemRows,
-    emptyRows: Math.max(0, 11 - itemRows.length),
-    y,
-    pageStart
-  });
+  const columns = [
+    { key: 'number', label: 'Item #', weight: 0.6, align: 'center' },
+    { key: 'description', label: 'Item Description', weight: 2.4 },
+    { key: 'quantity', label: 'Quantity', weight: 0.8, align: 'center' },
+    { key: 'unit', label: 'Unity of Measures', weight: 1.1 },
+    { key: 'remarks', label: 'Remarks', weight: 1.4 }
+  ].filter((column) =>
+    column.key === 'number' || itemRows.some((item) => Boolean(item[column.key]))
+  );
+  if (itemRows.length) {
+    y = drawOfficialTable(doc, {
+      columns,
+      rows: itemRows,
+      emptyRows: 0,
+      y,
+      pageStart
+    });
+  }
 
   y = ensureSpace(doc, y, 90, pageStart);
   doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.ink)
@@ -2010,15 +2008,13 @@ export async function fetchPortalRequisitions(query, user) {
       r.priority AS Priority, COALESCE(r.required_by, '—') AS 'Required by',
       COALESCE(r.submitted_at, r.created_at) AS 'Submitted at',
       COALESCE(r.supervisor_decision_at, '—') AS 'Approved at',
-      COALESCE(r.forwarded_at, '—') AS 'Forwarded at',
-      COALESCE(SUM(ri.quantity * ri.estimated_unit_cost), 0) AS Total
+      COALESCE(r.forwarded_at, '—') AS 'Forwarded at'
      FROM requisitions r
      JOIN users u ON u.id = r.requester_id
      LEFT JOIN departments d ON d.id = r.department_id
      LEFT JOIN users su ON su.id = r.supervisor_id
-     LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
      WHERE ${where.join(' AND ')}
-     GROUP BY r.id ORDER BY COALESCE(r.submitted_at, r.created_at) DESC, r.id DESC`;
+     ORDER BY COALESCE(r.submitted_at, r.created_at) DESC, r.id DESC`;
   sql = applySort(sql, { sortable: PORTAL_SORTABLE }, query);
   const [rows] = await pool.query(sql, params);
 
