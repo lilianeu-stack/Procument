@@ -80,8 +80,7 @@ export async function buildCommitteeReport(rfqIds) {
   }
 
   const [requestedItems] = await pool.execute(
-    `SELECT requisition_id AS requisitionId, item_name AS itemName, description, quantity, unit,
-        estimated_unit_cost AS estimatedUnitCost
+    `SELECT requisition_id AS requisitionId, item_name AS itemName, description, quantity, unit
        FROM requisition_items
       WHERE requisition_id IN (${placeholders([...new Set(rfqs.map((rfq) => rfq.requisitionId))])})
       ORDER BY requisition_id, id`,
@@ -186,8 +185,7 @@ export async function buildCommitteeReport(rfqIds) {
       message: rfq.message || '',
       requestedItems: (requestedByRequisition.get(rfq.requisitionId) || []).map((item) => ({
         ...item,
-        quantity: Number(item.quantity),
-        estimatedUnitCost: Number(item.estimatedUnitCost)
+        quantity: Number(item.quantity)
       })),
       suppliers
     };
@@ -215,7 +213,7 @@ export function committeeReportText(section, settings = {}) {
 
   lines.push('', 'Requested items:');
   for (const item of section.requestedItems) {
-    lines.push(`- ${item.itemName}: ${item.quantity} ${item.unit} | Estimated unit price ${formatRwf(item.estimatedUnitCost)} | Total ${formatRwf(Number(item.quantity) * Number(item.estimatedUnitCost || 0))}`);
+    lines.push(`- ${item.itemName}: ${item.quantity} ${item.unit}`);
     if (item.description) lines.push(`  Description: ${item.description}`);
   }
 
@@ -241,21 +239,24 @@ export function committeeReportText(section, settings = {}) {
 }
 
 function itemRows(items, { priced = true } = {}) {
-  if (!(items || []).length) return '<tr><td colspan="4" style="padding:10px;color:#64748b">No item lines were supplied.</td></tr>';
+  if (!(items || []).length) return `<tr><td colspan="${priced ? 4 : 2}" style="padding:10px;color:#64748b">No item lines were supplied.</td></tr>`;
   return items.map((item) => {
-    const unitPrice = priced ? (item.unitPrice ?? 0) : (item.estimatedUnitCost ?? 0);
+    const unitPrice = item.unitPrice ?? 0;
     const lineTotal = item.lineTotal ?? Number(item.quantity) * Number(unitPrice);
     return `<tr>
       <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0"><strong>${escapeHtml(item.itemName || 'Item')}</strong>${item.description ? `<br><span style="color:#64748b;font-size:11px">${escapeHtml(item.description)}</span>` : ''}</td>
       <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escapeHtml(`${item.quantity ?? 0} ${item.unit || 'unit'}`)}</td>
-      <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escapeHtml(formatRwf(unitPrice))}</td>
-      <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap;text-align:right"><strong>${escapeHtml(formatRwf(lineTotal))}</strong></td>
-    </tr>${item.comment ? `<tr><td colspan="4" style="padding:2px 10px 10px;color:#64748b;font-size:11px">Supplier item comment: ${escapeHtml(item.comment)}</td></tr>` : ''}`;
+      ${priced ? `<td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escapeHtml(formatRwf(unitPrice))}</td>
+      <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap;text-align:right"><strong>${escapeHtml(formatRwf(lineTotal))}</strong></td>` : ''}
+    </tr>${priced && item.comment ? `<tr><td colspan="4" style="padding:2px 10px 10px;color:#64748b;font-size:11px">Supplier item comment: ${escapeHtml(item.comment)}</td></tr>` : ''}`;
   }).join('');
 }
 
-function tableHead() {
-  return '<thead><tr style="background:#f1f5f9;text-align:left;color:#475569"><th style="padding:8px 10px">Item</th><th style="padding:8px 10px">Quantity</th><th style="padding:8px 10px">Unit price</th><th style="padding:8px 10px;text-align:right">Total</th></tr></thead>';
+function tableHead({ priced = true } = {}) {
+  const prices = priced
+    ? '<th style="padding:8px 10px">Unit price</th><th style="padding:8px 10px;text-align:right">Total</th>'
+    : '';
+  return `<thead><tr style="background:#f1f5f9;text-align:left;color:#475569"><th style="padding:8px 10px">Item</th><th style="padding:8px 10px">Quantity</th>${prices}</tr></thead>`;
 }
 
 export function committeeReviewEmailHtml({ recipientName, sections, links, recommendations = {}, generatedAt, settings = {} }) {
@@ -293,7 +294,7 @@ export function committeeReviewEmailHtml({ recipientName, sections, links, recom
       </table>
       ${section.message ? `<p style="margin:14px 0;padding:12px;background:#ecfdf5;border-left:4px solid #123d3a;font-size:13px"><strong>Message from Procurement</strong><br>${escapeHtml(section.message).replace(/\n/g, '<br>')}</p>` : ''}
       <h3 style="margin:18px 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#475569">Requested items</h3>
-      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px">${tableHead()}<tbody>${itemRows(section.requestedItems, { priced: false })}</tbody></table>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px">${tableHead({ priced: false })}<tbody>${itemRows(section.requestedItems, { priced: false })}</tbody></table>
       ${recommendations[String(section.id)] ? `<div style="margin:16px 0;padding:12px;border-left:4px solid #123d3a;background:#ecfdf5;font-size:12px"><strong>Procurement recommendation: ${escapeHtml(recommendations[String(section.id)].supplierName)}</strong><br><span style="color:#475569">${escapeHtml(recommendations[String(section.id)].reason).replace(/\n/g, '<br>')}</span></div>` : ''}
       <h3 style="margin:20px 0 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#475569">Supplier responses</h3>
       ${responses.map((supplier) => `<div style="margin-top:12px;border:1px solid #dbe4ea;border-radius:8px;padding:14px">

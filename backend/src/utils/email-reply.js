@@ -103,11 +103,6 @@ function senderSignatureImage(value) {
   return inlineSignatureImage(value, SENDER_SIGNATURE_CID, 'sender-signature');
 }
 
-function lineTotal(item) {
-  if (item.lineTotal !== undefined && item.lineTotal !== null) return Number(item.lineTotal);
-  return Number(item.quantity) * Number(item.estimatedUnitCost);
-}
-
 export function buildRequestedItemsEmail({
   requisitionId, reference, title, department, requester, recipientPhone,
   items = [], token, message = '', responseUrl = '',
@@ -119,8 +114,7 @@ export function buildRequestedItemsEmail({
   instructionsTitle = 'To add a comment',
   instructionsText = 'Click the response link above and submit your comment, or reply to this email with your comment above the quoted message. If you reply, keep the subject line unchanged.',
   includeReplyTag = true,
-  includeDescription = true,
-  includeGrandTotal = true
+  includeDescription = true
 }) {
   const tag = replyTag(requisitionId, token);
   const subjectLine = subject || `Requested items - ${reference} ${tag}`;
@@ -132,21 +126,15 @@ export function buildRequestedItemsEmail({
   const rows = items.map((item) => ({
     name: item.itemName || item.name || 'Item',
     description: includeDescription ? (item.description || '—') : '',
-    quantity: `${item.quantity ?? 0} ${item.unit || 'unit'}`,
-    unitCost: formatRwf(item.estimatedUnitCost),
-    total: formatRwf(lineTotal(item))
+    quantity: `${item.quantity ?? 0} ${item.unit || 'unit'}`
   }));
-  const total = rows.reduce((sum, row) => {
-    const value = Number(row.total.replace(/[^0-9.]/g, ''));
-    return sum + (Number.isFinite(value) ? value : 0);
-  }, 0);
   const note = String(message || '').trim();
   const sender = String(senderName || '').trim();
   const inlineImages = senderSignatureImage(senderSignature);
 
   const itemHeader = includeDescription
-    ? 'Item | Description | Quantity | Unit price | Total'
-    : 'Item | Quantity | Unit price | Total';
+    ? 'Item | Description | Quantity'
+    : 'Item | Quantity';
   const textLines = [
     greeting || null,
     sender ? `Sent by: ${sender}` : null,
@@ -160,12 +148,8 @@ export function buildRequestedItemsEmail({
     ...rows.map((row) => [
       row.name,
       ...(includeDescription ? [row.description] : []),
-      row.quantity,
-      row.unitCost,
-      row.total
+      row.quantity
     ].join(' | ')),
-    '',
-    includeGrandTotal ? `GRAND TOTAL: ${formatRwf(total)}` : null,
     '',
     responseUrl ? [
       String(responseLabel).toUpperCase(),
@@ -183,22 +167,13 @@ export function buildRequestedItemsEmail({
       <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:bold">${escapeHtml(row.name)}</td>
       ${includeDescription ? `<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#475569">${escapeHtml(row.description)}</td>` : ''}
       <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escapeHtml(row.quantity)}</td>
-      <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;white-space:nowrap">${escapeHtml(row.unitCost)}</td>
-      <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;white-space:nowrap;text-align:right;font-weight:bold">${escapeHtml(row.total)}</td>
     </tr>`).join('');
   const itemHeaderCells = [
     '<th style="padding:10px 12px">Item</th>',
     ...(includeDescription ? ['<th style="padding:10px 12px">Description</th>'] : []),
-    '<th style="padding:10px 12px">Quantity</th>',
-    '<th style="padding:10px 12px">Unit price</th>',
-    '<th style="padding:10px 12px;text-align:right">Total</th>'
+    '<th style="padding:10px 12px">Quantity</th>'
   ].join('');
-  const itemColumnCount = includeDescription ? 5 : 4;
-  const totalLabelColumns = includeDescription ? 4 : 3;
-  const totalFooterHtml = includeGrandTotal
-    ? `<tfoot><tr><td colspan="${totalLabelColumns}" style="padding:12px;text-align:right;font-weight:bold">Grand total</td>
-        <td style="padding:12px;text-align:right;font-weight:bold;color:#123d3a">${escapeHtml(formatRwf(total))}</td></tr></tfoot>`
-    : '';
+  const itemColumnCount = includeDescription ? 3 : 2;
   const senderHtml = (sender || inlineImages.length) ? `<div style="margin:18px 0 0;padding:14px;border:1px solid #cbd5e1;border-radius:8px">
       <p style="margin:0 0 4px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.06em;color:#64748b">Sent by</p>
       <p style="margin:0;font-size:13px;font-weight:bold;color:#172a39">${escapeHtml(sender || '—')}</p>
@@ -220,7 +195,6 @@ export function buildRequestedItemsEmail({
         <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px">
           <thead><tr style="background:#f1f5f9;text-align:left;color:#475569">${itemHeaderCells}</tr></thead>
           <tbody>${htmlRows || `<tr><td colspan="${itemColumnCount}" style="padding:14px;color:#64748b">No items recorded.</td></tr>`}</tbody>
-          ${totalFooterHtml}
         </table>
         ${responseUrl ? `<p style="margin:24px 0 8px">
           <a href="${escapeHtml(responseUrl)}" style="background:#123d3a;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold;display:inline-block">${escapeHtml(responseLabel)}</a>

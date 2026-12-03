@@ -23,6 +23,7 @@ export const COMMITTEE_REVIEW_PAGES = ['Review'];
 export const SUPPLIER_PRICING_PAGES = ['Quote'];
 // One canonical personal Profile route is shared by every authenticated portal.
 export const PROFILE_PAGE = 'Profile';
+export const ACCESS_CONTROL_PAGE = 'Access Control';
 export const STOCKKEEPER_PAGES = [
   'Dashboard',
   'Requests from Supervisors',
@@ -133,6 +134,7 @@ const restrictedPages = {
   [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
+  [ACCESS_CONTROL_PAGE]: ['admin'],
   'Audit logs': ['admin']
 };
 

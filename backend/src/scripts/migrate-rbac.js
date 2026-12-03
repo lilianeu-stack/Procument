@@ -1,151 +1,103 @@
 import 'dotenv/config';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import pool from '../config/db.js';
+import { roles } from '../seeds/roles.js';
+import { permissions } from '../seeds/permissions.js';
+import { rolePermissions } from '../seeds/role_permissions.js';
 
-const roles = [
-  ['requestor', 'Requester', 'Creates and tracks requests for their own department.'],
-  ['supervisor', 'Supervisor', 'Reviews requests from their assigned department.'],
-  ['procurement_admin', 'Procurement administrator', 'Manages procurement workflows and system administration.'],
-  ['procurement_committee', 'Procurement committee', 'Evaluates quotations and recommends suppliers.'],
-  ['supplier', 'Supplier', 'Responds to invited RFQs and manages supplier submissions.'],
-  ['storekeeper', 'Storekeeper', 'Manages stock, goods receipts, and approved store issues.']
-];
+const databaseDirectory = fileURLToPath(new URL('../../database/', import.meta.url));
 
-const permissions = [
-  'dashboard.read', 'profile.read', 'notifications.read',
-  'requisitions.read', 'requisitions.create', 'requisitions.review', 'requisitions.resubmit',
-  'inventory.read', 'inventory.manage', 'inventory.receive', 'inventory.movements.read',
-  'store_requests.read', 'store_requests.create', 'store_requests.review', 'store_requests.issue',
-  'suppliers.read', 'suppliers.manage', 'supplier_portal.read',
-  'rfqs.read', 'rfqs.manage', 'rfqs.award',
-  'quotations.read', 'quotations.record', 'quotations.submit', 'quotations.evaluate',
-  'purchase_orders.read', 'purchase_orders.create', 'purchase_orders.review',
-  'goods_receipts.read', 'goods_receipts.create',
-  'invoices.read', 'invoices.create', 'invoices.review',
-  'users.manage', 'departments.manage', 'audit_logs.read'
-];
+export async function migrateRbac(database = pool) {
+  for (const migration of [
+    '001_users.sql',
+    '002_roles.sql',
+    '003_permissions.sql',
+    '004_user_roles.sql',
+    '005_role_permissions.sql'
+  ]) {
+    const sql = await readFile(path.join(databaseDirectory, migration), 'utf8');
+    for (const statement of sql.split(';').map((part) => part.trim()).filter(Boolean)) {
+      await database.query(statement);
+    }
+  }
 
-const rolePermissions = {
-  requestor: [
-    'dashboard.read', 'profile.read', 'notifications.read', 'requisitions.read',
-    'requisitions.create', 'requisitions.resubmit', 'inventory.read',
-    'store_requests.read', 'store_requests.create'
-  ],
-  supervisor: [
-    'dashboard.read', 'profile.read', 'notifications.read', 'requisitions.read',
-    'requisitions.review', 'store_requests.read', 'store_requests.review',
-    'purchase_orders.read', 'purchase_orders.review'
-  ],
-  procurement_admin: [
-    'dashboard.read', 'profile.read', 'notifications.read', 'requisitions.read',
-    'inventory.read', 'inventory.manage', 'inventory.receive', 'inventory.movements.read',
-    'store_requests.read', 'suppliers.read', 'suppliers.manage', 'rfqs.read', 'rfqs.manage',
-    'rfqs.award', 'quotations.read', 'quotations.record', 'quotations.evaluate',
-    'purchase_orders.read', 'purchase_orders.create', 'goods_receipts.read',
-    'goods_receipts.create', 'invoices.read', 'invoices.create', 'invoices.review',
-    'users.manage', 'departments.manage', 'audit_logs.read'
-  ],
-  procurement_committee: [
-    'dashboard.read', 'profile.read', 'notifications.read', 'suppliers.read',
-    'rfqs.read', 'quotations.read', 'quotations.evaluate', 'rfqs.award'
-  ],
-  supplier: [
-    'dashboard.read', 'profile.read', 'notifications.read', 'supplier_portal.read',
-    'quotations.submit', 'invoices.create'
-  ],
-  storekeeper: [
-    'dashboard.read', 'profile.read', 'notifications.read', 'inventory.read',
-    'inventory.manage', 'inventory.receive', 'inventory.movements.read',
-    'store_requests.read', 'store_requests.issue', 'goods_receipts.read',
-    'goods_receipts.create'
-  ]
-};
-
-async function hasConstraint(connection, name) {
-  const [rows] = await connection.execute(
-    `SELECT COUNT(*) AS count FROM information_schema.table_constraints
-     WHERE table_schema = current_schema() AND table_name = 'users' AND constraint_name = ?`,
-    [name]
-  );
-  return Number(rows[0].count) > 0;
+  await database.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    name VARCHAR(100) PRIMARY KEY,
+    applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  const connection = await database.getConnection();
+  try {
+    await connection.beginTransaction();
+    for (const [slug, name, description] of roles) {
+      await connection.execute(
+        'INSERT IGNORE INTO roles (slug, name, description) VALUES (?, ?, ?)',
+        [slug, name, description]
+      );
+    }
+    const [[retiredRoleCleanup]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-retired-counselor-alumni-v1'"
+    );
+    if (!retiredRoleCleanup) {
+      await connection.execute('DELETE FROM roles WHERE slug IN (?, ?)', ['counselor', 'alumni']);
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-retired-counselor-alumni-v1')"
+      );
+    }
+    for (const [actionSlug, action, subject, ownUserOnly, description] of permissions) {
+      await connection.execute(
+        `INSERT IGNORE INTO permissions
+           (action_slug, action, subject, own_user_only, description)
+         VALUES (?, ?, ?, ?, ?)`,
+        [actionSlug, action, subject, ownUserOnly, description]
+      );
+    }
+    const [[permissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-default-role-permissions-v1'"
+    );
+    if (!permissionSeed) {
+      for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
+        for (const actionSlug of actionSlugs) {
+          await connection.execute(
+            `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+             SELECT r.id, p.id FROM roles r JOIN permissions p
+               ON p.action_slug = ?
+             WHERE r.slug = ?`,
+            [actionSlug, roleSlug]
+          );
+        }
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-default-role-permissions-v1')"
+      );
+    }
+    const [[userSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-user-role-backfill-v1'"
+    );
+    if (!userSeed) {
+      await connection.execute(
+        `INSERT IGNORE INTO user_roles (user_id, role_id)
+         SELECT u.id, r.id FROM users u JOIN roles r ON r.slug = u.role`
+      );
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-user-role-backfill-v1')"
+      );
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
-const connection = await pool.getConnection();
-try {
-  await connection.beginTransaction();
-  await connection.execute(`CREATE TABLE IF NOT EXISTS roles (
-    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-    code VARCHAR(40) NOT NULL UNIQUE,
-    name VARCHAR(100) NOT NULL,
-    description TEXT NOT NULL
-  )`);
-  await connection.execute(`CREATE TABLE IF NOT EXISTS permissions (
-    id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-    code VARCHAR(80) NOT NULL UNIQUE,
-    description TEXT NOT NULL
-  )`);
-  await connection.execute(`CREATE TABLE IF NOT EXISTS role_permissions (
-    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-    permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
-    PRIMARY KEY (role_id, permission_id)
-  )`);
-  await connection.execute(`CREATE TABLE IF NOT EXISTS user_permissions (
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
-    effect VARCHAR(5) NOT NULL CHECK (effect IN ('allow','deny')),
-    granted_by INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (user_id, permission_id)
-  )`);
-
-  for (const [code, name, description] of roles) {
-    await connection.execute(
-      `INSERT INTO roles (code, name, description) VALUES (?, ?, ?)
-       ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description`,
-      [code, name, description]
-    );
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await migrateRbac();
+    console.log('RBAC tables, roles, permissions, and existing user-role assignments are ready.');
+  } finally {
+    await pool.end();
   }
-  for (const code of permissions) {
-    await connection.execute(
-      `INSERT INTO permissions (code, description) VALUES (?, ?)
-       ON CONFLICT (code) DO NOTHING`,
-      [code, code.replaceAll('.', ' ').replaceAll('_', ' ')]
-    );
-  }
-
-  await connection.execute('ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check');
-  await connection.execute(
-    `UPDATE users SET role = CASE role
-      WHEN 'admin' THEN 'procurement_admin'
-      WHEN 'procurement' THEN 'procurement_admin'
-      WHEN 'finance' THEN 'procurement_admin'
-      WHEN 'approver' THEN 'supervisor'
-      WHEN 'committee' THEN 'procurement_committee'
-      WHEN 'inventory_officer' THEN 'storekeeper'
-      ELSE role
-    END`
-  );
-  if (!(await hasConstraint(connection, 'fk_users_role'))) {
-    await connection.execute(
-      'ALTER TABLE users ADD CONSTRAINT fk_users_role FOREIGN KEY (role) REFERENCES roles(code)'
-    );
-  }
-
-  for (const [role, codes] of Object.entries(rolePermissions)) {
-    await connection.execute(
-      `INSERT INTO role_permissions (role_id, permission_id)
-       SELECT r.id, p.id FROM roles r CROSS JOIN permissions p
-       WHERE r.code = ? AND p.code = ANY(?)
-       ON CONFLICT DO NOTHING`,
-      [role, codes]
-    );
-  }
-
-  await connection.commit();
-  console.log('Six roles and database-backed permissions are ready.');
-} catch (error) {
-  await connection.rollback();
-  throw error;
-} finally {
-  connection.release();
-  await pool.end();
 }

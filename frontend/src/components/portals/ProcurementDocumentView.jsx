@@ -11,7 +11,7 @@ import {
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
-import { currency, dateTimeLabel } from '../../utils/format.js';
+import { dateTimeLabel } from '../../utils/format.js';
 import { normalizeStatus } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
@@ -179,10 +179,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   const items = request.items || [];
   const displayReference = requisitionDisplayReference(request);
   const title = hasValue(request.title) ? request.title : `Request ${displayReference}`;
-  const sendTotal = items.reduce((sum, item) => sum + Number(
-    item.lineTotal ?? (Number(item.quantity) || 0) * (Number(item.estimatedUnitCost) || 0)
-  ), 0);
-
   return <div className="space-y-5">
     <PrintHeader
       title={title}
@@ -303,7 +299,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         <table className="w-full text-left text-xs">
           <thead className="text-[10px] uppercase text-black">
             <tr>
-              {['Item #', 'Item description', 'Quantity', 'Unit of measure', 'Unit cost', 'Total', 'Remarks'].map((heading) =>
+              {['Item #', 'Item description', 'Quantity', 'Unit of measure', 'Remarks'].map((heading) =>
                 <th key={heading} className="whitespace-nowrap border-b border-subtle px-3 py-2.5 font-extrabold">{heading}</th>)}
             </tr>
           </thead>
@@ -316,22 +312,9 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
               </td>
               <td className="whitespace-nowrap px-3 py-3">{item.quantity ?? '—'}</td>
               <td className="whitespace-nowrap px-3 py-3">{item.unit || '—'}</td>
-              <td className="whitespace-nowrap px-3 py-3">{currency(item.estimatedUnitCost)}</td>
-              <td className="whitespace-nowrap px-3 py-3 text-right font-bold">
-                {currency(item.lineTotal ?? (Number(item.quantity) || 0) * (Number(item.estimatedUnitCost) || 0))}
-              </td>
               <td className="px-3 py-3 text-black">{hasValue(item.remarks) ? item.remarks : '—'}</td>
             </tr>)}
           </tbody>
-          <tfoot>
-            <tr>
-              <td colSpan={5} className="border-t border-subtle px-3 py-3 text-right text-[10px] font-extrabold uppercase tracking-wide text-black">
-                Grand total
-              </td>
-              <td className="whitespace-nowrap border-t border-subtle px-3 py-3 text-right text-sm font-extrabold">{currency(sendTotal)}</td>
-              <td className="border-t border-subtle px-3 py-3" />
-            </tr>
-          </tfoot>
         </table>
       </TableScroll> : <EmptyState
         title="No items recorded"
@@ -360,7 +343,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
             <table className="w-full text-left text-xs">
               <thead className="text-[10px] uppercase text-black">
                 <tr>
-                  {['Item', 'Quantity', 'Unit price', 'Total'].map((heading) =>
+                  {['Item', 'Quantity'].map((heading) =>
                     <th key={heading} className="whitespace-nowrap border-b border-subtle px-3 py-2.5 font-extrabold">{heading}</th>)}
                 </tr>
               </thead>
@@ -368,17 +351,10 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
                 {items.map((item) => <tr key={item.id}>
                   <td className="px-3 py-3 font-bold text-black">{item.itemName || '—'}</td>
                   <td className="whitespace-nowrap px-3 py-3">{item.quantity ?? '—'} {item.unit || 'unit'}</td>
-                  <td className="whitespace-nowrap px-3 py-3">{currency(item.estimatedUnitCost)}</td>
-                  <td className="whitespace-nowrap px-3 py-3 text-right font-bold">
-                    {currency(item.lineTotal ?? (Number(item.quantity) || 0) * (Number(item.estimatedUnitCost) || 0))}
-                  </td>
                 </tr>)}
               </tbody>
             </table>
           </TableScroll> : <EmptyState title="No items recorded" />}
-          <div className="mt-3 flex justify-end border-t border-subtle pt-3 text-sm font-extrabold">
-            <span>Total</span><span className="ml-3">{currency(sendTotal)}</span>
-          </div>
         </Section>
 
         <div className="grid gap-4 sm:grid-cols-2">

@@ -162,26 +162,6 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
   </form></Modal>;
 }
 
-function QuoteForm({ rfq, suppliers, onClose, onSubmit }) {
-  const [form, setForm] = useState({ supplierId: '', amount: '', deliveryDays: '7', qualityScore: '4', ratingScore: '4', notes: '' });
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function submit(event) {
-    event.preventDefault(); setBusy(true); setError('');
-    try {
-      await onSubmit(rfq.id, { ...form, supplierId: Number(form.supplierId), amount: Number(form.amount), deliveryDays: Number(form.deliveryDays), qualityScore: Number(form.qualityScore), ratingScore: Number(form.ratingScore) });
-      onClose();
-    } catch (exception) { setError(exception.message); }
-    finally { setBusy(false); }
-  }
-  return <Modal title={`Record quotation · ${rfq.reference}`} onClose={onClose}><form onSubmit={submit} className="space-y-4">
-    <label className="block text-xs font-bold">Invited supplier<select required value={form.supplierId} onChange={(event) => setForm({ ...form, supplierId: event.target.value })} className="field"><option value="">Select supplier…</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label>
-    <div className="grid grid-cols-2 gap-3">{[['amount', 'Quote total', '0.01', '0.01'], ['deliveryDays', 'Delivery days', '1', '1'], ['qualityScore', 'Quality score (0–5)', '0', '0.1'], ['ratingScore', 'Supplier rating (0–5)', '0', '0.1']].map(([key, label, min, step]) => <label key={key} className="block text-xs font-bold">{label}<input required type="number" min={min} max={key.includes('Score') ? '5' : undefined} step={step} value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} className="field" /></label>)}</div>
-    <label className="block text-xs font-bold">Evaluation notes<textarea rows="2" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="field h-auto py-2" /></label>
-    <ErrorMessage>{error}</ErrorMessage><FormActions busy={busy} close={onClose} label="Save quote" />
-  </form></Modal>;
-}
-
 function statusClass(status) {
   if (status === 'Delivered' || status === 'Opened') return 'bg-emerald-50 text-black';
   if (status === 'Accepted by Email Provider') return 'bg-sky-50 text-black';
@@ -209,7 +189,7 @@ export function emailResultNotice(result) {
 export default function RfqsPage({
   rfqs = [], requisitions = [], suppliers = [], quotations = [], user = {}, query = {},
   committeeMembers = [], initialRequisitionId, autoOpenCreate = false,
-  onCreate, onLoadQuotes, onQuote, onAward, onLoadEmailDeliveries,
+  onCreate, onLoadQuotes, onAward, onLoadEmailDeliveries,
   onRetryFailedEmails, onResendRfqEmail, onSendToCommittee, onPreviewCommittee,
   onLoadCommitteeReviews, onResendCommitteeReview,
   dateFilter, onDateFilterChange
@@ -219,7 +199,6 @@ export default function RfqsPage({
   const [reviewOpen, setReviewOpen] = useState(false);
   const [committeeReviews, setCommitteeReviews] = useState([]);
   const [createOpen, setCreateOpen] = useState(autoOpenCreate || Boolean(query.requisition));
-  const [quoteOpen, setQuoteOpen] = useState(false);
   const [activeRfq, setActiveRfq] = useState(null);
   const [detailRfq, setDetailRfq] = useState(null);
   const [responseFilter, setResponseFilter] = useState('all');
@@ -233,7 +212,6 @@ export default function RfqsPage({
   const [committeeBusy, setCommitteeBusy] = useState(false);
   const [selectedRfqIds, setSelectedRfqIds] = useState([]);
   const [statusFilter, setStatusFilter] = useState(query.status || '');
-  const canEvaluate = ['admin', 'committee', 'procurement'].includes(user.role);
   const canAward = ['admin', 'committee'].includes(user.role);
   const canSendToCommittee = ['admin', 'procurement'].includes(user.role);
   const canCreateRfq = ['admin', 'procurement'].includes(user.role);
@@ -545,10 +523,6 @@ export default function RfqsPage({
           <DownloadButton type="rfq" id={detailRfq.id} format="pdf" label="PDF" />
           <DownloadButton type="rfq" id={detailRfq.id} format="xlsx" label="Excel" />
           <DownloadButton type="rfq" id={detailRfq.id} format="csv" label="CSV" />
-          {canEvaluate && ['Sent', 'Evaluating'].includes(detailRfq.status) && <button
-            onClick={() => { setActiveRfq(detailRfq); setQuoteOpen(true); }}
-            className="rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"
-          >Record quote</button>}
         </div>
       </div>
         {responsesLoading ? <div role="status" className="p-5 text-sm text-black">Loading RFQ and supplier response details…</div> :
@@ -567,15 +541,13 @@ export default function RfqsPage({
                 <div className="font-bold">Message from Procurement</div>
                 <p className="mt-1 whitespace-pre-wrap text-black">{loadedResponseDetails.rfq.message}</p>
               </div>}
-              <h4 className="mt-4 text-xs font-bold">Items and prices included in the invitation</h4>
+              <h4 className="mt-4 text-xs font-bold">Items included in the invitation</h4>
               {loadedResponseDetails.rfq.requestedItems?.length ? <div className="mt-2 overflow-x-auto">
                 <table className="w-full min-w-[580px] text-left text-xs">
-                  <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Item', 'Quantity', 'Estimated unit price', 'Estimated total'].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
+                  <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Item', 'Quantity'].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
                   <tbody className="divide-y">{loadedResponseDetails.rfq.requestedItems.map((item, index) => <tr key={`${item.itemName}-${index}`}>
                     <td className="px-3 py-2 font-semibold">{item.itemName}</td>
                     <td className="px-3 py-2">{item.quantity} {item.unit}</td>
-                    <td className="px-3 py-2">{currency(item.estimatedUnitCost)}</td>
-                    <td className="px-3 py-2 font-bold">{currency(item.lineTotal)}</td>
                   </tr>)}</tbody>
                 </table>
               </div> : <p className="mt-2 text-xs text-black">No requested item details were found.</p>}
@@ -696,6 +668,5 @@ export default function RfqsPage({
       onSend={sendCommitteeReview}
     />}
     {createOpen && <RFQForm requisitions={requisitions} suppliers={suppliers} initialRequisitionId={initialRequisitionId || query.requisition} onClose={() => setCreateOpen(false)} onSubmit={createRfq} />}
-    {quoteOpen && activeRfq && <QuoteForm rfq={activeRfq} suppliers={suppliers} onClose={() => setQuoteOpen(false)} onSubmit={onQuote} />}
   </>;
 }

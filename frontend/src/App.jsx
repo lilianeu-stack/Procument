@@ -39,7 +39,7 @@ import {
   markModuleNotificationsRead, shouldMarkModuleOnOpen
 } from './services/sidebarCounts.js';
 import {
-  canAccessPage, canonicalPage, defaultPageForPortal, portalForRole, roleLabel,
+  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, defaultPageForPortal, portalForRole, roleLabel,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
@@ -827,7 +827,6 @@ export default function App() {
     onSendRFQ: (rfqId) => mutate(`/rfqs/${rfqId}/send`, {}),
     onCloseRFQ: (rfqId) => mutate(`/rfqs/${rfqId}/close`, {}),
     onLoadQuotes: loadQuotations,
-    onQuote: (id, form) => mutate(`/rfqs/${id}/quotations`, form),
     onAward: (id, quotationId) => mutate(`/rfqs/${id}/award`, { quotationId }),
     onCreatePO: (form) => mutate('/purchase-orders', form),
     getPurchaseOrder: (id) => api(`/purchase-orders/${id}`),
@@ -863,6 +862,14 @@ export default function App() {
     onBulkValidate: (users) => request('/admin/users/bulk/validate', { users }),
     onBulkImport: (users) => mutate('/admin/users/bulk', { users }),
     onUserActivity: (id) => api(`/admin/users/${id}/activity`),
+    onGetRbacRoles: () => api('/admin/rbac/roles'),
+    onGetRbacPermissions: () => api('/admin/rbac/permissions'),
+    onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
+    onUpdateUserRoles: (id, roleSlugs) => mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT'),
+    onUpdateRolePermissions: (slug, permissionSlugs) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT'),
+    onCreateRbacPermission: (form) => mutate('/admin/rbac/permissions', form),
+    onUpdateRbacPermission: (id, form) => mutate(`/admin/rbac/permissions/${id}`, form, 'PATCH'),
+    onDeleteRbacPermission: (id) => mutate(`/admin/rbac/permissions/${id}`, {}, 'DELETE'),
     getSettings: () => api('/admin/settings'),
     saveSettings: (settings) => request('/admin/settings', { settings }, 'PUT'),
     resetSettings: (keys) => request('/admin/settings/reset', { keys }, 'POST'),
@@ -914,6 +921,7 @@ export default function App() {
     && activePage !== 'Stock movements'
     && activePage !== 'Store requests'
     && activePage !== 'Users'
+    && activePage !== ACCESS_CONTROL_PAGE
     && activePage !== PROFILE_PAGE;
 
   if (portal === 'admin') {

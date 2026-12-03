@@ -9,7 +9,7 @@ import {
   EmptyState, ErrorState, LoadingState, PageHeader, TableScroll, TextLink,
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
-import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
 import { SUPERVISOR_PENDING } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
@@ -187,7 +187,7 @@ export default function SupervisorApprovals({ portalApi, query = {}, navigate, i
         <TableScroll minWidth={1000}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Reference', 'Requester', 'Title', 'Submitted', 'Estimated cost', 'Priority', 'Status', 'Decision', ''].map((heading) =>
+              <tr>{['Reference', 'Requester', 'Title', 'Submitted', 'Priority', 'Status', 'Decision', ''].map((heading) =>
                 <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-subtle">
@@ -198,7 +198,6 @@ export default function SupervisorApprovals({ portalApi, query = {}, navigate, i
                 <td className="whitespace-nowrap px-4 py-3">{request.requester}</td>
                 <td className="min-w-[170px] px-4 py-3">{request.title}</td>
                 <td className="whitespace-nowrap px-4 py-3">{dateLabel(request.submittedAt || request.createdAt)}</td>
-                <td className="whitespace-nowrap px-4 py-3 font-bold">{currency(request.total)}</td>
                 <td className="whitespace-nowrap px-4 py-3">{request.priority || 'Medium'}</td>
                 <td className="whitespace-nowrap px-4 py-3"><StatusBadge value={request.status} /></td>
                 <td className="px-4 py-3">

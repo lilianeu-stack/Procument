@@ -17,6 +17,10 @@ function OfficialSheet({ children, label }) {
   </>;
 }
 
+function hasValue(value) {
+  return value !== null && value !== undefined && String(value).trim() !== '';
+}
+
 export default function MaterialRequestDocument({ requisition = {} }) {
   const items = Array.isArray(requisition.items) ? requisition.items : [];
   const approved = requisition.supervisorDecision === 'Approved' && Boolean(requisition.supervisorDecisionAt);
@@ -24,10 +28,27 @@ export default function MaterialRequestDocument({ requisition = {} }) {
   const requestedAt = requisition.submittedAt || requisition.createdAt;
   const displayReference = requisitionDisplayReference(requisition);
   const supervisor = requisition.supervisorName || requisition.approvedBy || '';
-  const paddedItems = [
-    ...items,
-    ...Array.from({ length: Math.max(0, 8 - items.length) }, () => null)
+  const columns = [
+    { key: 'number', label: 'Item #', weight: 0.6, hasValue: () => true, render: (_, index) => index + 1 },
+    {
+      key: 'description', label: 'Item Description', weight: 2.4,
+      hasValue: (item) => hasValue(item.itemName) || hasValue(item.description),
+      render: (item) => <>
+        <span className="official-strong">{item.itemName || '—'}</span>
+        {item.description && <span className="official-subtext">{item.description}</span>}
+      </>
+    },
+    {
+      key: 'quantity', label: 'Quantity', weight: 0.8, hasValue: (item) => hasValue(item.quantity),
+      render: (item) => item.quantity ?? '—'
+    },
+    { key: 'unit', label: 'Unity of Measures', weight: 1.1, hasValue: (item) => hasValue(item.unit), render: (item) => item.unit || 'unit' },
+    { key: 'remarks', label: 'Remarks', weight: 1.4, hasValue: (item) => hasValue(item.remarks), render: (item) => item.remarks }
   ];
+  const visibleColumns = columns.filter((column) =>
+    column.key === 'number' || items.some((item, index) => column.hasValue(item, index))
+  );
+  const totalColumnWeight = visibleColumns.reduce((total, column) => total + column.weight, 0);
 
   return <OfficialSheet label="Official material request form">
     <header className="official-header">
@@ -56,38 +77,21 @@ export default function MaterialRequestDocument({ requisition = {} }) {
       </div>
     </div>
 
-    <table className="official-table">
+    {items.length > 0 && <table className="official-table">
       <colgroup>
-        <col style={{ width: '9%' }} />
-        <col style={{ width: '38%' }} />
-        <col style={{ width: '12%' }} />
-        <col style={{ width: '20%' }} />
-        <col style={{ width: '21%' }} />
+        {visibleColumns.map((column) => <col key={column.key} style={{ width: `${column.weight / totalColumnWeight * 100}%` }} />)}
       </colgroup>
       <thead>
-        <tr>
-          <th>Item #</th>
-          <th>Item Description</th>
-          <th>Quantity</th>
-          <th>Unity of Measures</th>
-          <th>Remarks</th>
-        </tr>
+        <tr>{visibleColumns.map((column) => <th key={column.key}>{column.label}</th>)}</tr>
       </thead>
       <tbody>
-        {paddedItems.map((item, index) => <tr key={item?.id ?? `line-${index}`} className={item ? '' : 'official-blank-row'}>
-          <td className="official-center">{index + 1}</td>
-          <td>
-            {item ? <>
-              <span className="official-strong">{item.itemName || '—'}</span>
-              {item.description && <span className="official-subtext">{item.description}</span>}
-            </> : null}
-          </td>
-          <td className="official-center">{item ? (item.quantity ?? '—') : ''}</td>
-          <td>{item ? (item.unit || 'unit') : ''}</td>
-          <td>{item?.remarks || ''}</td>
+        {items.map((item, index) => <tr key={item.id ?? `line-${index}`}>
+          {visibleColumns.map((column) => <td key={column.key} className={column.key === 'number' || column.key === 'quantity' ? 'official-center' : ''}>
+            {column.render(item, index)}
+          </td>)}
         </tr>)}
       </tbody>
-    </table>
+    </table>}
 
     <div className="official-purpose">
       <span className="official-label">Purposes the goods are requested for:</span>

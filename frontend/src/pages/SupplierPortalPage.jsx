@@ -5,31 +5,6 @@ import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
 
-function QuoteForm({ rfq, onClose, onSubmit }) {
-  const [form, setForm] = useState({ amount: '', deliveryDays: '7', notes: '' });
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function submit(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      await onSubmit(rfq.id, { ...form, amount: Number(form.amount), deliveryDays: Number(form.deliveryDays) });
-      onClose();
-    } catch (exception) { setError(exception.message); }
-    finally { setBusy(false); }
-  }
-  return <Modal title={`Submit quotation · ${rfq.reference}`} onClose={onClose}>
-    <form onSubmit={submit} className="space-y-4">
-      <p className="rounded-lg bg-slate-50 p-3 text-xs text-black">{rfq.items || 'See the RFQ for requested items.'}</p>
-      <label className="block text-xs font-bold">Total quotation amount<input required min="0.01" step="0.01" type="number" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} className="field" /></label>
-      <label className="block text-xs font-bold">Delivery days<input required min="1" type="number" value={form.deliveryDays} onChange={(event) => setForm({ ...form, deliveryDays: event.target.value })} className="field" /></label>
-      <label className="block text-xs font-bold">Notes<textarea rows="3" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="field h-auto py-2" /></label>
-      <ErrorMessage>{error}</ErrorMessage><FormActions busy={busy} close={onClose} label="Submit quotation" />
-    </form>
-  </Modal>;
-}
-
 function InvoiceForm({ order, onClose, onSubmit }) {
   const [form, setForm] = useState({ reference: '', amount: '' });
   const [error, setError] = useState('');
@@ -53,19 +28,12 @@ function InvoiceForm({ order, onClose, onSubmit }) {
   </Modal>;
 }
 
-export default function SupplierPortalPage({ portal, user, onQuote, onInvoice }) {
-  const [activeRfq, setActiveRfq] = useState(null);
+export default function SupplierPortalPage({ portal, user, onInvoice }) {
   const [activeOrder, setActiveOrder] = useState(null);
   const [error, setError] = useState('');
   if (!portal) return <ErrorMessage>Supplier profile is unavailable for this account.</ErrorMessage>;
-  const canSubmitQuotes = user.permissions?.includes('quotations.submit');
   const canSubmitInvoices = user.permissions?.includes('invoices.create');
   const canInvoice = (order) => ['Approved', 'Partially received', 'Received'].includes(order.status);
-
-  async function submitQuote(rfqId, form) {
-    await onQuote(rfqId, form);
-    setError('');
-  }
 
   async function submitInvoice(form) {
     try { await onInvoice(form); setError(''); }
@@ -82,7 +50,7 @@ export default function SupplierPortalPage({ portal, user, onQuote, onInvoice })
       </div>
     </PageCard>
     <PageCard title="Requests for quotation" description="RFQs sent specifically to your supplier account">
-      {portal.rfqs.length ? <div className="overflow-x-auto"><table className="w-full min-w-[690px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['RFQ', 'Requested items', 'Due date', 'Status', 'Quotation'].map((cell) => <th key={cell} className="px-5 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{portal.rfqs.map((rfq) => <tr key={rfq.id}><td className="px-5 py-4 font-bold">{rfq.reference}</td><td className="max-w-[260px] px-5 py-4">{rfq.items || '—'}</td><td className="px-5 py-4">{dateTimeLabel(rfq.dueDate)}</td><td className="px-5 py-4">{rfq.status}</td><td className="px-5 py-4">{rfq.quotationId ? <span className="font-semibold text-black">Submitted</span> : canSubmitQuotes && ['Sent', 'Evaluating'].includes(rfq.status) && <button onClick={() => setActiveRfq(rfq)} className="rounded bg-brand px-3 py-1.5 font-bold text-black">Submit quote</button>}</td></tr>)}</tbody></table></div> : <EmptyState>No RFQs have been sent to this supplier.</EmptyState>}
+      {portal.rfqs.length ? <div className="overflow-x-auto"><table className="w-full min-w-[690px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['RFQ', 'Requested items', 'Due date', 'Status', 'Quotation'].map((cell) => <th key={cell} className="px-5 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{portal.rfqs.map((rfq) => <tr key={rfq.id}><td className="px-5 py-4 font-bold">{rfq.reference}</td><td className="max-w-[260px] px-5 py-4">{rfq.items || '—'}</td><td className="px-5 py-4">{dateTimeLabel(rfq.dueDate)}</td><td className="px-5 py-4">{rfq.status}</td><td className="px-5 py-4">{rfq.quotationId ? <span className="font-semibold text-black">Submitted</span> : <span className="text-black">Use the supplier-specific RFQ link to submit itemized prices.</span>}</td></tr>)}</tbody></table></div> : <EmptyState>No RFQs have been sent to this supplier.</EmptyState>}
       {portal.rfqs.length ? <div className="overflow-x-auto"><table className="w-full min-w-[690px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['RFQ', 'Requested items', 'Due date', 'Status', 'Quotation'].map((cell) => <th key={cell} className="px-5 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{portal.rfqs.map((rfq) => <tr key={rfq.id}><td className="px-5 py-4 font-bold">{rfq.reference}</td><td className="max-w-[260px] px-5 py-4">{rfq.items || '—'}</td><td className="px-5 py-4">{dateTimeLabel(rfq.dueDate)}</td><td className="px-5 py-4">{rfq.status}</td><td className="px-5 py-4">{rfq.quotationId ? <span className="font-semibold text-black">Submitted</span> : canSubmitQuotes && ['Sent', 'Evaluating'].includes(rfq.status) && <button onClick={() => setActiveRfq(rfq)} className="rounded bg-brand px-3 py-1.5 font-bold text-black">Submit quote</button>}</td></tr>)}</tbody></table></div> : <EmptyState>No RFQs have been sent to this supplier.</EmptyState>}
     </PageCard>
     <PageCard title="Purchase orders" description="Orders awarded to your supplier profile">
@@ -94,7 +62,6 @@ export default function SupplierPortalPage({ portal, user, onQuote, onInvoice })
         <section><h3 className="mb-3 text-xs font-bold">Invoices and payments</h3>{portal.invoices.length ? portal.invoices.map((invoice) => <div key={invoice.id} className="mb-2 flex items-center justify-between rounded-lg border border-slate-100 p-3 text-xs"><span><strong>{invoice.reference}</strong><span className="ml-2 text-black">{invoice.purchaseOrder}</span></span><span className="text-right"><strong>{currency(invoice.amount)}</strong><span className="mt-1 block"><StatusBadge value={invoice.status} /></span></span></div>) : <p className="text-xs text-black">No invoices submitted yet.</p>}</section>
       </div> : <EmptyState><span className="inline-flex items-center gap-2"><FileText size={15} />Your submissions and payment statuses will appear here.</span></EmptyState>}
     </PageCard>
-    {activeRfq && <QuoteForm rfq={activeRfq} onClose={() => setActiveRfq(null)} onSubmit={submitQuote} />}
     {activeOrder && <InvoiceForm order={activeOrder} onClose={() => setActiveOrder(null)} onSubmit={submitInvoice} />}
   </div>;
 }

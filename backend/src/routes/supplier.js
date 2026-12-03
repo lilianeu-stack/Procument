@@ -88,9 +88,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
     await markRfqLinkOpened(rfq.id, identity.supplierId);
 
     const [items] = await pool.execute(
-      `SELECT id AS requisitionItemId, item_name AS itemName, description, quantity, unit,
-         estimated_unit_cost AS estimatedUnitCost,
-         (quantity * estimated_unit_cost) AS lineTotal
+      `SELECT id AS requisitionItemId, item_name AS itemName, description, quantity, unit
        FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
       [rfq.requisitionId]
     );
@@ -139,11 +137,8 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
         items: items.map((item) => ({
           ...item,
           requisitionItemId: Number(item.requisitionItemId),
-          quantity: Number(item.quantity) || 0,
-          estimatedUnitCost: Number(item.estimatedUnitCost) || 0,
-          lineTotal: Number(item.lineTotal) || 0
+          quantity: Number(item.quantity) || 0
         })),
-        total: items.reduce((sum, item) => sum + (Number(item.lineTotal) || 0), 0),
         quotation
       }
     });
@@ -155,64 +150,64 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
     const result = await invitedRfq(req.params.token);
     if (result.error) return res.status(result.error).json({ message: result.message });
     const { rfq, identity } = result;
-    const hasItemPrices = Array.isArray(req.body.items);
-    const amount = Number(req.body.amount);
+    if (!Array.isArray(req.body.items)) {
+      return res.status(400).json({ message: 'Submit a unit price for every requested item.' });
+    }
     const deliveryDays = req.body.deliveryDays === undefined ? 0 : Number(req.body.deliveryDays);
     const notes = String(req.body.notes || '').trim().slice(0, 2000);
-    if (hasItemPrices && (!Number.isInteger(deliveryDays) || deliveryDays < 0)) {
+    if (!Number.isInteger(deliveryDays) || deliveryDays < 0) {
       return res.status(400).json({ message: 'Enter a delivery time of at least one day.' });
-    }
-    if (!hasItemPrices && (!Number.isFinite(amount) || amount <= 0 || !Number.isInteger(deliveryDays) || deliveryDays < 1)) {
-      return res.status(400).json({ message: 'Enter a positive quotation amount and a delivery time of at least one day.' });
     }
 
     let pricedItems = [];
-    let quoteAmount = amount;
-    if (hasItemPrices) {
-      const [requestedItems] = await pool.execute(
+    let quoteAmount;
+    const [requestedItems] = await pool.execute(
         `SELECT id, item_name AS itemName, description, quantity, unit
          FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
         [rfq.requisitionId]
-      );
-      const submittedItems = req.body.items;
-      const submittedById = new Map();
-      for (const item of submittedItems) {
-        if (!item || typeof item !== 'object') {
-          return res.status(400).json({ message: 'Enter a valid unit price for every requested item.' });
-        }
-        const itemId = Number(item.requisitionItemId);
-        const unitPrice = Number(item.unitPrice);
-        if (!Number.isInteger(itemId) || !Number.isFinite(unitPrice) || unitPrice <= 0 || submittedById.has(itemId)) {
-          return res.status(400).json({ message: 'Enter a valid unit price for every requested item.' });
-        }
-        submittedById.set(itemId, {
-          unitPrice,
-          comment: String(item.comment || '').trim().slice(0, 2000)
-        });
+    );
+    const submittedItems = req.body.items;
+    const submittedById = new Map();
+    for (const item of submittedItems) {
+      if (!item || typeof item !== 'object') {
+        return res.status(400).json({ message: 'Enter a valid unit price for every requested item.' });
       }
-      if (!requestedItems.length || submittedById.size !== requestedItems.length ||
-          requestedItems.some((item) => !submittedById.has(Number(item.id)))) {
-        return res.status(400).json({ message: 'Enter a unit price for every requested item.' });
+      const itemId = Number(item.requisitionItemId);
+      const unitPrice = Number(item.unitPrice);
+      if (!Number.isInteger(itemId) || !Number.isFinite(unitPrice) || unitPrice <= 0 || submittedById.has(itemId)) {
+        return res.status(400).json({ message: 'Enter a valid unit price for every requested item.' });
       }
-      pricedItems = requestedItems.map((item) => {
-        const submitted = submittedById.get(Number(item.id));
-        const quantity = Number(item.quantity) || 0;
-        const lineTotal = Math.round((quantity * submitted.unitPrice + Number.EPSILON) * 100) / 100;
-        return {
-          requisitionItemId: item.id,
-          itemName: item.itemName,
-          description: item.description,
-          quantity,
-          unit: item.unit,
-          unitPrice: submitted.unitPrice,
-          lineTotal,
-          comment: submitted.comment
-        };
+      const normalizedUnitPrice = Math.round((unitPrice + Number.EPSILON) * 100) / 100;
+      if (normalizedUnitPrice <= 0) {
+        return res.status(400).json({ message: 'Enter a valid unit price for every requested item.' });
+      }
+      submittedById.set(itemId, {
+        unitPrice: normalizedUnitPrice,
+        comment: String(item.comment || '').trim().slice(0, 2000)
       });
-      quoteAmount = Math.round((pricedItems.reduce((sum, item) => sum + item.lineTotal, 0) + Number.EPSILON) * 100) / 100;
-      if (!Number.isFinite(quoteAmount) || quoteAmount <= 0) {
-        return res.status(400).json({ message: 'The quotation total must be positive.' });
-      }
+    }
+    if (!requestedItems.length || submittedById.size !== requestedItems.length ||
+        requestedItems.some((item) => !submittedById.has(Number(item.id)))) {
+      return res.status(400).json({ message: 'Enter a unit price for every requested item.' });
+    }
+    pricedItems = requestedItems.map((item) => {
+      const submitted = submittedById.get(Number(item.id));
+      const quantity = Number(item.quantity) || 0;
+      const lineTotal = Math.round((quantity * submitted.unitPrice + Number.EPSILON) * 100) / 100;
+      return {
+        requisitionItemId: item.id,
+        itemName: item.itemName,
+        description: item.description,
+        quantity,
+        unit: item.unit,
+        unitPrice: submitted.unitPrice,
+        lineTotal,
+        comment: submitted.comment
+      };
+    });
+    quoteAmount = Math.round((pricedItems.reduce((sum, item) => sum + item.lineTotal, 0) + Number.EPSILON) * 100) / 100;
+    if (!Number.isFinite(quoteAmount) || quoteAmount <= 0) {
+      return res.status(400).json({ message: 'The quotation total must be positive.' });
     }
 
     const connection = await pool.getConnection();

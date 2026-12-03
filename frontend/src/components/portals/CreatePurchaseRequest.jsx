@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Check, Info, Plus, Save, Send, Trash2
 } from 'lucide-react';
@@ -7,17 +7,13 @@ import {
   EmptyState, ErrorState, KeyValue, LoadingState,
   TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
-import { currency, dateLabel } from '../../utils/format.js';
+import { dateLabel } from '../../utils/format.js';
 import { toDateInputValue } from '../../utils/dates.js';
 import { isDraft } from '../../utils/status.js';
 
 const UNITS = ['unit', 'box', 'kg', 'litre', 'hour', 'day', 'set', 'piece'];
 
-const emptyItem = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit', estimatedUnitCost: '', remarks: '' });
-
-function itemTotals(items) {
-  return items.reduce((sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.estimatedUnitCost) || 0), 0);
-}
+const emptyItem = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit', remarks: '' });
 
 export default function CreatePurchaseRequest({ portalApi, navigate, query = {}, user = {}, inModal = false }) {
   const [step, setStep] = useState(1);
@@ -79,7 +75,6 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
               description: item.description || '',
               quantity: String(item.quantity ?? 1),
               unit: item.unit || 'unit',
-              estimatedUnitCost: String(item.estimatedUnitCost ?? ''),
               remarks: item.remarks || ''
             }))
           : [emptyItem()]);
@@ -94,12 +89,11 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [portalApi, hasDraftId, draftId]);
 
-  const total = useMemo(() => itemTotals(items), [items]);
   const locationMissing = !form.location.trim();
   const needsAdministrator = /no active supervisor|contact an administrator/i.test(error);
   const hasUnsavedChanges = Boolean(
     form.title || form.justification || form.location || form.requiredBy ||
-    items.some((item) => item.itemName || item.description || item.remarks || item.estimatedUnitCost || item.quantity !== '1' || item.unit !== 'unit')
+    items.some((item) => item.itemName || item.description || item.remarks || item.quantity !== '1' || item.unit !== 'unit')
   );
 
   function cancelRequest() {
@@ -121,9 +115,6 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     for (const [index, item] of items.entries()) {
       if (!item.itemName.trim()) return `Item ${index + 1} needs a name.`;
       if (!Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1) return `Item ${index + 1} needs a whole quantity of at least 1.`;
-      if (item.estimatedUnitCost === '' || !Number.isFinite(Number(item.estimatedUnitCost)) || Number(item.estimatedUnitCost) < 0) {
-        return `Item ${index + 1} needs a valid estimated unit cost.`;
-      }
     }
     return '';
   }
@@ -147,7 +138,6 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
         description: item.description.trim(),
         quantity: Number(item.quantity),
         unit: item.unit || 'unit',
-        estimatedUnitCost: Number(item.estimatedUnitCost),
         remarks: item.remarks.trim()
       })),
       action
@@ -251,7 +241,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
 
       <PageCard
         title="Requested Items Table"
-        description="Item numbers follow row order. Add or remove lines; remarks appear on the official material request form."
+        description="Item numbers follow row order. Add or remove lines; suppliers will provide prices after Procurement sends an RFQ."
         action={<button type="button" onClick={() => setItems((current) => [...current, emptyItem()])} className={secondaryButtonClass()}>
           <Plus size={14} />Add
         </button>}>
@@ -260,7 +250,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
             <table className="w-full text-left text-xs">
               <thead className="bg-white text-[10px] uppercase text-black">
                 <tr>
-                  {['Item #', 'Item Description', 'Quantity', 'Unit of Measures', 'Remarks', 'Line total', ''].map((heading) =>
+                  {['Item #', 'Item Description', 'Quantity', 'Unit of Measures', 'Remarks', ''].map((heading) =>
                     <th key={heading} className="whitespace-nowrap px-3 py-3 font-bold">{heading}</th>)}
                 </tr>
               </thead>
@@ -272,12 +262,6 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
                       placeholder="Item description *" className="field mt-0" />
                     <input value={item.description} onChange={(event) => updateItem(index, 'description', event.target.value)}
                       placeholder="Specification / detail" className="field mt-1.5" />
-                    <label className="mt-1.5 flex items-center gap-2 text-[10px] font-normal text-black">
-                      Est. unit cost *
-                      <input required type="number" min="0" step="0.01" value={item.estimatedUnitCost}
-                        onChange={(event) => updateItem(index, 'estimatedUnitCost', event.target.value)}
-                        placeholder="0.00" className="field mt-0 h-8 w-28" />
-                    </label>
                   </td>
                   <td className="px-3 py-3">
                     <input required type="number" min="1" step="1" value={item.quantity}
@@ -292,7 +276,6 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
                     <input value={item.remarks} maxLength={500} onChange={(event) => updateItem(index, 'remarks', event.target.value)}
                       placeholder="Remarks" className="field mt-0" />
                   </td>
-                  <td className="whitespace-nowrap px-3 py-4 font-bold">{currency((Number(item.quantity) || 0) * (Number(item.estimatedUnitCost) || 0))}</td>
                   <td className="px-3 py-3">
                     <button type="button" disabled={items.length === 1} onClick={() => setItems((current) => current.filter((_, position) => position !== index))}
                       aria-label={`Remove item ${index + 1}`} className="inline-flex items-center gap-1 rounded-lg p-2 text-black hover:bg-white hover:text-black disabled:opacity-30">
@@ -301,13 +284,6 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
                   </td>
                 </tr>)}
               </tbody>
-              <tfoot>
-                <tr className="border-t border-subtle bg-white">
-                  <td colSpan="5" className="px-3 py-3 text-right text-xs font-bold">Estimated total</td>
-                  <td className="px-3 py-3 text-sm font-extrabold text-black">{currency(total)}</td>
-                  <td />
-                </tr>
-              </tfoot>
             </table>
           </TableScroll>}
       </PageCard>
@@ -335,19 +311,16 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
         <TableScroll minWidth={640}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Item', 'Description', 'Quantity', 'Unit cost', 'Remarks', 'Line total'].map((heading) => <th key={heading} className="px-4 py-3 font-bold">{heading}</th>)}</tr>
+              <tr>{['Item', 'Description', 'Quantity', 'Remarks'].map((heading) => <th key={heading} className="px-4 py-3 font-bold">{heading}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
               {items.map((item, index) => <tr key={item.id || index}>
                 <td className="px-4 py-3 font-bold">{item.itemName}</td>
                 <td className="px-4 py-3 text-black">{item.description || '—'}</td>
                 <td className="px-4 py-3">{item.quantity} {item.unit}</td>
-                <td className="px-4 py-3">{currency(Number(item.estimatedUnitCost))}</td>
                 <td className="px-4 py-3 text-black">{item.remarks || '—'}</td>
-                <td className="px-4 py-3 font-bold">{currency(itemTotals([item]))}</td>
               </tr>)}
             </tbody>
-            <tfoot><tr className="bg-white"><td colSpan="5" className="px-4 py-3 text-right font-bold">Estimated total</td><td className="px-4 py-3 font-extrabold text-black">{currency(total)}</td></tr></tfoot>
           </table>
         </TableScroll>
       </PageCard>

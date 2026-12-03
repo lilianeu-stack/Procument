@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import pool from '../config/db.js';
 import { withPortalIdentity } from '../utils/roles.js';
+import { abilityForPermissions, loadAuthorization } from '../lib/authorization.js';
 
 // Deliberate auth failures go through the shared Express error middleware so
 // every API response carries a request id and a consistent safe message.
@@ -40,7 +41,9 @@ export async function authenticate(req, res, next) {
       return next(apiError(401, 'This account is no longer active. Please sign in again.', 'UNAUTHORIZED'));
     }
 
-    req.user = withPortalIdentity(account);
+    const authorization = await loadAuthorization(pool, id, account.role);
+    req.user = withPortalIdentity({ ...account, ...authorization });
+    req.ability = abilityForPermissions(authorization.permissions, id);
     return next();
   } catch (error) {
     if (error?.name === 'JsonWebTokenError' || error?.name === 'TokenExpiredError') {
@@ -71,7 +74,11 @@ export async function optionalAuthenticate(req, res, next) {
       [id]
     );
     const account = rows[0];
-    if (account?.active) req.user = withPortalIdentity(account);
+    if (account?.active) {
+      const authorization = await loadAuthorization(pool, id, account.role);
+      req.user = withPortalIdentity({ ...account, ...authorization });
+      req.ability = abilityForPermissions(authorization.permissions, id);
+    }
     return next();
   } catch {
     return next();
@@ -81,7 +88,17 @@ export async function optionalAuthenticate(req, res, next) {
 export function allowRoles(...roles) {
   return (req, res, next) => {
     // Role is taken from the freshly loaded database record, never the token.
-    if (!roles.includes(req.user.role)) {
+    const assignedRoles = Array.isArray(req.user.roles) ? req.user.roles : [req.user.role];
+    if (!roles.includes(req.user.role) || !assignedRoles.includes(req.user.role)) {
+      return next(apiError(403, 'You do not have permission to perform this action.', 'FORBIDDEN'));
+    }
+    return next();
+  };
+}
+
+export function allowPermission(action, subject) {
+  return (req, res, next) => {
+    if (!req.ability?.can(action, subject)) {
       return next(apiError(403, 'You do not have permission to perform this action.', 'FORBIDDEN'));
     }
     return next();

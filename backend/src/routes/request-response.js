@@ -37,9 +37,7 @@ router.get('/request-response/:token', async (req, res, next) => {
     if (!thread) return res.status(404).json({ message: 'This response link is invalid or has expired.' });
 
     const [items] = await pool.execute(
-      `SELECT item_name AS itemName, description, quantity, unit,
-         estimated_unit_cost AS estimatedUnitCost,
-         (quantity * estimated_unit_cost) AS lineTotal
+      `SELECT item_name AS itemName, description, quantity, unit
        FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
       [thread.requisitionId]
     );
@@ -68,11 +66,7 @@ router.get('/request-response/:token', async (req, res, next) => {
           comment: response.comment,
           receivedAt: response.receivedAt
         } : null,
-        items: items.map((item) => ({
-          ...item,
-          estimatedUnitCost: Number(item.estimatedUnitCost),
-          lineTotal: Number(item.lineTotal)
-        }))
+        items
       },
       comments
     });

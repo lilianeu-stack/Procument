@@ -101,7 +101,9 @@ export function SearchField({ value, onChange, onClear, placeholder = 'Search…
 
 export function TableScroll({ minWidth = 900, children, label = '', className = '' }) {
   const regionProps = label ? { role: 'region', 'aria-label': label, tabIndex: 0 } : {};
-  return <div className={`overflow-x-auto ${className}`} {...regionProps}><div style={{ minWidth }}>{children}</div></div>;
+  return <div className={`w-full overflow-x-auto ${className}`} {...regionProps}>
+    <div style={{ width: '100%', minWidth }}>{children}</div>
+  </div>;
 }
 
 export function TextLink({ onClick, children, className = '', ...props }) {

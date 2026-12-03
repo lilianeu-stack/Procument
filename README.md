@@ -7,7 +7,7 @@ A full-stack procurement and stores application for Hope Haven. It connects purc
 - **Frontend:** React, Vite, Tailwind CSS
 - **Backend:** Node.js, Express
 - **Database:** MySQL 8+
-- **Authentication:** JWT, bcrypt password hashes, role-based access checks
+- **Authentication:** JWT, bcrypt password hashes, database-backed roles and CASL permissions
 
 ## Getting started
 
@@ -122,6 +122,10 @@ npm run dev --prefix backend
 ```
 
 Or, from the `backend` directory, use `npm run dev` for development or `npm start` for a normal start. The backend waits for a successful MySQL connection before listening. The frontend is at `http://localhost:5173`, the API is at `http://localhost:4000`, and its health endpoint is `http://localhost:4000/api/health`. To run either side separately, use `npm run dev:frontend` or `npm run dev:backend`.
+
+The backend applies the RBAC schema and default seeds during startup. To run the idempotent RBAC migration manually from `backend`, use `npm run migrate:rbac`. The five ordered SQL files are in `backend/database/`; `001_users.sql` is safe for this app's existing `users` table. Seed definitions live in `backend/src/seeds/roles.js`, `permissions.js`, and `role_permissions.js`. Existing accounts are initially assigned the role matching their legacy `users.role` value. The legacy column remains the account's primary portal role; additional roles and permission grants are stored in `user_roles` and `role_permissions`.
+
+Administrators can open **Administration → Access Control** to manage roles, user assignments, and the permission catalog. The **Roles & Permissions** view lists searchable roles; selecting one shows its name, description, subjects, and granted permissions. Creating a role combines its name, description, and initial permission selection in one form; the role slug is generated from its name. Permissions store a CASL `action`/`subject` pair, an `action_slug` used as a stable UI reference, and an optional `own_user_only` record condition. The backend reloads role and permission assignments from MySQL on each authenticated request; permission administration API routes and frontend controls are checked with CASL. Core Administrator permissions required to manage access cannot be deleted or removed from the Administrator role. RBAC management endpoints are under `/api/admin/rbac`.
 
 Run the API and role-navigation tests with `npm test --prefix backend` and `npm test --prefix frontend`. Check the production assets with `npm run build --prefix frontend`.
 
