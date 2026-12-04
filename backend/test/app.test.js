@@ -2811,6 +2811,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
   const emailDepartment = await createDepartment(`QA Email Dept ${stamp}`);
   const emailSupervisor = await createUser('QA Email Supervisor', `qa.email.supervisor.${stamp}@example.org`, 'supervisor', emailDepartment.id);
   const emailRequester = await createUser('QA Email Requester', `qa.email.requester.${stamp}@example.org`, 'requestor', emailDepartment.id);
+  const emailApprover = await createUser('QA Email Approver', `qa.email.approver.${stamp}@example.org`, 'approver', emailDepartment.id);
 
   async function makeSupplier(name, email) {
     const response = await request('/suppliers', { method: 'POST', user: admin, body: { name, email } });
@@ -2823,14 +2824,15 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     const created = await submitRequest(emailRequester, suffix);
     assert.equal(created.response.status, 201, created.data.message);
     if (created.response.status === 201) createdRequisitionIds.push(created.data.id);
-    const approved = await request(`/portal/supervisor/requisitions/${created.data.id}/decision`, {
-      method: 'POST', user: emailSupervisor, body: { decision: 'Approve' }
+    const routed = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
+      method: 'POST', user: emailSupervisor, body: { destination: 'Head of Department' }
+    });
+    assert.equal(routed.response.status, 200, routed.data.message);
+    const approved = await request(`/portal/hod/requisitions/${created.data.id}/decision`, {
+      method: 'POST', user: emailApprover,
+      body: { decision: 'Approve', destination: 'Procurement', comments: 'QA email test' }
     });
     assert.equal(approved.response.status, 200, approved.data.message);
-    const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
-      method: 'POST', user: emailSupervisor, body: { destination: 'Procurement' }
-    });
-    assert.equal(forwarded.response.status, 200, forwarded.data.message);
     return created.data;
   }
 
