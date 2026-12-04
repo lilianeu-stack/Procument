@@ -14,7 +14,7 @@ const overviewDate = new Intl.DateTimeFormat('en-US', {
 });
 
 export default function AppLayout({
-  user, page, counts = {}, notifications, mobileNav, notificationsOpen, refreshing,
+  user, portal, page, counts = {}, notifications, mobileNav, notificationsOpen, refreshing,
   portalLabel = 'Administrator Portal', onNavigate, onNotification, onToggleNotifications,
   onMarkNotificationRead, onMarkAllNotificationsRead, onDeleteNotification, onViewAllNotifications,
   notificationBusy, onOpenMenu, onCloseMenu, onLogout, onRefresh, children
@@ -23,7 +23,7 @@ export default function AppLayout({
   const isOverview = page === 'Overview';
 
   return <div className="min-h-screen bg-canvas">
-    <Sidebar user={user} page={page} counts={counts} open={mobileNav} collapsed={sidebarCollapsed}
+    <Sidebar user={user} portal={portal} page={page} counts={counts} open={mobileNav} collapsed={sidebarCollapsed}
       onNavigate={onNavigate} onClose={onCloseMenu} onToggleCollapse={() => setSidebarCollapsed((value) => !value)} />
     <main className={`min-h-screen ${sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-[248px]'}`}>
       <Topbar page={page} user={user} notifications={notifications} counts={counts} open={notificationsOpen}

@@ -8,6 +8,7 @@ import pool from '../config/db.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { amountInWords } from '../utils/money.js';
 import { withPortalIdentity } from '../utils/roles.js';
+import { hasApiPermission } from '../lib/route-permissions.js';
 import { getSettings } from './settings.js';
 import {
   RECEIVED_STATUS_GROUPS, REQUISITION_STATUS
@@ -49,6 +50,13 @@ const XLSX_HEADER_FILL = 'FFF2F2F2';
 const XLSX_BORDER = 'FFD9D9D9';
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const rolesFor = (definition) => (Array.isArray(definition.role) ? definition.role : [definition.role]);
+
+function assignedRoles(user) {
+  const identity = withPortalIdentity(user);
+  const roles = Array.isArray(identity?.roles) && identity.roles.length
+    ? identity.roles : [identity?.role];
+  return new Set(roles.filter(Boolean));
+}
 
 const EXPORT_DEFINITIONS = {
   requisitions: {
@@ -1095,7 +1103,8 @@ export async function fetchRecord(type, id, user) {
     throw error;
   }
   const identity = withPortalIdentity(user);
-  if (!identity || !definition.roles.includes(identity.role)) {
+  const roles = assignedRoles(user);
+  if (!identity || !definition.roles.some((role) => roles.has(role))) {
     const error = new Error('You do not have permission to export this record.');
     error.status = 403;
     throw error;
@@ -1106,15 +1115,14 @@ export async function fetchRecord(type, id, user) {
     error.status = 404;
     throw error;
   }
-  if (identity.role === 'requestor' && type === 'requisition' && Number(row.requesterId) !== Number(user.id)) {
-    const error = new Error('You can only export your own requests.');
-    error.status = 403;
-    throw error;
-  }
-  if (identity.role === 'supervisor' && type === 'requisition') {
-    const allowedDepartment = row.supervisorDepartmentId ?? row.requesterDepartmentId;
-    if (Number(user.departmentId) !== Number(allowedDepartment)) {
-      const error = new Error('This request belongs to another Department.');
+  if (type === 'requisition' && !roles.has('admin')) {
+    let allowed = roles.has('requestor') && Number(row.requesterId) === Number(user.id);
+    if (roles.has('supervisor')) {
+      const allowedDepartment = row.supervisorDepartmentId ?? row.requesterDepartmentId;
+      allowed ||= Number(user.departmentId) === Number(allowedDepartment);
+    }
+    if (!allowed) {
+      const error = new Error('This request is outside your assigned role scope.');
       error.status = 403;
       throw error;
     }
@@ -1941,7 +1949,8 @@ function xlsxNumberFormat(column, report = {}) {
 // used by the list screens are applied here so downloads match what is visible.
 export async function fetchPortalRequisitions(query, user) {
   const identity = withPortalIdentity(user);
-  if (!identity || !['requestor', 'supervisor'].includes(identity.role)) {
+  const roles = assignedRoles(user);
+  if (!identity || !['requestor', 'supervisor'].some((role) => roles.has(role))) {
     const error = new Error('You do not have permission to export this report.');
     error.status = 403;
     throw error;
@@ -1949,19 +1958,22 @@ export async function fetchPortalRequisitions(query, user) {
 
   const where = [];
   const params = [];
-  if (identity.role === 'requestor') {
-    where.push('r.requester_id = ?');
+  const scopes = [];
+  if (roles.has('requestor')) {
+    scopes.push('r.requester_id = ?');
     params.push(user.id);
-  } else {
+  }
+  if (roles.has('supervisor')) {
     const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);
     if (!account?.department_id) {
       const error = new Error('Your account is not assigned to a Department.');
       error.status = 403;
       throw error;
     }
-    where.push('r.department_id = ?');
+    scopes.push('r.department_id = ?');
     params.push(account.department_id);
   }
+  where.push(`(${scopes.join(' OR ')})`);
 
   const requesterId = Number(query.requesterId);
   if (Number.isInteger(requesterId) && requesterId > 0) {
@@ -2028,7 +2040,7 @@ export async function fetchPortalRequisitions(query, user) {
     appliedFilters.push(`${filter.field}: ${query.from || 'beginning'} to ${query.to || 'today'}`);
   }
   return {
-    label: identity.role === 'requestor' ? 'My purchase requisitions' : 'Department purchase requisitions',
+    label: roles.has('supervisor') ? 'Department purchase requisitions' : 'My purchase requisitions',
     rows,
     dateField: filter.field,
     from: query.from || '',
@@ -2052,14 +2064,55 @@ export function availableExports() {
   return reports;
 }
 
+const EXPORT_PERMISSIONS = {
+  requisitions: [{ action: 'review', subject: 'ProcurementRequest', scope: 'all' }],
+  receivedRequests: [{ action: 'review', subject: 'ProcurementRequest', scope: 'all' }],
+  rfqs: [
+    { action: 'manage', subject: 'RFQ', scope: 'all' },
+    { action: 'review', subject: 'Quotation', scope: 'all' }
+  ],
+  purchaseOrders: [{ action: 'manage', subject: 'PurchaseOrder', scope: 'all' }],
+  goodsReceipts: [{ action: 'manage', subject: 'Inventory', scope: 'all' }],
+  invoices: [{ action: 'read', subject: 'Invoice', scope: 'all' }],
+  storeRequests: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  inventory: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  inventoryMovements: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  suppliers: [{ action: 'read', subject: 'Supplier', scope: 'all' }],
+  users: [{ action: 'manage', subject: 'Users', scope: 'all' }],
+  auditLogs: [{ action: 'read', subject: 'AuditLog', scope: 'all' }],
+  committeeMembers: [{ action: 'manage', subject: 'RFQ', scope: 'all' }],
+  supervisorRequesters: [{ action: 'read', subject: 'DepartmentUser', scope: 'all' }],
+  supervisorStock: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperRequesters: [{ action: 'read', subject: 'DepartmentUser', scope: 'all' }],
+  stockkeeperItems: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperTransactions: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperBinCard: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperStockIn: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperStockOut: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperCurrentBalance: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperDepartmentStock: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperStockMovement: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperLowStock: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperDamagedGoods: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
+  stockkeeperSupplierDeliveries: [{ action: 'read', subject: 'Inventory', scope: 'all' }]
+};
+
 export function canExport(user, key) {
   if (!user) return false;
   const identity = withPortalIdentity(user);
-  if (key === PORTAL_EXPORT_KEY) return ['requestor', 'supervisor'].includes(identity.role);
+  const roles = assignedRoles(user);
+  if (key === PORTAL_EXPORT_KEY) {
+    return ['requestor', 'supervisor'].some((role) => roles.has(role))
+      && hasApiPermission(identity.permissions, [
+        { action: 'read', subject: 'Requisition', scope: 'own' },
+        { action: 'review', subject: 'Requisition', scope: 'all' }
+      ]);
+  }
   const definition = EXPORT_DEFINITIONS[key];
   if (!definition) return false;
-  if (identity.role === 'admin') return true;
-  return rolesFor(definition).includes(identity.role);
+  const requirements = EXPORT_PERMISSIONS[key];
+  if (!requirements || !(roles.has('admin') || rolesFor(definition).some((role) => roles.has(role)))) return false;
+  return hasApiPermission(identity.permissions, requirements);
 }
 
 async function reportScope(definition, query, user) {
@@ -2074,7 +2127,7 @@ async function reportScope(definition, query, user) {
     }
     return { clause: 'AND m.item_id = ?', params: [itemId, itemId] };
   }
-  if (identity.role !== 'supervisor') return { clause: '', params: [] };
+  if (!assignedRoles(user).has('supervisor')) return { clause: '', params: [] };
   const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);
   if (!account?.department_id) {
     const error = new Error('Your account is not assigned to a Department.');

@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import pool from '../config/db.js';
 import { withPortalIdentity } from '../utils/roles.js';
 import { abilityForPermissions, loadAuthorization } from '../lib/authorization.js';
+import { enforceApiPermission } from '../lib/route-permissions.js';
 
 // Deliberate auth failures go through the shared Express error middleware so
 // every API response carries a request id and a consistent safe message.
@@ -87,14 +88,17 @@ export async function optionalAuthenticate(req, res, next) {
 
 export function allowRoles(...roles) {
   return (req, res, next) => {
-    // Role is taken from the freshly loaded database record, never the token.
-    const assignedRoles = Array.isArray(req.user.roles) ? req.user.roles : [req.user.role];
-    if (!roles.includes(req.user.role) || !assignedRoles.includes(req.user.role)) {
+    const userRoles = Array.isArray(req.user.roles) && req.user.roles.length
+      ? req.user.roles : [req.user.role];
+    const assignedRoles = new Set(userRoles);
+    if (!req.permissionAuthorized && !roles.some((role) => assignedRoles.has(role))) {
       return next(apiError(403, 'You do not have permission to perform this action.', 'FORBIDDEN'));
     }
     return next();
   };
 }
+
+export { enforceApiPermission };
 
 export function allowPermission(action, subject) {
   return (req, res, next) => {

@@ -89,7 +89,7 @@ export default function RequesterRequests({
   const requesterName = user?.name || 'Requester';
   const [filters, setFilters] = useState({
     search: query.search || '',
-    status: normalizeStatus(query.status) || (history ? 'Completed' : ''),
+    status: normalizeStatus(query.status) || '',
     preset: '',
     from: query.from || '',
     to: query.to || '',
@@ -175,7 +175,7 @@ export default function RequesterRequests({
 
   function clearFilters() {
     setFilters({
-      search: '', status: history ? 'Completed' : '', preset: '', from: '', to: '',
+      search: '', status: '', preset: '', from: '', to: '',
       dateField: REPORT.defaultField, page: 1, limit: filters.limit
     });
   }
@@ -320,24 +320,25 @@ export default function RequesterRequests({
       </div>
       <ErrorState message={error} onRetry={load} />
       {loading && !result ? <LoadingState label="Loading your requests…" /> : !requisitions.length ?
-        <EmptyState title={history ? 'No completed requests yet' : 'No requests found'}
-          description={history ? 'Requests that finish processing will appear here.' : 'Use New Request to create your first purchase request.'} /> :
+        <EmptyState title={history ? 'No request history yet' : 'No requests found'}
+          description={history ? 'Requests you created will appear here as they move through the workflow.' : 'Use New Request to create your first purchase request.'} /> :
         <>
           <div className="overflow-hidden rounded-xl border border-brand bg-white">
             <TableScroll minWidth={1080} label="My procurement requests table" className="scrollbar-hide">
               <table className="w-full table-fixed border-collapse text-left text-[13px] text-black">
                 <colgroup>
                   <col style={{ width: '13%' }} />
-                  <col style={{ width: '30%' }} />
+                  <col style={{ width: '23%' }} />
                   <col style={{ width: '13%' }} />
-                  <col style={{ width: '14%' }} />
-                  <col style={{ width: '17%' }} />
+                  <col style={{ width: '12%' }} />
                   <col style={{ width: '13%' }} />
+                  <col style={{ width: '15%' }} />
+                  <col style={{ width: '11%' }} />
                 </colgroup>
                 <thead className="bg-black/[0.025]">
                   <tr className="border-b border-brand">
-                    {['Reference', 'Title', 'Department', 'Submission date', 'Supervisor action', 'Actions'].map((heading, index) =>
-                      <th key={heading} scope="col" className={`${HEADER_CLASS} ${index === 5 ? 'sticky right-0 z-10 border-l border-subtle bg-white' : ''}`}>{heading}</th>)}
+                    {['Reference', 'Title', 'Department', 'Submission date', 'Current status', 'Supervisor action', 'Actions'].map((heading, index) =>
+                      <th key={heading} scope="col" className={`${HEADER_CLASS} ${index === 6 ? 'sticky right-0 z-10 border-l border-subtle bg-white' : ''}`}>{heading}</th>)}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-subtle">
@@ -367,9 +368,14 @@ export default function RequesterRequests({
                       <td className={CELL_CLASS}>
                         <span className="inline-flex max-w-full flex-col items-start gap-0.5">
                           <span className="inline-flex max-w-full items-start gap-1.5 rounded-lg border border-brand bg-white px-2 py-1.5 text-left text-[10px] font-bold leading-4">
-                            <span className="min-w-0 break-words">{supervisorActionLabel(request)}</span>
+                            <span className="min-w-0 break-words">{statusLabel(request.status)}</span>
                           </span>
                           {request.hodDestination && <span className="block max-w-full break-words text-[9px] font-semibold leading-3 text-black">HOD destination: {request.hodDestination}</span>}
+                        </span>
+                      </td>
+                      <td className={CELL_CLASS}>
+                        <span className="inline-flex rounded-full border border-brand px-2 py-1 text-[10px] font-semibold">
+                          {supervisorActionLabel(request)}
                         </span>
                       </td>
                       <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white`}>

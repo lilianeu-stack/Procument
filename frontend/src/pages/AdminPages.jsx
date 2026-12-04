@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Ban, Building2, CheckCircle2, ChevronLeft, Download, Eye,
+  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, Download, Eye,
   FileSpreadsheet, KeyRound, LoaderCircle, MoreHorizontal, Pencil, Plus, RefreshCw,
   Search, Trash2, Upload, Users, X
 } from 'lucide-react';
@@ -27,6 +27,109 @@ const ROLE_LABELS = {
   admin: 'Administrator'
 };
 const REQUIRED_DEPARTMENT_ROLES = ROLES.filter((role) => role !== 'admin');
+
+function roleNames(person) {
+  const slugs = person?.roleSlugs?.length
+    ? person.roleSlugs : (person?.role ? [person.role] : []);
+  return slugs.map((slug) => ROLE_LABELS[slug] || slug).join(', ');
+}
+
+function useCloseOnOutside(ref, onClose) {
+  useEffect(() => {
+    function onPointerDown(event) {
+      if (ref.current && !ref.current.contains(event.target)) onClose();
+    }
+    function onKeyDown(event) {
+      if (event.key === 'Escape') onClose();
+    }
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [ref, onClose]);
+}
+
+function RolePicker({ options, selected, onToggle }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const containerRef = useRef(null);
+  useCloseOnOutside(containerRef, () => setOpen(false));
+  const search = query.trim().toLowerCase();
+  const filtered = options.filter((role) => (ROLE_LABELS[role] || role).toLowerCase().includes(search));
+
+  return <div ref={containerRef} className="mt-1.5">
+    {selected.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">
+      {selected.map((role) => <span key={role} className="inline-flex items-center gap-1 rounded-md border border-brand bg-hover px-2 py-1 text-[11px] font-bold text-black">
+        {ROLE_LABELS[role] || role}
+        {selected.length > 1 && <button type="button" aria-label={`Remove ${ROLE_LABELS[role] || role}`} onClick={() => onToggle(role)} className="rounded p-0.5 hover:bg-white"><X size={11} /></button>}
+      </span>)}
+    </div>}
+    <button type="button" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="field flex items-center justify-between gap-2 text-left text-xs font-normal">
+      <span className="truncate text-black">{selected.length ? `${selected.length} role${selected.length === 1 ? '' : 's'} selected` : 'Select roles…'}</span>
+      <ChevronDown size={14} className="shrink-0" />
+    </button>
+    {open && <div className="mt-1 rounded-lg border border-brand bg-white">
+      <div className="flex items-center gap-2 border-b border-subtle px-3 py-2">
+        <Search size={14} className="shrink-0" />
+        <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search roles…" className="w-full bg-transparent text-xs font-normal outline-none" />
+        {query && <button type="button" aria-label="Clear role search" onClick={() => setQuery('')} className="rounded p-0.5 hover:bg-hover"><X size={12} /></button>}
+      </div>
+      <div role="listbox" aria-multiselectable="true" className="max-h-52 overflow-y-auto p-1">
+        {filtered.length ? filtered.map((role) => {
+          const active = selected.includes(role);
+          return <button type="button" role="option" aria-selected={active} key={role} onClick={() => onToggle(role)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-normal hover:bg-hover">
+            <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border border-brand ${active ? 'bg-brand text-black' : 'bg-white'}`}>{active && <Check size={11} />}</span>
+            <span>{ROLE_LABELS[role] || role}</span>
+          </button>;
+        }) : <p className="px-3 py-2 text-xs text-black">No roles match “{query}”.</p>}
+      </div>
+    </div>}
+  </div>;
+}
+
+function DepartmentPicker({ departments, value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const containerRef = useRef(null);
+  useCloseOnOutside(containerRef, () => setOpen(false));
+  const selected = departments.find((department) => String(department.id) === String(value));
+  const search = query.trim().toLowerCase();
+  const filtered = departments.filter((department) =>
+    `${department.name} ${department.parentName || ''}`.toLowerCase().includes(search));
+  const groups = filtered.reduce((result, department) => {
+    const parent = department.parentName || 'Departments';
+    (result[parent] ||= []).push(department);
+    return result;
+  }, {});
+
+  return <div ref={containerRef} className="mt-1.5">
+    <button type="button" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((current) => !current)} className="field flex items-center justify-between gap-2 text-left text-xs font-normal">
+      <span className={`truncate ${selected ? 'font-bold text-black' : 'text-black'}`}>{selected ? selected.name : 'Select a department…'}</span>
+      <ChevronDown size={14} className="shrink-0" />
+    </button>
+    {open && <div className="mt-1 rounded-lg border border-brand bg-white">
+      <div className="flex items-center gap-2 border-b border-subtle px-3 py-2">
+        <Search size={14} className="shrink-0" />
+        <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search departments…" className="w-full bg-transparent text-xs font-normal outline-none" />
+        {query && <button type="button" aria-label="Clear department search" onClick={() => setQuery('')} className="rounded p-0.5 hover:bg-hover"><X size={12} /></button>}
+      </div>
+      <div role="listbox" className="max-h-52 overflow-y-auto p-1">
+        {Object.keys(groups).length ? Object.entries(groups).map(([parent, children]) => <div key={parent}>
+          <p className="px-2.5 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[.08em] text-black">{parent}</p>
+          {children.map((department) => {
+            const active = String(department.id) === String(value);
+            return <button type="button" role="option" aria-selected={active} key={department.id} onClick={() => { onChange(String(department.id)); setOpen(false); setQuery(''); }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-normal hover:bg-hover">
+              <span className="flex-1">{department.name}</span>
+              {active && <Check size={12} />}
+            </button>;
+          })}
+        </div>) : <p className="px-3 py-2 text-xs text-black">No departments match “{query}”.</p>}
+      </div>
+    </div>}
+  </div>;
+}
 const TEMPLATE_HEADERS = ['First Name', 'Last Name', 'Email', 'Role', 'Department', 'Phone Number'];
 const USERS_PAGE_SIZE = 8;
 const primaryActionClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-black bg-reference px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2';
@@ -43,7 +146,14 @@ function Notice({ notice, onClose }) {
 
 function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit }) {
   const editing = Boolean(initial);
-  const roleOptions = initial && !ROLES.includes(initial.role) ? [...ROLES, initial.role] : ROLES;
+  const initialRoleSlugs = initial
+    ? (initial.roleSlugs?.length ? initial.roleSlugs : [initial.role].filter(Boolean))
+    : ['requestor'];
+  const roleOptions = [...new Set([
+    ...ROLES,
+    ...(initial?.role && !ROLES.includes(initial.role) ? [initial.role] : []),
+    ...initialRoleSlugs.filter((slug) => !ROLES.includes(slug))
+  ])];
   const selectableDepartments = initial?.departmentId && !departments.some((department) => department.id === initial.departmentId)
     ? [...departments, { id: initial.departmentId, name: initial.department, parentName: 'Current assignment' }]
     : departments;
@@ -52,12 +162,22 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
     email: initial?.email || '',
     phone: initial?.phone || '',
     password: '',
-    role: initial?.role || 'requestor',
+    roleSlugs: initialRoleSlugs,
     departmentId: initial?.departmentId
       ? String(initial.departmentId)
       : defaultDepartmentId ? String(defaultDepartmentId) : '',
     replaceSupervisor: false
   });
+
+  function toggleRole(roleSlug) {
+    setForm((current) => {
+      const selected = current.roleSlugs.includes(roleSlug)
+        ? current.roleSlugs.filter((slug) => slug !== roleSlug)
+        : [...current.roleSlugs, roleSlug];
+      if (!selected.length) return current;
+      return { ...current, roleSlugs: selected };
+    });
+  }
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -65,13 +185,18 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
     event.preventDefault();
     setBusy(true);
     setError('');
+    if (departmentRole && !form.departmentId) {
+      setError('Choose a department or subdepartment for the selected role.');
+      setBusy(false);
+      return;
+    }
     const payload = {
       name: form.name.trim(),
       email: form.email.trim().toLowerCase(),
       phone: form.phone.trim(),
-      role: form.role,
+      roleSlugs: form.roleSlugs,
       departmentId: form.departmentId ? Number(form.departmentId) : null,
-      replaceSupervisor: form.role === 'supervisor' ? form.replaceSupervisor : false
+      replaceSupervisor: form.roleSlugs.includes('supervisor') ? form.replaceSupervisor : false
     };
     if (!editing) payload.password = form.password;
     try {
@@ -82,33 +207,34 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
     } finally { setBusy(false); }
   }
 
+  const departmentRole = form.roleSlugs.find((role) => REQUIRED_DEPARTMENT_ROLES.includes(role));
+
   return <Modal title={editing ? `Edit account · ${initial.name}` : 'Add User'} onClose={onClose}>
     <form onSubmit={submit} className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-xs font-bold">Full name<input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className="field" /></label>
         <label className="block text-xs font-bold">Work email<input required type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} className="field" /></label>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
-        <label className="block text-xs font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })} className="field">{roleOptions.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}</select></label>
+      <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
+      <div className="block text-xs font-bold">Roles
+        <RolePicker options={roleOptions} selected={form.roleSlugs} onToggle={toggleRole} />
+        <p className="mt-1 text-[11px] font-normal text-black">Search and select roles. Permissions from every assigned role are combined.</p>
       </div>
-      <label className="block text-xs font-bold">Department / subdepartment<select required={REQUIRED_DEPARTMENT_ROLES.includes(form.role)} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })} className="field"><option value="">Select a department…</option>{Object.entries(selectableDepartments.reduce((groups, department) => {
-        const parent = department.parentName || 'Departments';
-        (groups[parent] ||= []).push(department);
-        return groups;
-      }, {})).map(([parent, children]) => <optgroup key={parent} label={parent}>{children.map((department) => <option value={department.id} key={department.id}>{department.name}</option>)}</optgroup>)}</select></label>
-      {REQUIRED_DEPARTMENT_ROLES.includes(form.role) && <p className="-mt-2 text-[11px] text-black">
-        {form.role === 'supervisor'
+      <div className="block text-xs font-bold">Department / subdepartment{departmentRole && <span className="text-brand"> *</span>}
+        <DepartmentPicker departments={selectableDepartments} value={form.departmentId} onChange={(departmentId) => setForm({ ...form, departmentId })} />
+      </div>
+      {departmentRole && <p className="-mt-2 text-[11px] text-black">
+        {departmentRole === 'supervisor'
           ? 'Each department or subdepartment can have only one active Reviewer (Supervisor).'
-          : form.role === 'requestor'
+          : departmentRole === 'requestor'
             ? 'The Requester must belong to the department or subdepartment where they work.'
-            : form.role === 'storekeeper'
+            : departmentRole === 'storekeeper'
               ? 'The Stock Keeper must be assigned to the department or subdepartment they support.'
-              : form.role === 'approver'
+              : departmentRole === 'approver'
                 ? 'The Approver must be assigned to the department or subdepartment they oversee.'
                 : 'Choose the department or subdepartment where this account works.'}
       </p>}
-      {form.role === 'supervisor' && <label className="flex items-start gap-2 rounded-lg border border-brand bg-white p-3 text-[11px] text-black">
+      {form.roleSlugs.includes('supervisor') && <label className="flex items-start gap-2 rounded-lg border border-brand bg-white p-3 text-[11px] text-black">
         <input type="checkbox" checked={form.replaceSupervisor} onChange={(event) => setForm({ ...form, replaceSupervisor: event.target.checked })} className="mt-0.5" />
         <span><span className="font-bold">Replace existing Supervisor</span> — deactivate the current Supervisor in this subdepartment when saving.</span>
       </label>}
@@ -219,7 +345,7 @@ function UserDetailsDialog({ data, onClose }) {
   return <Modal title={`Account details · ${account.name}`} onClose={onClose}>
     <div className="space-y-4">
       <dl className="grid grid-cols-2 gap-3 text-xs">
-        {[['Email', account.email], ['Role', account.role], ['Status', account.active ? 'Active' : 'Inactive'], ['Created', dateLabel(account.createdAt)]].map(([label, value]) => <div key={label} className="rounded-lg border border-brand bg-white p-3"><dt className="text-[10px] uppercase text-black">{label}</dt><dd className="mt-1 font-bold">{value}</dd></div>)}
+        {[['Email', account.email], ['Role', roleNames(account)], ['Status', account.active ? 'Active' : 'Inactive'], ['Created', dateLabel(account.createdAt)]].map(([label, value]) => <div key={label} className="rounded-lg border border-brand bg-white p-3"><dt className="text-[10px] uppercase text-black">{label}</dt><dd className="mt-1 font-bold">{value}</dd></div>)}
       </dl>
       <div>
         <h3 className="mb-2 text-xs font-bold">Recent activity</h3>
@@ -907,11 +1033,7 @@ export function UsersPage({
 
   const topLevelDepartments = departments.filter((department) => department.parentId === null || department.parentId === undefined);
   const subdepartments = departments.filter((department) => department.parentId !== null && department.parentId !== undefined);
-  const departmentsWithChildren = new Set(subdepartments.map((department) => department.parentId));
-  const assignableDepartments = [
-    ...subdepartments,
-    ...topLevelDepartments.filter((department) => !departmentsWithChildren.has(department.id))
-  ];
+  const assignableDepartments = departments;
   const isAllUsersView = selectedDepartment === 'all';
   const isDepartmentView = typeof selectedDepartment === 'number';
   const isSubdepartmentView = typeof selectedSubdepartment === 'number';
@@ -931,7 +1053,7 @@ export function UsersPage({
   const statusUsers = sourceUsers.filter(statusMatches);
   const visibleUsers = statusUsers
     .filter((person) => (!roleFilter || person.role === roleFilter))
-    .filter((person) => `${person.name} ${person.email} ${person.role} ${person.department} ${person.phone || ''}`.toLowerCase().includes(search.toLowerCase()));
+    .filter((person) => `${person.name} ${person.email} ${person.role} ${(person.roleSlugs || []).join(' ')} ${person.department} ${person.phone || ''}`.toLowerCase().includes(search.toLowerCase()));
   const totalPages = Math.max(1, Math.ceil(visibleUsers.length / USERS_PAGE_SIZE));
   const safePage = Math.min(pageIndex, totalPages);
   const startIndex = (safePage - 1) * USERS_PAGE_SIZE;
@@ -988,12 +1110,12 @@ export function UsersPage({
     }
   }
 
-  function removeDepartmentUser(userId) {
+  function removeDepartmentUser(userId, wasActive) {
     setDepartmentUsers((current) => current ? current.filter((person) => person.id !== userId) : current);
     setDepartmentMeta((current) => current ? {
       ...current,
       userCount: Math.max(0, Number(current.userCount || 0) - 1),
-      activeUserCount: Math.max(0, Number(current.activeUserCount || 0) - 1)
+      activeUserCount: Math.max(0, Number(current.activeUserCount || 0) - (wasActive ? 1 : 0))
     } : current);
   }
 
@@ -1149,10 +1271,10 @@ export function UsersPage({
       </div>
     </PageCard> : (isDepartmentView && !isSubdepartmentView && currentSubdepartments.length > 0) ? <PageCard
       title={`${parentOfSelected?.name || 'Department'} · Subdepartments`}
-      description="Create a subdepartment inside this department, then add users inside that subdepartment."
+      description="Add users directly to this department or create subdepartments and manage users within them."
       action={<div className="flex flex-wrap gap-2">
         <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>
-        <button disabled={currentSubdepartments.length > 0} title={currentSubdepartments.length ? 'Add users inside one of this department’s subdepartments.' : undefined} onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"><Plus size={14} />Add user</button>
+        <button onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold"><Plus size={14} />Add user</button>
         <button onClick={() => { setCreatingSubdepartmentIn(parentOfSelected); setDialog('department'); }} className="flex items-center gap-1 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Plus size={14} />Add subdepartment</button>
       </div>}
     >
@@ -1210,7 +1332,7 @@ export function UsersPage({
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={isDirectDepartmentUserView && !isDirectLeafDepartmentUserView} title={isDirectDepartmentUserView && !isDirectLeafDepartmentUserView ? 'Add users inside one of this department’s subdepartments.' : undefined} onClick={() => setDialog('user')} className={`${primaryActionClass} disabled:cursor-not-allowed disabled:opacity-50`}><Plus size={14} />Add user</button>
+          <button type="button" onClick={() => setDialog('user')} className={primaryActionClass}><Plus size={14} />Add user</button>
           <button type="button" onClick={() => setDialog('bulk')} className={secondaryActionClass}><FileSpreadsheet size={14} />Add users by template</button>
           {isDirectDepartmentUserView && <button type="button" onClick={() => { setCreatingSubdepartmentIn(activeDepartment); setDialog('department'); }} className={secondaryActionClass}><Building2 size={14} />Add subdepartment</button>}
           {!isAllUsersView && <button type="button" onClick={() => openDepartment('all')} className={secondaryActionClass}>All users</button>}
@@ -1245,7 +1367,7 @@ export function UsersPage({
           <tbody className="divide-y divide-subtle">{pagedUsers.map((person) => <tr key={person.id} className="transition-colors hover:bg-hover">
             <td className="break-words px-4 py-4 align-middle font-semibold">{person.name}</td>
             <td className="break-all px-4 py-4 align-middle">{person.email}</td>
-            <td className="px-4 py-4 align-middle capitalize">{ROLE_LABELS[person.role] || person.role}</td>
+            <td className="px-4 py-4 align-middle">{roleNames(person)}</td>
             <td className="break-words px-4 py-4 align-middle">{person.department || <span className="text-black">Unassigned</span>}</td>
             <td className="px-4 py-4 align-middle">{person.phone || '—'}</td>
             <td className="px-4 py-4 align-middle"><StatusBadge value={person.active ? 'Active' : 'Inactive'} /></td>
@@ -1276,7 +1398,7 @@ export function UsersPage({
       </div>}
     </section>}
 
-    {dialog === 'user' && <UserForm departments={assignableDepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
+    {dialog === 'user' && <UserForm departments={assignableDepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : isDepartmentView ? selectedDepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
       await run(() => id ? onUpdateUser(id, payload) : onCreateUser(payload), id ? 'Account updated.' : 'Account created.');
       refreshCurrentDepartment();
     }} />}
@@ -1292,7 +1414,7 @@ export function UsersPage({
     />}
     {dialog === 'reset' && <ResetPasswordDialog user={selectedUser} onClose={closeDialog} onSubmit={(id, password) => onResetPassword(id, password)} />}
     {dialog === 'details' && details && <UserDetailsDialog data={details} onClose={closeDialog} />}
-    {dialog === 'bulk' && <BulkImportDialog departments={assignableDepartments} defaultDepartment={isSubdepartmentView ? activeDepartment : null} onValidate={onBulkValidate} onImport={async (rows) => {
+    {dialog === 'bulk' && <BulkImportDialog departments={assignableDepartments} defaultDepartment={isDepartmentView ? activeDepartment : null} onValidate={onBulkValidate} onImport={async (rows) => {
       const result = await onBulkImport(rows);
       refreshCurrentDepartment();
       return result;
@@ -1332,7 +1454,7 @@ export function UsersPage({
           () => onDeleteUser(person.id),
           'Account deactivated.',
           () => {
-            removeDepartmentUser(person.id);
+            removeDepartmentUser(person.id, person.active);
             refreshCurrentDepartment();
           }
         );

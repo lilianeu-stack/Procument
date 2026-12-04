@@ -1,16 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { ROLE_NAVIGATION } from '../src/utils/roleNavigation.js';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const app = read('../src/App.jsx');
 const sidebar = read('../src/components/portals/StockKeeperSidebar.jsx');
 const page = read('../src/components/portals/StockKeeperDisplayBeforeDelivery.jsx');
 
-test('Storekeeper sidebar exposes the exact Display before delivery label', () => {
+test('Stock Keeper sidebar displays the required Display Before Delivery label', () => {
   const access = read('../src/utils/access.js');
   assert.match(access, /'Display before delivery'/);
-  assert.match(sidebar, /'Display before delivery': PackageCheck/);
+  const displayLink = ROLE_NAVIGATION.storekeeper[0].links.find(({ name }) => name === 'Display before delivery');
+  assert.equal(displayLink.label, 'Display Before Delivery');
+  assert.match(sidebar, /roleNavigationGroupsForUser/);
 });
 
 test('App wires the pre-delivery page and its scoped API methods', () => {

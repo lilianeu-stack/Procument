@@ -81,6 +81,8 @@ async function createUser(name, email, role, departmentId, active = true) {
     'INSERT INTO users (name, email, password_hash, role, department_id, active) VALUES (?, ?, ?, ?, ?, ?)',
     [name, email, passwordHash, role, departmentId, active]
   );
+  const [[roleRow]] = await pool.execute('SELECT id FROM roles WHERE slug = ? LIMIT 1', [role]);
+  await pool.execute('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [result.insertId, roleRow.id]);
   createdUserIds.push(Number(result.insertId));
   return { id: Number(result.insertId), name, email, role, departmentId, active };
 }

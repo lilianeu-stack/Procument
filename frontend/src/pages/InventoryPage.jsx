@@ -4,6 +4,7 @@ import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/u
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { currency, dateLabel } from '../utils/format.js';
+import { canAccessPermission } from '../utils/access.js';
 
 const addItemButtonClass = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-brand bg-white px-4 py-2.5 text-xs font-semibold text-black transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2';
 const MOVEMENT_ICONS = { Receipt: ArrowDownToLine, Issue: ArrowUpFromLine, Adjustment: ArrowLeftRight };
@@ -34,7 +35,7 @@ function InventoryItemForm({ onClose, onSubmit }) {
 
 export default function InventoryPage({ page, items, movements, user, search, query = {}, onAddItem }) {
   const [dialog, setDialog] = useState('');
-  const canEdit = ['admin', 'storekeeper'].includes(user.role);
+  const canEdit = canAccessPermission(user, 'manage', 'Inventory');
   const filtered = items.filter((item) => `${item.name} ${item.sku} ${item.category}`.toLowerCase().includes(search.toLowerCase()));
   const lowStock = filtered.filter((item) => item.quantity <= item.reorderLevel);
   const lowStockOnly = query.lowStock === 'true' || query.lowStock === '1';

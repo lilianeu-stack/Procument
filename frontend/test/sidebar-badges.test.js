@@ -37,7 +37,7 @@ test('all four authenticated sidebars render the same badge from one count map',
   }
   assert.match(appLayout, /counts=\{counts\}/);
   assert.match(portalLayout, /counts=\{counts\}/);
-  assert.match(appLayout, /<Sidebar user=\{user\} page=\{page\} counts=\{counts\}/);
+  assert.match(appLayout, /<Sidebar user=\{user\} portal=\{portal\} page=\{page\} counts=\{counts\}/);
   assert.match(portalLayout, /counts=\{counts\}/);
 });
 
@@ -104,7 +104,7 @@ test('opening a loaded module clears only that module\'s notifications and refre
   assert.match(app, /markedPageRef\.current/);
   assert.match(app, /shouldMarkModuleOnOpen\(activePage\)/);
   assert.match(app, /await markModuleNotificationsRead\(activePage\)/);
-  assert.match(app, /canAccessPage\(user\.role, activePage\)/);
+  assert.match(app, /canAccessPage\(user, activePage\)/);
 });
 
 test('private-message notifications wait for the actual message; emails use per-reader receipts', () => {

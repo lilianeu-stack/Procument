@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
-import { allowRoles } from '../middleware/auth.js';
+import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 
 const router = Router();
@@ -16,6 +16,22 @@ const DOCUMENT_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 ]);
 const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
+
+router.use((req, _res, next) => {
+  const assignedRoles = new Set(
+    Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+  );
+  if (assignedRoles.has('admin')) return next();
+
+  let requiredRoles = [];
+  if (req.path.startsWith('/finance/')) requiredRoles = ['finance'];
+  else if (req.path.startsWith('/petty-cash/')) requiredRoles = ['petty_cash'];
+  else if (req.path.startsWith('/hod/')) requiredRoles = ['approver'];
+  else if (req.path.startsWith('/documents/')) requiredRoles = ['finance', 'petty_cash'];
+
+  if (!requiredRoles.length || requiredRoles.some((role) => assignedRoles.has(role))) return next();
+  return next(apiError(403, 'This payment workspace is not available to your assigned roles.', 'FORBIDDEN'));
+});
 
 function httpError(status, message) {
   const error = new Error(message);
@@ -81,7 +97,10 @@ async function transaction(res, next, work) {
 
 async function notifyRole(connection, role, title, body, link, key) {
   const [recipients] = await connection.execute(
-    'SELECT id FROM users WHERE active = TRUE AND role = ?',
+    `SELECT DISTINCT u.id FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles r ON r.id = ur.role_id
+      WHERE u.active = TRUE AND r.slug = ?`,
     [role]
   );
   for (const recipient of recipients) {
@@ -491,8 +510,10 @@ router.post('/finance/requests/:id/payment-method', allowRoles(...FINANCE_ROLES)
 router.get('/finance/petty-cash-users', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
   try {
     const [users] = await pool.execute(
-      `SELECT id, name, email FROM users
-        WHERE role = 'petty_cash' AND active = TRUE ORDER BY name, id`
+      `SELECT u.id, u.name, u.email FROM users u
+        JOIN user_roles ur ON ur.user_id = u.id
+        JOIN roles r ON r.id = ur.role_id
+        WHERE r.slug = 'petty_cash' AND u.active = TRUE ORDER BY u.name, u.id`
     );
     return res.json({ users });
   } catch (error) { return next(error); }
@@ -509,7 +530,10 @@ router.post('/finance/requests/:id/forward', allowRoles(...FINANCE_ROLES), async
       throw httpError(409, 'Approve the request and select Petty Cash before forwarding it.');
     }
     const [[assignee]] = await connection.execute(
-      `SELECT id, name FROM users WHERE id = ? AND role = 'petty_cash' AND active = TRUE`,
+      `SELECT u.id, u.name FROM users u
+        JOIN user_roles ur ON ur.user_id = u.id
+        JOIN roles r ON r.id = ur.role_id
+        WHERE u.id = ? AND r.slug = 'petty_cash' AND u.active = TRUE`,
       [assignedTo]
     );
     if (!assignee) throw httpError(400, 'The selected Petty Cash officer is not active or authorized.');
@@ -1031,16 +1055,21 @@ router.get('/documents/:documentId', allowRoles('finance', 'petty_cash'), async 
     );
     const doc = rows[0];
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
-    if (req.user.role === 'finance') {
-      if (doc.hodDestination !== 'Finance' || !doc.financeForwardedAt) return res.status(404).json({ message: 'Document not found.' });
-    } else if (!doc.instructionId || !doc.instructionStatus) {
-      return res.status(404).json({ message: 'Document not found.' });
-    } else {
+    const assignedRoles = new Set(
+      Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+    );
+    const canReadFinanceDocument = assignedRoles.has('finance')
+      && doc.hodDestination === 'Finance' && Boolean(doc.financeForwardedAt);
+    let canReadPettyCashDocument = false;
+    if (assignedRoles.has('petty_cash') && doc.instructionId && doc.instructionStatus) {
       const [assignments] = await pool.execute(
         'SELECT id FROM petty_cash_instructions WHERE id = ? AND assigned_to = ? LIMIT 1',
         [doc.instructionId, req.user.id]
       );
-      if (!assignments.length) return res.status(404).json({ message: 'Document not found.' });
+      canReadPettyCashDocument = assignments.length > 0;
+    }
+    if (!canReadFinanceDocument && !canReadPettyCashDocument) {
+      return res.status(404).json({ message: 'Document not found.' });
     }
     return sendStoredDocument(res, doc);
   } catch (error) { return next(error); }

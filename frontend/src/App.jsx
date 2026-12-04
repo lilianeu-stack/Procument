@@ -43,8 +43,10 @@ import {
   markModuleNotificationsRead, shouldMarkModuleOnOpen
 } from './services/sidebarCounts.js';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, defaultPageForPortal, defaultPageForRole, portalForRole, roleLabel,
-  PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, RECEIVED_REQUESTS_PAGE
+  ACCESS_CONTROL_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
+  defaultPageForUser, portalForPage, portalForRole, portalsForUser, roleLabelForUser,
+  PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
+  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
 import { dateQueryForFilter } from './utils/reportFields.js';
@@ -216,18 +218,25 @@ export default function App() {
   const loadSequenceRef = useRef(0);
   const markedPageRef = useRef(null);
 
-  const portal = user ? portalForRole(user.role) : null;
-  const activePortal = route.portal || portal;
-  const activePage = canonicalPage(route.page) || (user ? defaultPageForRole(user.role) : activePortal ? defaultPageForPortal(activePortal) : null);
+  const primaryPortal = user ? portalForRole(user.role) : null;
+  const activePortal = route.portal || primaryPortal;
+  const portal = activePortal;
+  const activePage = canonicalPage(route.page) || (user ? defaultPageForUser(user) : activePortal ? defaultPageForPortal(activePortal) : null);
+  const routePortalAllowed = route.page
+    ? portalForPage(user, route.page, route.portal) === route.portal
+    : portalsForUser(user).includes(route.portal);
   const routeUnauthorized = Boolean(user && route.portal) && (
-    route.portal !== portal || Boolean(route.page && !canAccessPage(user.role, route.page))
+    !routePortalAllowed || Boolean(route.page && !canAccessPage(user, route.page))
   );
 
   function go(nextPortal, nextPage, nextQuery = null) {
     const targetPage = canonicalPage(nextPage);
-    const nextHash = buildRoute(nextPortal, targetPage, nextQuery);
+    const destinationPortal = user
+      ? portalForPage(user, targetPage, nextPortal) || nextPortal
+      : nextPortal;
+    const nextHash = buildRoute(destinationPortal, targetPage, nextQuery);
     if (window.location.hash !== nextHash) window.location.hash = nextHash;
-    setRoute({ portal: nextPortal, page: targetPage, query: nextQuery || {} });
+    setRoute({ portal: destinationPortal, page: targetPage, query: nextQuery || {} });
     setSearch('');
     setMobileNav(false);
   }
@@ -250,11 +259,15 @@ export default function App() {
       .then((result) => {
         if (!active) return;
         const nextUser = result.user;
-        const nextPortal = portalForRole(nextUser.role);
+        const defaultPage = defaultPageForUser(nextUser);
+        const nextPortal = portalForPage(nextUser, defaultPage);
         setUser(nextUser);
         const current = readRoute();
         if (!nextPortal) return;
-        if (!current.portal) go(nextPortal, defaultPageForRole(nextUser.role));
+        if (!current.portal || !current.page
+          || (current.page === 'Dashboard' && current.portal !== PORTALS.STOCKKEEPER)) {
+          go(nextPortal, defaultPage);
+        }
       })
       .catch(() => localStorage.removeItem('pims-token'))
       .finally(() => { if (active) setAuthLoading(false); });
@@ -345,7 +358,7 @@ export default function App() {
   }, [user, refreshSidebarCounts, refreshNotifications]);
 
   const loadData = useCallback(async () => {
-    if (!user || !portal) return;
+    if (!user || !portal || !canAccessPage(user, activePage)) return;
     const loadToken = ++loadSequenceRef.current;
     setLoading(true);
     setError('');
@@ -355,47 +368,64 @@ export default function App() {
       return path.includes('?') ? `${path}&${filterQuery.slice(1)}` : `${path}${filterQuery}`;
     };
     try {
-      if (user.role === 'auditor') {
+      if (rolesForUser(user).length === 1 && rolesForUser(user)[0] === 'auditor') {
         setData((current) => ({ ...initialData, notifications: current.notifications }));
       } else if (portal === 'admin') {
+        const may = (page) => canAccessPage(user, page);
+        const empty = {
+          requisitions: [], receivedRequests: [], inventory: { items: [] }, suppliers: { suppliers: [] },
+          rfqs: { rfqs: [] }, purchaseOrders: { purchaseOrders: [] }, goodsReceipts: { goodsReceipts: [] },
+          grnSuppliers: { sentSuppliers: [] }, invoices: { invoices: [] }, storeRequests: { storeRequests: [] },
+          notifications: { notifications: [] }, committee: { members: [] }
+        };
+        const needsRequisitions = may('Requisitions') || may('Approvals')
+          || may(PROCUREMENT_PROCESSING_PAGE) || (activePage === 'RFQs' && may(RECEIVED_REQUESTS_PAGE));
+        const needsRelatedRfqData = ['RFQs', PURCHASE_ORDERS_PAGE, PROCUREMENT_PROCESSING_PAGE].includes(activePage);
+        const needsInventory = ['Stock overview', 'Stock movements', 'Store requests', 'Goods receipts', PURCHASE_ORDERS_PAGE]
+          .includes(activePage);
         const [
           dashboard, requisitions, receivedRequests, inventory, suppliers, rfqs, purchaseOrders,
           goodsReceipts, grnSuppliers, invoices, storeRequests, notifications, committee,
           receivedRequestStats, rfqStats
         ] = await Promise.all([
-          activePage === 'Overview' ? api('/dashboard') : Promise.resolve(null),
-          api(filtered('/requisitions')),
-          canAccessPage(user.role, RECEIVED_REQUESTS_PAGE)
+          activePage === 'Overview' && may('Overview') ? api('/dashboard') : Promise.resolve(null),
+          needsRequisitions ? api(filtered('/requisitions')) : Promise.resolve(empty.requisitions),
+          may(RECEIVED_REQUESTS_PAGE)
             ? api(filtered('/procurement/received-requests?page=1&limit=10'))
-            : Promise.resolve({ requisitions: [] }),
-          api('/inventory'), api(filtered('/suppliers')),
-          api(filtered('/rfqs')), api(filtered('/purchase-orders')), api(filtered('/goods-receipts')),
-          canAccessPage(user.role, 'Goods receipts')
+            : Promise.resolve({ requisitions: empty.receivedRequests }),
+          needsInventory && (may('Stock overview') || may('Stock movements') || may('Store requests')
+            || may('Goods receipts') || may(PURCHASE_ORDERS_PAGE))
+            ? api('/inventory') : Promise.resolve(empty.inventory),
+          (may('Suppliers') || (needsRelatedRfqData && may('RFQs')))
+            ? api(filtered('/suppliers')) : Promise.resolve(empty.suppliers),
+          needsRelatedRfqData && may('RFQs') ? api(filtered('/rfqs')) : Promise.resolve(empty.rfqs),
+          may(PURCHASE_ORDERS_PAGE) ? api(filtered('/purchase-orders')) : Promise.resolve(empty.purchaseOrders),
+          may('Goods receipts') ? api(filtered('/goods-receipts')) : Promise.resolve(empty.goodsReceipts),
+          may('Goods receipts')
             ? api('/goods-receipts/sent-suppliers')
-            : Promise.resolve({ sentSuppliers: [] }),
-          api(filtered('/invoices')), api(filtered('/store-requests')), api('/notifications'),
-          canAccessPage(user.role, PROCUREMENT_COMMITTEE_PAGE)
+            : Promise.resolve(empty.grnSuppliers),
+          may('Invoices') ? api(filtered('/invoices')) : Promise.resolve(empty.invoices),
+          may('Store requests') ? api(filtered('/store-requests')) : Promise.resolve(empty.storeRequests),
+          may('Notifications') ? api('/notifications') : Promise.resolve(empty.notifications),
+          may(PROCUREMENT_COMMITTEE_PAGE)
             ? api('/procurement-committee')
-            : Promise.resolve({ members: [] }),
-          activePage === 'Overview' && canAccessPage(user.role, RECEIVED_REQUESTS_PAGE)
+            : Promise.resolve(empty.committee),
+          activePage === 'Overview' && may(RECEIVED_REQUESTS_PAGE)
             ? api('/procurement/received-requests/stats')
             : Promise.resolve(null),
-          activePage === 'Overview' && canAccessPage(user.role, 'RFQs')
+          activePage === 'Overview' && may('RFQs')
             ? api('/rfqs/stats')
             : Promise.resolve(null)
         ]);
-        // Account and Department administration is Administrator-only.
-        // Audit history remains in the backend; the Administrator UI no longer
-        // loads or displays it.
-        const adminOnly = user.role === 'admin';
+        const adminOnly = may('Users');
         const [users, departments] = adminOnly
           ? await Promise.all([api(filtered('/admin/users')), api('/admin/departments')])
           : [{ users: [] }, { departments: [] }];
-        const conversations = activePage === 'Messages' && canAccessPage(user.role, 'Messages')
+        const conversations = activePage === 'Messages' && may('Messages')
           ? await api('/messages/conversations')
           : null;
         let movements = [];
-        if (activePage === 'Stock movements' && ['admin', 'procurement', 'storekeeper'].includes(user.role)) {
+        if (activePage === 'Stock movements' && may('Stock movements')) {
           const movementPath = route.query?.reference
             ? `/inventory/movements?reference=${encodeURIComponent(route.query.reference)}`
             : '/inventory/movements';
@@ -447,7 +477,7 @@ export default function App() {
       if (loadToken === loadSequenceRef.current
         && markedPageRef.current !== markedPage
         && shouldMarkModuleOnOpen(activePage)
-        && canAccessPage(user.role, activePage)) {
+        && canAccessPage(user, activePage)) {
         markedPageRef.current = markedPage;
         try {
           await markModuleNotificationsRead(activePage);
@@ -486,14 +516,15 @@ export default function App() {
 
   async function login(email, password) {
     const result = await request('/auth/login', { email, password });
-    const nextPortal = portalForRole(result.user.role);
+    const defaultPage = defaultPageForUser(result.user);
+    const nextPortal = portalForPage(result.user, defaultPage);
     if (!nextPortal) {
       throw new Error('Your role does not have an assigned portal. Contact an administrator.');
     }
     localStorage.setItem('pims-token', result.token);
     setData(initialData);
     setUser(result.user);
-    go(nextPortal, defaultPageForRole(result.user.role));
+    go(nextPortal, defaultPage);
   }
 
   const logout = useCallback(() => {
@@ -535,13 +566,21 @@ export default function App() {
       return {
         ...merged,
         initials: initialsFor(merged.name) || 'HH',
-        roleLabel: merged.roleLabel || roleLabel(merged.role)
+        roleLabel: roleLabelForUser(merged)
       };
     });
   }, []);
 
   const mutate = useCallback(async (path, body, method = 'POST') => {
     const result = await request(path, body, method);
+    if (path.startsWith('/admin/rbac/') || /^\/admin\/users\/\d+(?:\/status)?$/.test(path)) {
+      const identity = await api('/auth/me');
+      setUser(identity.user);
+      if (result?.message) {
+        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+      }
+      return result;
+    }
     if (result?.message) {
       notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
     }
@@ -767,13 +806,13 @@ export default function App() {
       setNotificationsOpen(false);
 
       const parsed = parseRoute(link);
-      if (canonicalPage(parsed.page) === RECEIVED_REQUESTS_PAGE && canAccessPage(user.role, RECEIVED_REQUESTS_PAGE)) {
+      if (canonicalPage(parsed.page) === RECEIVED_REQUESTS_PAGE && canAccessPage(user, RECEIVED_REQUESTS_PAGE)) {
         go('admin', RECEIVED_REQUESTS_PAGE, { view: parsed.query.request });
         void loadData();
         return;
       }
-      const routedDestination = canonicalPage(parsed.page) || defaultPageForRole(user.role);
-      if (parsed.portal && parsed.portal !== 'admin' && canAccessPage(user.role, routedDestination)) {
+      const routedDestination = canonicalPage(parsed.page) || defaultPageForUser(user);
+      if (parsed.portal && parsed.portal !== 'admin' && canAccessPage(user, routedDestination)) {
         go(parsed.portal, routedDestination, parsed.query);
         void loadData();
         return;
@@ -788,21 +827,21 @@ export default function App() {
       const purchaseOrderId = Number(link.match(/\/purchase-orders\/(\d+)/)?.[1]);
       if (Number.isInteger(purchaseOrderId) && purchaseOrderId > 0) {
         const order = (data.purchaseOrders || []).find((row) => Number(row.id) === purchaseOrderId);
-        if (order?.requisitionId && canAccessPage(user.role, PROCUREMENT_PROCESSING_PAGE)) {
+        if (order?.requisitionId && canAccessPage(user, PROCUREMENT_PROCESSING_PAGE)) {
           go('admin', PROCUREMENT_PROCESSING_PAGE, { request: order.requisitionId, tab: 'purchase-orders' });
           void loadData();
           return;
         }
       }
       const parsedDestination = parsed.page ? canonicalPage(parsed.page) : null;
-      const destination = parsedDestination && canAccessPage(user.role, parsedDestination) ? parsedDestination
+      const destination = parsedDestination && canAccessPage(user, parsedDestination) ? parsedDestination
         : link.includes('rfq') ? 'RFQs'
           : link.includes('purchase') ? RECEIVED_REQUESTS_PAGE
             : link.includes('invoice') ? 'Invoices'
               : link.includes('store') ? 'Store requests'
                 : link.includes('inventory') ? 'Stock movements' : RECEIVED_REQUESTS_PAGE;
-      const safeDestination = canAccessPage(user.role, destination) ? destination
-        : canAccessPage(user.role, RECEIVED_REQUESTS_PAGE) ? RECEIVED_REQUESTS_PAGE : 'Overview';
+      const safeDestination = canAccessPage(user, destination) ? destination
+        : canAccessPage(user, RECEIVED_REQUESTS_PAGE) ? RECEIVED_REQUESTS_PAGE : defaultPageForUser(user);
       go('admin', safeDestination, parsed.query);
     } catch (exception) {
       setError(exception.message);
@@ -813,7 +852,7 @@ export default function App() {
   const displayUser = user ? {
     ...user,
     initials,
-    roleLabel: user.roleLabel || roleLabel(user.role)
+    roleLabel: roleLabelForUser(user)
   } : null;
 
   // Signed Supplier links and requisition response links are public and must
@@ -856,8 +895,8 @@ export default function App() {
       attemptedPortal={route.portal}
       attemptedPage={route.page}
       correctPortal={portal}
-      correctPage={portal ? defaultPageForRole(user.role) : null}
-      onContinue={() => go(portal, defaultPageForRole(user.role))}
+      correctPage={portal ? defaultPageForUser(user) : null}
+      onContinue={() => go(portal, defaultPageForUser(user))}
       onLogout={logout}
     />;
   }
@@ -967,6 +1006,7 @@ export default function App() {
           : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
   const shellProps = {
     user: displayUser,
+    portal: activePortal,
     page: activePage,
     hidePageHeading: (portal === 'requester' && (activePage === dashboardPage
       || activePage === 'My Procurement Requests' || activePage === 'My Request History'
@@ -981,7 +1021,7 @@ export default function App() {
     refreshing: loading,
     mobileNav,
     notificationsOpen,
-    onNavigate: (nextPage, nextQuery) => go(activePortal, nextPage, nextQuery),
+    onNavigate: (nextPage, nextQuery, nextPortal) => go(nextPortal || activePortal, nextPage, nextQuery),
     onNotification: openNotification,
     onToggleNotifications: (next) => setNotificationsOpen(typeof next === 'boolean' ? next : !notificationsOpen),
     onMarkNotificationRead: markNotificationRead,
@@ -999,6 +1039,7 @@ export default function App() {
     <span>{error}</span><button onClick={loadData} className="font-bold underline">Retry</button>
   </div>;
   const showGenericPageSearch = activePage !== 'Overview'
+    && activePage !== 'Dashboard'
     && activePage !== RECEIVED_REQUESTS_PAGE
     && activePage !== 'RFQs'
     && activePage !== 'Purchase orders'

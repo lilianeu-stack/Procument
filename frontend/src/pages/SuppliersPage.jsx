@@ -3,6 +3,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
+import { canAccessPermission } from '../utils/access.js';
 
 function SupplierForm({ supplier, onClose, onSubmit }) {
   const hasStructuredAddress = Boolean(supplier?.city || supplier?.district || supplier?.sector || supplier?.cell);
@@ -59,7 +60,7 @@ export default function SuppliersPage({ suppliers, user, search, onCreate, onUpd
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [error, setError] = useState('');
-  const canCreate = ['admin', 'procurement'].includes(user.role);
+  const canCreate = canAccessPermission(user, 'manage', 'Supplier');
   const activeSuppliers = suppliers.filter((supplier) => supplier.status === 'Active');
   const filtered = activeSuppliers.filter((supplier) => `${supplier.name} ${supplier.contactName || ''} ${supplier.email || ''} ${supplier.phone || ''} ${supplier.address || ''}`.toLowerCase().includes(search.toLowerCase()));
 

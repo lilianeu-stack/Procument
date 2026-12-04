@@ -74,6 +74,13 @@ test('toasts deduplicate and offline failures are queued without claiming succes
   assert.ok(provider.includes('writeQueue(queue.slice(-25));'));
 });
 
+test('notification persistence retries transient failures but drops permanent 4xx failures', () => {
+  assert.match(provider, /function shouldRetryPersistence\(error\)/);
+  assert.match(provider, /error\.status === 408 \|\| error\.status >= 500/);
+  assert.match(provider, /if \(!shouldRetryPersistence\(error\)\) return;/);
+  assert.match(provider, /remaining\.push\(\.\.\.queue\.slice\(index\)\)/);
+});
+
 test('inline, global and render-boundary failures use red safe error feedback', () => {
   assert.ok(portalUi.includes('border-red-300 bg-red-50'));
   assert.ok(provider.includes("type: 'error'"));
