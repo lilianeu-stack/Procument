@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES, defaultPageForPortal, defaultPageForRole, portalForRole, PORTALS,
+  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES,
+  defaultPageForPortal, defaultPageForRole, defaultPageForUser, portalForRole, PORTALS,
+  portalForPage, workspacePageGroupsForUser,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
   PURCHASE_ORDERS_PAGE, SETTINGS_PAGE, STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES,
   SUPERVISOR_INCOMING_PAGE, SUPERVISOR_PAGES, PROFILE_PAGE
@@ -18,6 +20,92 @@ test('administrator-side roles can access shared procurement pages', () => {
   for (const role of adminSideRoles) {
     for (const page of sharedPages) assert.equal(canAccessPage(role, page), true, `${role} should see ${page}`);
   }
+});
+
+test('assigned permissions filter pages and determine a safe default route', () => {
+  const procurement = {
+    role: 'procurement',
+    permissions: [{ action: 'manage', subject: 'PurchaseOrder' }]
+  };
+  assert.equal(canAccessPage(procurement, PURCHASE_ORDERS_PAGE), true);
+  assert.equal(canAccessPage(procurement, 'Suppliers'), false);
+  assert.equal(canAccessPage({ ...procurement, permissions: [] }, PURCHASE_ORDERS_PAGE), false);
+
+  const committee = {
+    role: 'committee',
+    permissions: [{ action: 'review', subject: 'Quotation' }]
+  };
+  assert.equal(canAccessPage(committee, 'RFQs'), true);
+  assert.equal(canAccessPage(committee, PURCHASE_ORDERS_PAGE), false);
+  assert.equal(defaultPageForUser(committee), 'RFQs');
+  assert.equal(defaultPageForUser({ ...committee, permissions: [] }), PROFILE_PAGE);
+});
+
+test('Procurement request pages require the dedicated Procurement permission', () => {
+  const procurementRequestAccess = {
+    role: 'procurement',
+    permissions: [{ action: 'review', subject: 'ProcurementRequest' }]
+  };
+  const departmentReviewOnly = {
+    role: 'procurement',
+    permissions: [{ action: 'review', subject: 'Requisition' }]
+  };
+  assert.equal(canAccessPage(procurementRequestAccess, RECEIVED_REQUESTS_PAGE), true);
+  assert.equal(canAccessPage(departmentReviewOnly, RECEIVED_REQUESTS_PAGE), false);
+});
+
+test('own-record grants do not expose global workspace pages', () => {
+  const requesterOnly = {
+    role: 'procurement',
+    roles: ['procurement'],
+    permissions: [
+      { action: 'review', subject: 'ProcurementRequest', ownUserOnly: true },
+      { action: 'read', subject: 'Requisition', ownUserOnly: true }
+    ]
+  };
+  assert.equal(canAccessPage(requesterOnly, RECEIVED_REQUESTS_PAGE), false);
+  assert.equal(canAccessPage(requesterOnly, 'My Procurement Requests'), true);
+});
+
+test('multiple assigned roles expose the union of their permitted workspaces', () => {
+  const user = {
+    role: 'petty_cash',
+    roles: ['petty_cash', 'procurement'],
+    permissions: [
+      { action: 'read', subject: 'Payment' },
+      { action: 'review', subject: 'ProcurementRequest' },
+      { action: 'manage', subject: 'RFQ' }
+    ]
+  };
+  assert.equal(canAccessPage(user, 'Payment Records'), true);
+  assert.equal(canAccessPage(user, RECEIVED_REQUESTS_PAGE), true);
+  assert.equal(canAccessPage(user, 'RFQs'), true);
+  assert.equal(canAccessPage(user, 'Users'), false);
+  assert.equal(portalForPage(user, RECEIVED_REQUESTS_PAGE, 'petty-cash'), 'admin');
+  assert.equal(portalForPage(user, 'Payment Records', 'admin'), 'petty-cash');
+  assert.equal(workspacePageGroupsForUser(user).some((group) => group.pages.includes('Payment Records')), true);
+  assert.equal(workspacePageGroupsForUser(user).some((group) => group.pages.includes(RECEIVED_REQUESTS_PAGE)), true);
+});
+
+test('multi-role users land on one shared dashboard and one unified navigation group', () => {
+  const user = {
+    role: 'requestor',
+    roles: ['requestor', 'finance'],
+    permissions: [
+      { action: 'read', subject: 'Requisition', ownUserOnly: true },
+      { action: 'read', subject: 'Payment' }
+    ]
+  };
+  assert.equal(defaultPageForUser(user), 'Dashboard');
+  assert.equal(canAccessPage(user, 'Dashboard'), true);
+  assert.equal(portalForPage(user, 'Dashboard', 'requester'), 'requester');
+  const groups = workspacePageGroupsForUser(user);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].section, 'WORKSPACE');
+  assert.equal(groups[0].pages.filter((page) => page === 'Dashboard').length, 1);
+  assert.equal(groups[0].pages.includes('Requester Dashboard'), false);
+  assert.equal(groups[0].pages.includes('Finance Dashboard'), false);
+  assert.equal(canAccessPage({ ...user, permissions: [] }, 'Dashboard'), false);
 });
 
 test('restricted pages match the backend role policy', () => {

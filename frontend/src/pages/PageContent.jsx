@@ -18,11 +18,12 @@ import NotificationsPage from '../notifications/NotificationsPage.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
 import {
   ACCESS_CONTROL_PAGE, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE,
-  PROFILE_PAGE, RECEIVED_REQUESTS_PAGE, roleLabel
+  PROFILE_PAGE, RECEIVED_REQUESTS_PAGE, defaultPageForUser, roleLabel, rolesForUser
 } from '../utils/access.js';
 import { reportForPage } from '../utils/reportFields.js';
 import { SUPERVISOR_PENDING } from '../utils/status.js';
 import PortalProfileModal from '../components/portals/PortalProfileModal.jsx';
+import CombinedDashboard from '../components/portals/CombinedDashboard.jsx';
 
 const EmailInboxPage = lazy(() => import('./EmailInboxPage.jsx'));
 
@@ -80,10 +81,17 @@ export default function PageContent({
     : null;
 
   let content = null;
-  if (page === 'Overview') {
+  if (page === 'Dashboard' && rolesForUser(data.user).length > 1) {
+    content = <CombinedDashboard
+      dashboard={data.combinedDashboard}
+      user={data.user}
+      onNavigate={actions.onNavigate}
+      loading={loading}
+    />;
+  } else if (page === 'Overview') {
     content = <OverviewPage
       dashboard={data.dashboard}
-      role={data.user?.role}
+      user={data.user}
       loading={loading}
       onNavigate={actions.onNavigate}
     />;
@@ -93,7 +101,7 @@ export default function PageContent({
       summary={data.portalSummary}
       portal="admin"
       onUpdated={actions.onProfileUpdated}
-      onClose={() => navigate('Overview')}
+      onClose={() => navigate(defaultPageForUser(data.user))}
     />;
   } else if (page === ACCESS_CONTROL_PAGE) {
     content = <AccessControlPage

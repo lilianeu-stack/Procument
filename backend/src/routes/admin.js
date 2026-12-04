@@ -378,7 +378,7 @@ router.put('/rbac/users/:id/roles', allowPermission('manage', 'Users'), async (r
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const [users] = await connection.execute('SELECT id FROM users WHERE id = ? LIMIT 1 FOR UPDATE', [userId]);
+    const [users] = await connection.execute('SELECT id, role, active FROM users WHERE id = ? LIMIT 1 FOR UPDATE', [userId]);
     if (!users.length) {
       await connection.rollback();
       return res.status(404).json({ message: 'User not found.' });
@@ -388,6 +388,15 @@ router.put('/rbac/users/:id/roles', allowPermission('manage', 'Users'), async (r
       await connection.rollback();
       return badRequest(res, 'One or more role slugs do not exist.');
     }
+    if (users[0].active && !slugs.includes('admin')
+      && await userHasRole(connection, userId, 'admin') && await activeAdminCount(connection) <= 1) {
+      await connection.rollback();
+      return badRequest(res, 'The last active administrator cannot be removed from the Administrator role.');
+    }
+    const primaryRole = slugs.includes('admin') ? 'admin'
+      : slugs.includes(users[0].role) ? users[0].role
+        : slugs.find((slug) => NEW_USER_ROLES.has(slug)) || users[0].role;
+    await connection.execute('UPDATE users SET role = ? WHERE id = ?', [primaryRole, userId]);
     await connection.execute('DELETE FROM user_roles WHERE user_id = ?', [userId]);
     for (const role of roles) {
       await connection.execute(
@@ -528,8 +537,22 @@ function departmentDependencyMessage(usage) {
 }
 
 async function activeAdminCount(connection) {
-  const [[result]] = await connection.execute("SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND active = TRUE");
+  const [[result]] = await connection.execute(
+    `SELECT COUNT(DISTINCT u.id) AS total FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles r ON r.id = ur.role_id
+      WHERE r.slug = 'admin' AND u.active = TRUE`
+  );
   return Number(result.total);
+}
+
+async function userHasRole(connection, userId, roleSlug) {
+  const [rows] = await connection.execute(
+    `SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+      WHERE ur.user_id = ? AND r.slug = ? LIMIT 1`,
+    [userId, roleSlug]
+  );
+  return rows.length > 0;
 }
 
 function parseId(value) {
@@ -549,14 +572,10 @@ async function departmentAssignmentError(connection, role, departmentId, active 
         : role === 'auditor' ? 'An Auditor' : `A ${roleLabel(role)}`;
   if (!departmentId) return `${label} must be assigned to a Department or subdepartment.`;
   const [[department]] = await connection.execute(
-    `SELECT d.id,
-       EXISTS(SELECT 1 FROM departments child WHERE child.parent_id = d.id) AS hasChildren
-     FROM departments d WHERE d.id = ? LIMIT 1`,
+    'SELECT id FROM departments WHERE id = ? LIMIT 1',
     [departmentId]
   );
-  if (department && department.hasChildren) {
-    return 'Choose a subdepartment for this account; this department contains subdepartments.';
-  }
+  if (!department) return `${label} must be assigned to an existing Department or subdepartment.`;
   return null;
 }
 
@@ -885,7 +904,8 @@ router.post('/users', async (req, res, next) => {
   const roleSlugs = hasRoleSlugs
     ? [...new Set(suppliedRoleSlugs.map((slug) => text(slug, 40)))]
     : (role ? [role] : []);
-  const primaryRole = roleSlugs.includes('admin') ? 'admin' : (role || roleSlugs[0] || '');
+  const primaryRole = roleSlugs.includes('admin') ? 'admin'
+    : roleSlugs.includes(role) ? role : roleSlugs[0] || '';
   const departmentId = req.body.departmentId === undefined || req.body.departmentId === null || req.body.departmentId === ''
     ? null : parseId(req.body.departmentId);
   const replaceSupervisor = wantsReplacement(req.body.replaceSupervisor);
@@ -998,7 +1018,9 @@ router.patch('/users/:id', async (req, res, next) => {
         return badRequest(res, 'That legacy role can remain on this account but cannot be newly assigned.');
       }
       if (nextRoleSlugs.includes('admin')) nextRole = 'admin';
-      else if (!nextRoleSlugs.includes(nextRole)) nextRole = nextRoleSlugs[0];
+      else if (!nextRoleSlugs.includes(nextRole)) {
+        nextRole = nextRoleSlugs.find((slug) => NEW_USER_ROLES.has(slug)) || current.role;
+      }
       if (nextRole !== current.role && !NEW_USER_ROLES.has(nextRole)) {
         await connection.rollback();
         return badRequest(res, 'That legacy role can remain on this account but cannot be newly assigned.');
@@ -1008,7 +1030,9 @@ router.patch('/users/:id', async (req, res, next) => {
       await connection.rollback();
       return badRequest(res, 'An account with that email already exists.');
     }
-    if (current.role === 'admin' && current.active && nextRole !== 'admin' && await activeAdminCount(connection) <= 1) {
+    const nextAssignedRoleSlugs = nextRoleSlugs || [nextRole];
+    if (currentRoleSlugs.includes('admin') && current.active
+      && !nextAssignedRoleSlugs.includes('admin') && await activeAdminCount(connection) <= 1) {
       await connection.rollback();
       return badRequest(res, 'The last active administrator cannot be demoted.');
     }
@@ -1095,7 +1119,8 @@ router.patch('/users/:id/status', async (req, res, next) => {
       await connection.rollback();
       return res.status(404).json({ message: 'User not found.' });
     }
-    if (existing[0].active && !active && existing[0].role === 'admin' && await activeAdminCount(connection) <= 1) {
+    if (existing[0].active && !active && await userHasRole(connection, id, 'admin')
+      && await activeAdminCount(connection) <= 1) {
       await connection.rollback();
       return badRequest(res, 'The last active administrator cannot be deactivated.');
     }
@@ -1141,7 +1166,8 @@ router.delete('/users/:id', async (req, res, next) => {
       await connection.rollback();
       return res.status(404).json({ message: 'User not found.' });
     }
-    if (existing[0].role === 'admin' && existing[0].active && await activeAdminCount(connection) <= 1) {
+    if (existing[0].active && await userHasRole(connection, id, 'admin')
+      && await activeAdminCount(connection) <= 1) {
       await connection.rollback();
       return badRequest(res, 'The last active administrator cannot be deleted.');
     }
@@ -1212,9 +1238,8 @@ router.get('/users/:id/activity', async (req, res, next) => {
 
 async function validateBulkUsers(rows, connection) {
   const [departments] = await connection.execute(
-    `SELECT d.id, d.name, d.parent_id AS parentId,
-       EXISTS(SELECT 1 FROM departments child WHERE child.parent_id = d.id) AS hasChildren
-     FROM departments d ORDER BY d.name`
+    `SELECT d.id, d.name, d.parent_id AS parentId
+       FROM departments d ORDER BY d.name`
   );
   const [supervisors] = await connection.execute(
     `SELECT id, name, department_id AS departmentId FROM users
@@ -1242,7 +1267,6 @@ async function validateBulkUsers(rows, connection) {
     if (DEPARTMENT_ASSIGNED_ROLES.includes(role) && !department) {
       errors.push('This role must be assigned to a Department or subdepartment');
     }
-    if (department?.hasChildren) errors.push('Choose a subdepartment; this department contains subdepartments');
     if (role === 'supervisor' && department) {
       const existing = supervisors.find((item) => Number(item.departmentId) === department.id);
       if (existing) errors.push(`Department already has an active Supervisor (${existing.name})`);

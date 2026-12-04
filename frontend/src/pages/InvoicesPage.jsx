@@ -4,6 +4,7 @@ import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/u
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { currency, dateLabel } from '../utils/format.js';
+import { canAccessPermission } from '../utils/access.js';
 
 const submitButtonClass = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-black bg-reference px-4 py-2.5 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2';
 const approveButtonClass = 'inline-flex min-h-8 items-center justify-center rounded-lg border border-black bg-reference px-3 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
@@ -30,8 +31,8 @@ function InvoiceForm({ orders, onClose, onSubmit }) {
 export default function InvoicesPage({ invoices, orders, user, onCreate, onDecision }) {
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
-  const procurement = ['admin', 'procurement'].includes(user.role);
-  const finance = ['admin', 'finance'].includes(user.role);
+  const procurement = canAccessPermission(user, 'manage', 'Invoice');
+  const finance = canAccessPermission(user, 'review', 'Invoice');
 
   async function decide(id, decision) {
     try { await onDecision(id, decision); setError(''); }

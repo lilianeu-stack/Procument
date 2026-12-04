@@ -16,5 +16,18 @@ export const permissions = [
   ['manage_rfqs', 'manage', 'RFQ', false, 'Manage requests for quotation.'],
   ['review_quotations', 'review', 'Quotation', false, 'Review and evaluate quotations.'],
   ['manage_purchase_orders', 'manage', 'PurchaseOrder', false, 'Manage purchase orders.'],
-  ['review_invoices', 'review', 'Invoice', false, 'Review submitted invoices.']
+  ['review_invoices', 'review', 'Invoice', false, 'Review submitted invoices.'],
+  ['manage_invoices', 'manage', 'Invoice', false, 'Manage invoice records.'],
+  ['read_inventory', 'read', 'Inventory', false, 'View inventory and stock records.'],
+  ['read_payments', 'read', 'Payment', false, 'View payment requests and records.'],
+  ['manage_payments', 'manage', 'Payment', false, 'Manage payment requests and records.'],
+  ['read_messages', 'read', 'Message', false, 'View conversations the user is authorized to access.'],
+  ['send_messages', 'create', 'Message', false, 'Send messages to authorized recipients.'],
+  ['read_notifications', 'read', 'Notification', true, 'View notifications addressed to the signed-in user.'],
+  ['manage_notifications', 'manage', 'Notification', true, 'Manage notifications addressed to the signed-in user.'],
+  ['read_audit_logs', 'read', 'AuditLog', false, 'View audit log entries.'],
+  ['review_procurement_requests', 'review', 'ProcurementRequest', false, 'Review requests routed to Procurement.'],
+  ['manage_requisition_decisions', 'manage', 'RequisitionDecision', false, 'Record Administrator-only legacy requisition decisions.'],
+  ['approve_purchase_orders', 'approve', 'PurchaseOrderApproval', false, 'Approve or reject purchase orders.'],
+  ['read_department_users', 'read', 'DepartmentUser', false, 'View user directory entries in the assigned department.']
 ];

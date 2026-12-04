@@ -12,6 +12,7 @@ import SignatureUpload from '../components/ui/SignatureUpload.jsx';
 import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
 import { toDateInputValue } from '../utils/dates.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
+import { canAccessPermission, rolesForUser } from '../utils/access.js';
 import {
   PURCHASE_ORDER_TYPES, calculatePurchaseTotals,
   canEditPurchaseOrder, configuredVatRate, formatRwf
@@ -648,9 +649,11 @@ export default function PurchaseOrdersPage({
   const [recommendationError, setRecommendationError] = useState('');
   const openedQueryOrder = useRef(null);
   const openedQueryRfq = useRef(null);
-  const canCreate = ['admin', 'procurement'].includes(user.role);
-  const canApprove = user.role === 'admin';
-  const canReceive = ['admin', 'storekeeper', 'procurement'].includes(user.role);
+  const assignedRoles = rolesForUser(user);
+  const canCreate = canAccessPermission(user, 'manage', 'PurchaseOrder');
+  const canApprove = canAccessPermission(user, 'approve', 'PurchaseOrderApproval');
+  const canReceive = assignedRoles.some((role) => ['admin', 'storekeeper', 'procurement'].includes(role))
+    && canAccessPermission(user, 'manage', 'PurchaseOrder');
 
   const requestId = requisition ? Number(requisition.id ?? requisition) : null;
   const scopedOrders = requestId

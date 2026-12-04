@@ -4,7 +4,7 @@ import {
   Send, ShoppingCart, Truck, XCircle
 } from 'lucide-react';
 import {
-  canAccessPage, PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
+  canAccessPage, PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser
 } from '../utils/access.js';
 
 const PROCUREMENT_HIDDEN_METRICS = new Set([
@@ -74,14 +74,14 @@ function Section({ title, description, metrics }) {
   </section>;
 }
 
-export default function OverviewPage({ dashboard, role, loading, onNavigate }) {
+export default function OverviewPage({ dashboard, user, loading, onNavigate }) {
   if (loading && !dashboard) return <DashboardSkeleton />;
 
-  const canViewReceived = canAccessPage(role, RECEIVED_REQUESTS_PAGE);
-  const canViewRfqs = canAccessPage(role, 'RFQs');
-  const canViewSuppliers = canAccessPage(role, 'Suppliers');
-  const canViewStock = canAccessPage(role, 'Stock overview');
-  const canViewPurchaseOrders = canAccessPage(role, PURCHASE_ORDERS_PAGE);
+  const canViewReceived = canAccessPage(user, RECEIVED_REQUESTS_PAGE);
+  const canViewRfqs = canAccessPage(user, 'RFQs');
+  const canViewSuppliers = canAccessPage(user, 'Suppliers');
+  const canViewStock = canAccessPage(user, 'Stock overview');
+  const canViewPurchaseOrders = canAccessPage(user, PURCHASE_ORDERS_PAGE);
   const requisitions = dashboard?.requisitions || {};
   const received = dashboard?.receivedRequests || {};
   const purchaseOrders = dashboard?.purchaseOrders || {};
@@ -157,6 +157,7 @@ export default function OverviewPage({ dashboard, role, loading, onNavigate }) {
 
   return <div className="space-y-7">
     {sections.filter((section) => {
+      if (section.title === 'Procurement Requests') return Boolean(dashboard?.requisitions);
       if (section.title === 'Requests Received from Departments') return canViewReceived;
       if (section.title === 'Purchase Orders') return canViewPurchaseOrders;
       if (section.title === 'Request for Quotations (RFQs)') return canViewRfqs;
@@ -166,7 +167,7 @@ export default function OverviewPage({ dashboard, role, loading, onNavigate }) {
     }).map((section) => <Section
       key={section.title}
       {...section}
-      metrics={role === 'procurement'
+      metrics={rolesForUser(user).includes('procurement') && !rolesForUser(user).includes('admin')
         ? section.metrics.filter((metric) => !PROCUREMENT_HIDDEN_METRICS.has(metric.label))
         : section.metrics}
     />)}

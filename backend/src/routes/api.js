@@ -3,7 +3,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pool from '../config/db.js';
-import { allowRoles, apiError, authenticate } from '../middleware/auth.js';
+import { allowRoles, apiError, authenticate, enforceApiPermission } from '../middleware/auth.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import {
   UNREAD_NOTIFICATION_SQL, VALID_NOTIFICATION_SQL, countUnreadEmails,
@@ -13,6 +13,7 @@ import { countUnreadMessages } from '../services/message-service.js';
 import { countNotifications } from '../services/notification-service.js';
 import { withPortalIdentity } from '../utils/roles.js';
 import { loadAuthorization } from '../lib/authorization.js';
+import { hasApiPermission } from '../lib/route-permissions.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { RECEIVED_STATUS_GROUPS } from '../utils/requisition-status.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -136,6 +137,49 @@ function sidebarPagesForRole(role) {
   return [];
 }
 
+function sidebarPagesForUser(user) {
+  const assignedRoles = Array.isArray(user.roles) && user.roles.length ? user.roles : [user.role];
+  const roles = new Set(assignedRoles);
+  return [...new Set([...roles].flatMap(sidebarPagesForRole))];
+}
+
+function sidebarPagePermissions(page, role) {
+  const all = (action, subject) => ({ action, subject, scope: 'all' });
+  const own = (action, subject) => ({ action, subject, scope: 'own' });
+  if ([SIDEBAR_PAGES.messages, SIDEBAR_PAGES.departmentMessages].includes(page)) {
+    return [own('read', 'Message')];
+  }
+  if (page === SIDEBAR_PAGES.notifications) return [own('read', 'Notification')];
+  if (page === SIDEBAR_PAGES.receivedRequests) {
+    return [all('review', 'ProcurementRequest')];
+  }
+  if (page === SIDEBAR_PAGES.supervisorApprovals
+    || page === SIDEBAR_PAGES.supervisorRequests) {
+    return [all('review', 'Requisition')];
+  }
+  if (page === SIDEBAR_PAGES.hodDepartmentRequests) {
+    return [all('review', 'Requisition'), all('read', 'Inventory')];
+  }
+  if (page === SIDEBAR_PAGES.rfqs) return [all('manage', 'RFQ'), all('review', 'Quotation')];
+  if (page === SIDEBAR_PAGES.emailInbox) return [all('manage', 'RFQ')];
+  if (page === SIDEBAR_PAGES.purchaseOrders) return [all('manage', 'PurchaseOrder')];
+  if (page === SIDEBAR_PAGES.financePayments
+    || page === SIDEBAR_PAGES.pettyCashInstructions
+    || page === SIDEBAR_PAGES.pettyCashPayments
+    || ['All Documents', 'Reports', 'Ledger'].includes(page)) {
+    return [all('read', 'Payment')];
+  }
+  if (page === SIDEBAR_PAGES.requesterRequests) {
+    return [own('read', 'Requisition')];
+  }
+  if ([SIDEBAR_PAGES.displayBeforeDelivery,
+    SIDEBAR_PAGES.stockOverview, SIDEBAR_PAGES.stockIn, SIDEBAR_PAGES.stockOut,
+    SIDEBAR_PAGES.inventoryReports, SIDEBAR_PAGES.binCard].includes(page)) {
+    return [all('read', 'Inventory')];
+  }
+  return [];
+}
+
 // A page only clears notifications that actually belong to that module. Private
 // message notifications are never cleared by a plain module/page load.
 const MODULE_NOTIFICATION_CONDITIONS = {
@@ -221,6 +265,7 @@ router.use(purchaseOrderApprovals);
 router.use(supplierPricingPublicRouter);
 
 router.use(authenticate);
+router.use(enforceApiPermission);
 
 router.get('/auth/me', (req, res) => res.json({ user: req.user }));
 
@@ -311,8 +356,12 @@ router.get('/sidebar-counts', async (req, res, next) => {
       [SIDEBAR_PAGES.binCard]: Number(notificationRow?.binCard) || 0
     };
     const counts = {};
-    for (const page of sidebarPagesForRole(req.user.role)) {
-      const count = req.user.role === 'approver' && page === SIDEBAR_PAGES.hodDepartmentRequests
+    for (const page of sidebarPagesForUser(req.user)) {
+      const requirements = sidebarPagePermissions(page, req.user.role);
+      if (!hasApiPermission(req.user.permissions, requirements)) continue;
+      const assignedRoles = Array.isArray(req.user.roles) && req.user.roles.length
+        ? req.user.roles : [req.user.role];
+      const count = assignedRoles.includes('approver') && page === SIDEBAR_PAGES.hodDepartmentRequests
         ? Number(notificationRow?.hodDepartmentRequests) || 0
         : allCounts[page] || 0;
       counts[page] = count;
@@ -320,8 +369,10 @@ router.get('/sidebar-counts', async (req, res, next) => {
     // The navbar bell counts every unread notice, including private messages;
     // the Notifications sidebar badge intentionally excludes message notices
     // because the separate Messages badge represents those conversations.
-    counts.notificationUnread = notificationCounts.unread;
-    counts.notificationCounts = notificationCounts;
+    if (hasApiPermission(req.user.permissions, sidebarPagePermissions(SIDEBAR_PAGES.notifications, req.user.role))) {
+      counts.notificationUnread = notificationCounts.unread;
+      counts.notificationCounts = notificationCounts;
+    }
     return res.json({ counts });
   } catch (error) { return next(error); }
 });
@@ -332,10 +383,15 @@ router.get('/sidebar-counts', async (req, res, next) => {
 router.patch('/notifications/read-module', async (req, res, next) => {
   try {
     const page = String(req.body?.page || '');
-    if (!sidebarPagesForRole(req.user.role).includes(page)) {
+    if (!sidebarPagesForUser(req.user).includes(page)) {
       return next(apiError(403, 'This module is not available in your portal.', 'FORBIDDEN'));
     }
-    const condition = req.user.role === 'approver' && page === SIDEBAR_PAGES.hodDepartmentRequests
+    if (!hasApiPermission(req.user.permissions, sidebarPagePermissions(page, req.user.role))) {
+      return next(apiError(403, 'You do not have permission to access this module.', 'FORBIDDEN'));
+    }
+    const assignedRoles = Array.isArray(req.user.roles) && req.user.roles.length
+      ? req.user.roles : [req.user.role];
+    const condition = assignedRoles.includes('approver') && page === SIDEBAR_PAGES.hodDepartmentRequests
       ? HOD_REQUESTS_NOTIFICATION_CONDITION
       : MODULE_NOTIFICATION_CONDITIONS[page];
     if (!condition) {
@@ -364,46 +420,40 @@ router.use('/profile', profile);
 router.use('/messages', messages);
 router.use('/notifications', notifications);
 
-// Finance, HOD and Petty Cash users have isolated workspaces. Their payment
-// endpoints enforce role and record-level scope; legacy procurement APIs are
-// deliberately unavailable to these accounts.
+// Portal boundaries are evaluated against every assigned role. Permission
+// middleware still guards the requested feature; this only blocks unrelated
+// legacy routes for accounts whose assigned roles have isolated workspaces.
 router.use((req, res, next) => {
-  const portalRoles = {
-    finance: '/portal/finance',
-    approver: '/portal/hod',
-    petty_cash: '/portal/petty-cash'
-  };
-  const portalPrefix = portalRoles[req.user.role];
-  if (!portalPrefix) return next();
-  const allowed = req.path === '/auth/me'
-    || req.path === '/profile' || req.path.startsWith('/profile/')
-    || req.path === '/messages' || req.path.startsWith('/messages/')
-    || req.path === '/notifications' || req.path.startsWith('/notifications/')
-    || req.path === '/payments' || req.path.startsWith('/payments/')
-    || req.path === portalPrefix || req.path.startsWith(`${portalPrefix}/`);
-  if (allowed) return next();
-  return next(apiError(403, 'This area is not available in your portal.', 'FORBIDDEN'));
-});
+  const assignedRoles = Array.isArray(req.user.roles) && req.user.roles.length
+    ? req.user.roles : [req.user.role];
+  const roles = new Set(assignedRoles);
+  if (['admin', 'procurement'].some((role) => roles.has(role))) return next();
+  const isolatedRoles = ['finance', 'approver', 'petty_cash', 'storekeeper', 'supervisor', 'requestor', 'committee', 'auditor'];
+  if (!isolatedRoles.some((role) => roles.has(role))) return next();
 
-// Supervisor and Requester accounts live only in their new portals. They can
-// read their session, notifications, messages, and portal data, but never the
-// legacy management/workflow APIs directly, even if a URL is entered manually.
-router.use((req, res, next) => {
-  if (req.user.role === 'storekeeper') {
-    const allowed = req.path === '/auth/me'
-      || req.path === '/notifications' || req.path.startsWith('/notifications/')
-      || req.path === '/messages' || req.path.startsWith('/messages/')
-      || req.path === '/portal/stockkeeper' || req.path.startsWith('/portal/stockkeeper/')
-      || req.path === '/exports' || req.path.startsWith('/exports/');
-    if (allowed) return next();
-    return next(apiError(403, 'This area is not available in your portal.', 'FORBIDDEN'));
-  }
-  if (!['supervisor', 'requestor'].includes(req.user.role)) return next();
   const allowed = req.path === '/auth/me'
+    || req.path === '/sidebar-counts'
+    || req.path === '/profile' || req.path.startsWith('/profile/')
     || req.path === '/notifications' || req.path.startsWith('/notifications/')
     || req.path === '/messages' || req.path.startsWith('/messages/')
+    || req.path === '/portal/session'
     || req.path === '/exports' || req.path.startsWith('/exports/')
-    || req.path === '/portal' || req.path.startsWith('/portal/');
+    || roles.has('auditor') && (req.path === '/auditor/audit-logs' || req.path.startsWith('/auditor/audit-logs/'))
+    || roles.has('committee') && (req.path === '/rfqs' || req.path.startsWith('/rfqs/')
+      || req.path === '/committee-recommendations' || req.path.startsWith('/committee-recommendations/')
+      || req.path.startsWith('/purchase-order-pricing/requests/'))
+    || roles.has('supervisor') && req.path.startsWith('/portal/supervisor/')
+    || roles.has('requestor') && req.path.startsWith('/portal/requester/')
+    || roles.has('storekeeper') && req.path.startsWith('/portal/stockkeeper/')
+    || roles.has('approver') && req.path.startsWith('/portal/hod/')
+    || roles.has('finance') && req.path.startsWith('/portal/finance/')
+    || roles.has('petty_cash') && req.path.startsWith('/portal/petty-cash/')
+    || (roles.has('finance') || roles.has('approver') || roles.has('petty_cash'))
+      && req.path.startsWith('/payments/')
+    || (roles.has('supervisor') || roles.has('requestor'))
+      && (req.path === '/portal/department' || req.path.startsWith('/portal/department/')
+        || req.path === '/portal/requisitions' || req.path.startsWith('/portal/requisitions/')
+        || req.path === '/portal/messages' || req.path.startsWith('/portal/messages/'));
   if (allowed) return next();
   return next(apiError(403, 'This area is not available in your portal.', 'FORBIDDEN'));
 });
@@ -415,7 +465,9 @@ router.use('/exports', exportsRouter);
 
 router.get('/dashboard', async (req, res, next) => {
   try {
-    const quotationActivity = ['admin', 'procurement'].includes(req.user.role)
+    const assignedRoles = Array.isArray(req.user.roles) && req.user.roles.length
+      ? req.user.roles : [req.user.role];
+    const quotationActivity = assignedRoles.some((role) => ['admin', 'procurement'].includes(role))
       ? `UNION ALL
          SELECT CONCAT('quotation-', response.id) AS id, 'quotation' AS kind,
            'submitted' AS action, p.reference AS reference, response.status AS status,
@@ -574,28 +626,52 @@ router.get('/dashboard', async (req, res, next) => {
       };
     });
 
+    const canReadRequisitions = hasApiPermission(req.user.permissions, [
+      { action: 'review', subject: 'ProcurementRequest', scope: 'all' }
+    ]);
+    const canReadPurchaseOrders = hasApiPermission(req.user.permissions, [
+      { action: 'manage', subject: 'PurchaseOrder', scope: 'all' }
+    ]);
+    const canReadInventory = hasApiPermission(req.user.permissions, [
+      { action: 'read', subject: 'Inventory', scope: 'all' }
+    ]);
+    const canReadSuppliers = hasApiPermission(req.user.permissions, [
+      { action: 'read', subject: 'Supplier', scope: 'all' }
+    ]);
+    const canReadRfqs = hasApiPermission(req.user.permissions, [
+      { action: 'manage', subject: 'RFQ', scope: 'all' },
+      { action: 'review', subject: 'Quotation', scope: 'all' }
+    ]);
+    const recentActivitiesForUser = recentActivities.filter((activity) => (
+      activity.kind === 'request' ? canReadRequisitions
+        : activity.kind === 'purchase-order' ? canReadPurchaseOrders
+          : activity.kind === 'stock' ? canReadInventory
+            : activity.kind === 'quotation' ? canReadRfqs : false
+    ));
+
     return res.json({
-      requisitions,
-      purchaseOrders,
-      inventory: {
+      ...(canReadRequisitions ? { requisitions, recent } : {}),
+      ...(canReadPurchaseOrders ? { purchaseOrders, recentPurchaseOrders } : {}),
+      ...(canReadInventory ? { inventory: {
         items: Number(inventoryStats.items),
         lowStock: Number(inventoryStats.lowStock),
         available: Number(inventoryStats.available)
-      },
-      stock: {
+      } } : {}),
+      ...(canReadInventory ? { stock: {
         totalStockIn: Number(stockStats.totalStockIn),
         totalStockOut: Number(stockStats.totalStockOut)
-      },
-      suppliers: {
+      } } : {}),
+      ...(canReadSuppliers ? { suppliers: {
         total: Number(supplierStats.total),
         active: Number(supplierStats.active),
         inactive: Number(supplierStats.inactive)
-      },
-      recent,
-      recentPurchaseOrders,
-      recentSuppliers,
-      monthlyActivity,
-      recentActivities
+      }, recentSuppliers } : {}),
+      monthlyActivity: monthlyActivity.map((activity) => ({
+        ...activity,
+        requests: canReadRequisitions ? activity.requests : 0,
+        purchaseOrders: canReadPurchaseOrders ? activity.purchaseOrders : 0
+      })),
+      recentActivities: recentActivitiesForUser
     });
   } catch (error) {
     return next(error);

@@ -238,7 +238,7 @@ test('Supervisor routes only to Stock Keeper or HOD without approving the reques
 test('Supervisor sidebar exposes the review queue and notification links use canonical pages', () => {
   assert.ok(supervisorSidebar.includes('SUPERVISOR_PAGES[5]'), 'Approvals must be reachable from the Supervisor sidebar');
   assert.ok(supervisorSidebar.includes('ClipboardCheck'));
-  assert.match(app, /const routedDestination = canonicalPage\(parsed\.page\) \|\| defaultPageForRole\(user\.role\)/);
-  assert.match(app, /canAccessPage\(user\.role, routedDestination\)/);
-  assert.doesNotMatch(app, /canAccessPage\(user\.role, parsed\.page \|\| defaultPageForPortal\(parsed\.portal\)\)/);
+  assert.match(app, /const routedDestination = canonicalPage\(parsed\.page\) \|\| defaultPageForUser\(user\)/);
+  assert.match(app, /canAccessPage\(user, routedDestination\)/);
+  assert.doesNotMatch(app, /canAccessPage\(user, parsed\.page \|\| defaultPageForPortal\(parsed\.portal\)\)/);
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import pool from '../config/db.js';
 import { roles } from '../seeds/roles.js';
 import { permissions } from '../seeds/permissions.js';
-import { rolePermissions } from '../seeds/role_permissions.js';
+import { accessRolePermissions, rolePermissions } from '../seeds/role_permissions.js';
 import { USER_ROLES } from '../utils/roles.js';
 
 const databaseDirectory = fileURLToPath(new URL('../../database/', import.meta.url));
@@ -88,6 +88,57 @@ export async function migrateRbac(database = pool) {
       }
       await connection.execute(
         "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-permissions-v1')"
+      );
+    }
+    const [[featureAccessSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-feature-access-v1'"
+    );
+    if (!featureAccessSeed) {
+      for (const [roleSlug, actionSlugs] of Object.entries(accessRolePermissions)) {
+        for (const actionSlug of actionSlugs) {
+          await connection.execute(
+            `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+             SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+             WHERE r.slug = ?`,
+            [actionSlug, roleSlug]
+          );
+        }
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-feature-access-v1')"
+      );
+    }
+    const [[procurementRequestAccessSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-procurement-request-access-v1'"
+    );
+    if (!procurementRequestAccessSeed) {
+      for (const roleSlug of ['admin', 'procurement']) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p
+             ON p.action_slug = 'review_procurement_requests'
+           WHERE r.slug = ?`,
+          [roleSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-procurement-request-access-v1')"
+      );
+    }
+    const [[departmentReviewSeedCleanup]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-department-review-seed-cleanup-v1'"
+    );
+    if (!departmentReviewSeedCleanup) {
+      await connection.execute(
+        `DELETE rp FROM role_permissions rp
+         JOIN roles r ON r.id = rp.role_id
+         JOIN permissions p ON p.id = rp.permission_id
+         WHERE r.slug IN ('admin', 'procurement')
+           AND p.action_slug = 'review_requisitions'
+           AND rp.granted_by IS NULL`
+      );
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-department-review-seed-cleanup-v1')"
       );
     }
     const [[userSeed]] = await connection.execute(

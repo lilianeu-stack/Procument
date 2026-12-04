@@ -14,6 +14,7 @@ export default function PortalLayout({
 
   return <div className="min-h-screen bg-canvas">
     <Sidebar
+      user={user}
       page={page}
       counts={counts}
       open={mobileNav}

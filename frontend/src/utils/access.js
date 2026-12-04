@@ -204,6 +204,11 @@ export function roleLabel(role) {
   return ROLE_LABELS[role] || String(role || 'Unknown').replace(/^\w/, (letter) => letter.toUpperCase());
 }
 
+export function roleLabelForUser(user) {
+  const roles = rolesForUser(user);
+  return roles.length ? roles.map(roleLabel).join(' · ') : roleLabel(user?.role);
+}
+
 export function defaultPageForPortal(portal) {
   if (portal === PORTALS.ADMIN) return 'Overview';
   if (portal === PORTALS.SUPERVISOR) return 'Supervisor Dashboard';
@@ -228,8 +233,189 @@ export function defaultPageForRole(role) {
 // The public pricing link is authorized by its token, never by a staff role.
 const SUPPLIER_PRICING_PAGE_NAMES = new Set(SUPPLIER_PRICING_PAGES.flatMap((page) => [page, page.toLowerCase()]));
 
-export function canAccessPage(role, page) {
+const PAGE_PERMISSIONS = {
+  Overview: [
+    ['manage', 'PurchaseOrder'], ['manage', 'Supplier'], ['manage', 'Inventory']
+  ],
+  [RECEIVED_REQUESTS_PAGE]: [['review', 'ProcurementRequest']],
+  [PROCUREMENT_PROCESSING_PAGE]: [['review', 'ProcurementRequest']],
+  [PROCUREMENT_COMMITTEE_PAGE]: [['manage', 'RFQ']],
+  RFQs: [['manage', 'RFQ'], ['review', 'Quotation']],
+  'Email Inbox': [['manage', 'RFQ']],
+  Messages: [['read', 'Message', 'own']],
+  'Department Messages': [['read', 'Message', 'own']],
+  Notifications: [['read', 'Notification', 'own']],
+  [PURCHASE_ORDERS_PAGE]: [['manage', 'PurchaseOrder']],
+  'Goods receipts': [['manage', 'Inventory']],
+  Suppliers: [['read', 'Supplier']],
+  'Stock overview': [['read', 'Inventory']],
+  'Stock movements': [['read', 'Inventory']],
+  'Store requests': [['read', 'Inventory']],
+  Users: [['manage', 'Users']],
+  [ACCESS_CONTROL_PAGE]: [['manage', 'Roles'], ['manage', 'Permissions']],
+  'Audit logs': [['read', 'AuditLog']],
+  [SETTINGS_PAGE]: [['manage', 'Settings']],
+  Requisitions: [['review', 'Requisition']],
+  Approvals: [['review', 'Requisition']],
+  'Requester Dashboard': [['read', 'Requisition', 'own']],
+  'My Procurement Requests': [['read', 'Requisition', 'own']],
+  'My Request History': [['read', 'Requisition', 'own']],
+  'Create Purchase Request': [['create', 'Requisition', 'own']],
+  'Supervisor Dashboard': [['review', 'Requisition']],
+  'Department Overview': [['read', 'DepartmentUser']],
+  'My Department': [['read', 'DepartmentUser'], ['read', 'Requisition']],
+  Requesters: [['read', 'DepartmentUser']],
+  'Procurement Requests': [['review', 'Requisition']],
+  'Stock Overview': [['read', 'Inventory']],
+  'Stock In': [['read', 'Inventory']],
+  'Stock Out': [['read', 'Inventory']],
+  'Requests from Supervisors': [['review', 'Requisition'], ['read', 'Inventory']],
+  'Display before delivery': [['read', 'Inventory']],
+  'Bin Card': [['read', 'Inventory']],
+  'Inventory Reports': [['read', 'Inventory']],
+  'Finance Dashboard': [['read', 'Payment']],
+  'Payment Requests': [['read', 'Payment']],
+  'All Documents': [['read', 'Payment']],
+  Reports: [['read', 'Payment']],
+  'HOD Dashboard': [['review', 'Requisition'], ['read', 'Payment']],
+  'Petty Cash Dashboard': [['read', 'Payment']],
+  Instructions: [['read', 'Payment']],
+  'Payment Records': [['read', 'Payment']],
+  Ledger: [['read', 'Payment']],
+  Dashboard: [['read', 'Inventory']],
+  Invoices: [['read', 'Invoice']]
+};
+
+const ROLE_DASHBOARD_PAGES = [
+  'Overview',
+  'Supervisor Dashboard',
+  'Requester Dashboard',
+  'Finance Dashboard',
+  'HOD Dashboard',
+  'Petty Cash Dashboard'
+];
+
+const WORKSPACE_PAGE_GROUPS = [
+  {
+    section: 'PROCUREMENT',
+    pages: [
+      'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE, PROCUREMENT_COMMITTEE_PAGE,
+      'RFQs', 'Email Inbox', 'Messages', 'Notifications', PURCHASE_ORDERS_PAGE,
+      'Goods receipts', 'Invoices', 'Suppliers'
+    ]
+  },
+  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Store requests'] },
+  { section: 'ADMINISTRATION', pages: ['Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE] },
+  { section: 'SUPERVISOR', pages: SUPERVISOR_PAGES },
+  { section: 'REQUESTER', pages: REQUESTER_PAGES },
+  { section: 'STOCK KEEPER', pages: STOCKKEEPER_PAGES },
+  { section: 'FINANCE', pages: FINANCE_PAGES },
+  { section: 'APPROVER', pages: HOD_PAGES },
+  { section: 'PETTY CASH', pages: PETTY_CASH_PAGES }
+];
+
+export function rolesForUser(user) {
+  if (!user || typeof user !== 'object') return [];
+  const assigned = [...(user.roles || []), ...(user.roleSlugs || [])].filter(Boolean);
+  return [...new Set(assigned.length ? assigned : [user.role].filter(Boolean))];
+}
+
+export function portalsForUser(user) {
+  return [...new Set(rolesForUser(user).map(portalForRole).filter(Boolean))];
+}
+
+export function portalForPage(user, page, currentPortal = null) {
   const target = canonicalPage(page);
+  const roles = rolesForUser(user);
+  const availablePortals = portalsForUser(user);
+  if (target === 'Dashboard' && roles.length > 1) {
+    return availablePortals.includes(currentPortal) ? currentPortal : availablePortals[0] || null;
+  }
+  const pageGroups = [
+    [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
+    [PORTALS.REQUESTER, REQUESTER_PAGES],
+    [PORTALS.STOCKKEEPER, STOCKKEEPER_PAGES],
+    [PORTALS.FINANCE, FINANCE_PAGES],
+    [PORTALS.HOD, HOD_PAGES],
+    [PORTALS.PETTY_CASH, PETTY_CASH_PAGES],
+    [PORTALS.ADMIN, PROCUREMENT_PAGES]
+  ];
+  const matchingPortals = pageGroups
+    .filter(([, pages]) => pages.includes(target))
+    .map(([portal]) => portal)
+    .filter((portal, index, list) => list.indexOf(portal) === index);
+  if (matchingPortals.includes(currentPortal)) return currentPortal;
+  for (const role of roles) {
+    const rolePortal = portalForRole(role);
+    if (matchingPortals.includes(rolePortal)) return rolePortal;
+  }
+  if (matchingPortals.length && hasPagePermission(user, PAGE_PERMISSIONS[target] || [])) {
+    return matchingPortals[0];
+  }
+  return availablePortals.includes(currentPortal) ? currentPortal : availablePortals[0] || null;
+}
+
+function actionIsAllowed(granted, requested) {
+  if (granted === 'manage' || granted === requested) return true;
+  return requested === 'read' && granted === 'review';
+}
+
+function hasPagePermission(user, requirements) {
+  if (!Array.isArray(user.permissions)) return false;
+  return requirements.some(([action, subject, scope = 'all']) =>
+    canAccessPermission(user, action, subject, scope)
+  );
+}
+
+export function canAccessPermission(user, action, subject, scope = 'all') {
+  if (!Array.isArray(user?.permissions)) return false;
+  return user.permissions.some((granted) =>
+    granted.subject === subject && actionIsAllowed(granted.action, action)
+    && (scope === 'own' || !granted.ownUserOnly)
+  );
+}
+
+export function canAccessPage(roleOrUser, page) {
+  const user = roleOrUser && typeof roleOrUser === 'object' ? roleOrUser : null;
+  const role = user ? user.role : roleOrUser;
+  const target = canonicalPage(page);
+  if (user) {
+    const assignedRoles = rolesForUser(user);
+    if (!assignedRoles.length) return false;
+    if (target === 'Dashboard' && assignedRoles.length > 1) {
+      return ROLE_DASHBOARD_PAGES.some((dashboardPage) => canAccessPage(user, dashboardPage));
+    }
+    // Staff may always reach their personal profile, regardless of workspace.
+    if (target === PROFILE_PAGE) return true;
+    // Public supplier links and signed response pages are never staff pages.
+    if (SUPPLIER_PRICING_PAGE_NAMES.has(target)
+      || target === 'Response' || target === 'Review' || target === 'Quote'
+      || target === 'Approval') return false;
+    const permissionRequirements = PAGE_PERMISSIONS[target];
+    const permissionGranted = permissionRequirements
+      ? hasPagePermission(user, permissionRequirements)
+      : false;
+    const roleGranted = assignedRoles.some((assignedRole) => {
+      const portal = portalForRole(assignedRole);
+      if (assignedRole === 'admin') {
+        return !ADMIN_HIDDEN_PAGES.has(target)
+          && ![...SUPERVISOR_PAGES, ...REQUESTER_PAGES, ...STOCKKEEPER_PAGES,
+            ...FINANCE_PAGES, ...HOD_PAGES, ...PETTY_CASH_PAGES].includes(target);
+      }
+      if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
+      if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications'].includes(target);
+      if (assignedRole === 'auditor') return target === 'Audit logs';
+      if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
+      if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
+      if (portal === PORTALS.STOCKKEEPER) return STOCKKEEPER_PAGES.includes(target);
+      if (portal === PORTALS.FINANCE) return FINANCE_PAGES.includes(target);
+      if (portal === PORTALS.HOD) return HOD_PAGES.includes(target);
+      if (portal === PORTALS.PETTY_CASH) return PETTY_CASH_PAGES.includes(target);
+      return false;
+    });
+    if (permissionRequirements && !permissionGranted) return false;
+    return roleGranted || permissionGranted;
+  }
   // The response form is public and token-gated; it has no staff role.
   if (role === PORTALS.RESPONSE) return RESPONSE_PAGES.includes(target);
   if (role === PORTALS.COMMITTEE_REVIEW) return COMMITTEE_REVIEW_PAGES.includes(target);
@@ -238,19 +424,42 @@ export function canAccessPage(role, page) {
   // staff shell; the signed token is the only credential for that portal.
   if (SUPPLIER_PRICING_PAGE_NAMES.has(target)) return false;
   if (role === PORTALS.PURCHASE_ORDER_APPROVAL) return ['Approval'].includes(target);
+  if (user && role === 'procurement' && target === 'Goods receipts') return false;
   const portal = portalForRole(role);
   // Every authenticated staff account owns the same personal Profile page,
   // including roles that otherwise share the restricted Administrator shell.
   if (target === PROFILE_PAGE) return Boolean(portal);
-  if (role === 'auditor') return target === 'Audit logs';
+  if (role === 'auditor') {
+    const auditorPageAllowed = target === 'Audit logs';
+    const requirements = PAGE_PERMISSIONS[target];
+    return auditorPageAllowed && (!user || !requirements || hasPagePermission(user, requirements));
+  }
   // Department portals use their own page lists; the admin-side restricted
   // pages only apply to Administrator-side roles.
-  if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
-  if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
-  if (portal === PORTALS.STOCKKEEPER) return STOCKKEEPER_PAGES.includes(target);
-  if (portal === PORTALS.FINANCE) return FINANCE_PAGES.includes(target);
-  if (portal === PORTALS.HOD) return HOD_PAGES.includes(target);
-  if (portal === PORTALS.PETTY_CASH) return PETTY_CASH_PAGES.includes(target);
+  if (portal === PORTALS.SUPERVISOR) {
+    const allowed = SUPERVISOR_PAGES.includes(target);
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
+  }
+  if (portal === PORTALS.REQUESTER) {
+    const allowed = REQUESTER_PAGES.includes(target);
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
+  }
+  if (portal === PORTALS.STOCKKEEPER) {
+    const allowed = STOCKKEEPER_PAGES.includes(target);
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
+  }
+  if (portal === PORTALS.FINANCE) {
+    const allowed = FINANCE_PAGES.includes(target);
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
+  }
+  if (portal === PORTALS.HOD) {
+    const allowed = HOD_PAGES.includes(target);
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
+  }
+  if (portal === PORTALS.PETTY_CASH) {
+    const allowed = PETTY_CASH_PAGES.includes(target);
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
+  }
   if (portal === PORTALS.SUPPLIER) return SUPPLIER_PAGES.includes(target);
   if (portal === PORTALS.RESPONSE) return RESPONSE_PAGES.includes(target);
 
@@ -261,8 +470,57 @@ export function canAccessPage(role, page) {
     // Administrator keeps full access to all remaining pages; Procurement only
     // gets its own pages. Other back-office roles share this shell but remain
     // subject to the role-specific backend authorization on each action.
-    if (role === 'procurement') return PROCUREMENT_PAGES.includes(target);
-    return true;
+    const allowed = role === 'procurement' ? PROCUREMENT_PAGES.includes(target) : true;
+    return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
   }
   return !allowedRoles || allowedRoles.includes(role);
+}
+
+export function defaultPageForUser(user) {
+  const roles = rolesForUser(user);
+  if (!roles.length) return null;
+  if (roles.length > 1 && canAccessPage(user, 'Dashboard')) return 'Dashboard';
+  const candidates = [];
+  for (const role of roles) {
+    const rolePages = role === 'admin'
+      ? ['Overview', RECEIVED_REQUESTS_PAGE, 'Users', ACCESS_CONTROL_PAGE, 'Messages', 'Notifications', PROFILE_PAGE]
+      : role === 'procurement'
+        ? [...PROCUREMENT_PAGES, 'Invoices']
+        : role === 'committee' ? ['RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
+          : role === 'auditor' ? ['Audit logs', PROFILE_PAGE]
+            : portalForRole(role) === PORTALS.SUPERVISOR ? SUPERVISOR_PAGES
+              : portalForRole(role) === PORTALS.REQUESTER ? REQUESTER_PAGES
+                : portalForRole(role) === PORTALS.STOCKKEEPER ? STOCKKEEPER_PAGES
+                  : portalForRole(role) === PORTALS.FINANCE ? FINANCE_PAGES
+                    : portalForRole(role) === PORTALS.HOD ? HOD_PAGES
+                      : portalForRole(role) === PORTALS.PETTY_CASH ? PETTY_CASH_PAGES : [];
+    candidates.push(...rolePages);
+  }
+  candidates.push(...WORKSPACE_PAGE_GROUPS.flatMap((group) => group.pages));
+  candidates.push(PROFILE_PAGE);
+  return [...new Set(candidates)].find((candidate) => canAccessPage(user, candidate)) || PROFILE_PAGE;
+}
+
+export function workspacePageGroupsForUser(user) {
+  if (rolesForUser(user).length > 1) {
+    const seen = new Set(['Dashboard', 'Overview', ...ROLE_DASHBOARD_PAGES]);
+    const pages = ['Dashboard'];
+    for (const group of WORKSPACE_PAGE_GROUPS) {
+      for (const page of group.pages) {
+        if (seen.has(page) || !canAccessPage(user, page)) continue;
+        seen.add(page);
+        pages.push(page);
+      }
+    }
+    return [{ section: 'WORKSPACE', pages: pages.filter((page) => canAccessPage(user, page)) }];
+  }
+  const seen = new Set();
+  return WORKSPACE_PAGE_GROUPS.map((group) => ({
+    section: group.section,
+    pages: group.pages.filter((page) => {
+      if (seen.has(page) || !canAccessPage(user, page)) return false;
+      seen.add(page);
+      return true;
+    })
+  })).filter((group) => group.pages.length);
 }

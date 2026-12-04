@@ -154,8 +154,6 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
     ...(initial?.role && !ROLES.includes(initial.role) ? [initial.role] : []),
     ...initialRoleSlugs.filter((slug) => !ROLES.includes(slug))
   ])];
-  const initialPrimaryRole = initial?.role && initialRoleSlugs.includes(initial.role)
-    ? initial.role : initialRoleSlugs[0] || 'requestor';
   const selectableDepartments = initial?.departmentId && !departments.some((department) => department.id === initial.departmentId)
     ? [...departments, { id: initial.departmentId, name: initial.department, parentName: 'Current assignment' }]
     : departments;
@@ -164,7 +162,6 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
     email: initial?.email || '',
     phone: initial?.phone || '',
     password: '',
-    role: initialPrimaryRole,
     roleSlugs: initialRoleSlugs,
     departmentId: initial?.departmentId
       ? String(initial.departmentId)
@@ -178,10 +175,7 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
         ? current.roleSlugs.filter((slug) => slug !== roleSlug)
         : [...current.roleSlugs, roleSlug];
       if (!selected.length) return current;
-      let primaryRole = current.role;
-      if (selected.includes('admin')) primaryRole = 'admin';
-      else if (!selected.includes(primaryRole)) primaryRole = selected[0];
-      return { ...current, roleSlugs: selected, role: primaryRole };
+      return { ...current, roleSlugs: selected };
     });
   }
   const [error, setError] = useState('');
@@ -200,7 +194,6 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
       name: form.name.trim(),
       email: form.email.trim().toLowerCase(),
       phone: form.phone.trim(),
-      role: form.role,
       roleSlugs: form.roleSlugs,
       departmentId: form.departmentId ? Number(form.departmentId) : null,
       replaceSupervisor: form.roleSlugs.includes('supervisor') ? form.replaceSupervisor : false
@@ -225,13 +218,8 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
       <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
       <div className="block text-xs font-bold">Roles
         <RolePicker options={roleOptions} selected={form.roleSlugs} onToggle={toggleRole} />
-        <p className="mt-1 text-[11px] font-normal text-black">Search and select one or more roles. The portal role determines which workspace the account signs into.</p>
+        <p className="mt-1 text-[11px] font-normal text-black">Search and select roles. Permissions from every assigned role are combined.</p>
       </div>
-      {form.roleSlugs.length > 1 && !form.roleSlugs.includes('admin') && <label className="block text-xs font-bold">Portal role
-        <select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })} className="field">
-          {form.roleSlugs.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}
-        </select>
-      </label>}
       <div className="block text-xs font-bold">Department / subdepartment{departmentRole && <span className="text-brand"> *</span>}
         <DepartmentPicker departments={selectableDepartments} value={form.departmentId} onChange={(departmentId) => setForm({ ...form, departmentId })} />
       </div>
@@ -1045,11 +1033,7 @@ export function UsersPage({
 
   const topLevelDepartments = departments.filter((department) => department.parentId === null || department.parentId === undefined);
   const subdepartments = departments.filter((department) => department.parentId !== null && department.parentId !== undefined);
-  const departmentsWithChildren = new Set(subdepartments.map((department) => department.parentId));
-  const assignableDepartments = [
-    ...subdepartments,
-    ...topLevelDepartments.filter((department) => !departmentsWithChildren.has(department.id))
-  ];
+  const assignableDepartments = departments;
   const isAllUsersView = selectedDepartment === 'all';
   const isDepartmentView = typeof selectedDepartment === 'number';
   const isSubdepartmentView = typeof selectedSubdepartment === 'number';
@@ -1287,10 +1271,10 @@ export function UsersPage({
       </div>
     </PageCard> : (isDepartmentView && !isSubdepartmentView && currentSubdepartments.length > 0) ? <PageCard
       title={`${parentOfSelected?.name || 'Department'} · Subdepartments`}
-      description="Create a subdepartment inside this department, then add users inside that subdepartment."
+      description="Add users directly to this department or create subdepartments and manage users within them."
       action={<div className="flex flex-wrap gap-2">
         <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>
-        <button disabled={currentSubdepartments.length > 0} title={currentSubdepartments.length ? 'Add users inside one of this department’s subdepartments.' : undefined} onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"><Plus size={14} />Add user</button>
+        <button onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold"><Plus size={14} />Add user</button>
         <button onClick={() => { setCreatingSubdepartmentIn(parentOfSelected); setDialog('department'); }} className="flex items-center gap-1 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Plus size={14} />Add subdepartment</button>
       </div>}
     >
@@ -1348,7 +1332,7 @@ export function UsersPage({
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={isDirectDepartmentUserView && !isDirectLeafDepartmentUserView} title={isDirectDepartmentUserView && !isDirectLeafDepartmentUserView ? 'Add users inside one of this department’s subdepartments.' : undefined} onClick={() => setDialog('user')} className={`${primaryActionClass} disabled:cursor-not-allowed disabled:opacity-50`}><Plus size={14} />Add user</button>
+          <button type="button" onClick={() => setDialog('user')} className={primaryActionClass}><Plus size={14} />Add user</button>
           <button type="button" onClick={() => setDialog('bulk')} className={secondaryActionClass}><FileSpreadsheet size={14} />Add users by template</button>
           {isDirectDepartmentUserView && <button type="button" onClick={() => { setCreatingSubdepartmentIn(activeDepartment); setDialog('department'); }} className={secondaryActionClass}><Building2 size={14} />Add subdepartment</button>}
           {!isAllUsersView && <button type="button" onClick={() => openDepartment('all')} className={secondaryActionClass}>All users</button>}
@@ -1414,7 +1398,7 @@ export function UsersPage({
       </div>}
     </section>}
 
-    {dialog === 'user' && <UserForm departments={assignableDepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
+    {dialog === 'user' && <UserForm departments={assignableDepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : isDepartmentView ? selectedDepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
       await run(() => id ? onUpdateUser(id, payload) : onCreateUser(payload), id ? 'Account updated.' : 'Account created.');
       refreshCurrentDepartment();
     }} />}
@@ -1430,7 +1414,7 @@ export function UsersPage({
     />}
     {dialog === 'reset' && <ResetPasswordDialog user={selectedUser} onClose={closeDialog} onSubmit={(id, password) => onResetPassword(id, password)} />}
     {dialog === 'details' && details && <UserDetailsDialog data={details} onClose={closeDialog} />}
-    {dialog === 'bulk' && <BulkImportDialog departments={assignableDepartments} defaultDepartment={isSubdepartmentView ? activeDepartment : null} onValidate={onBulkValidate} onImport={async (rows) => {
+    {dialog === 'bulk' && <BulkImportDialog departments={assignableDepartments} defaultDepartment={isDepartmentView ? activeDepartment : null} onValidate={onBulkValidate} onImport={async (rows) => {
       const result = await onBulkImport(rows);
       refreshCurrentDepartment();
       return result;

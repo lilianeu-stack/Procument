@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { abilityForPermissions, hasPermission, loadAuthorization } from '../src/lib/authorization.js';
+import { hasApiPermission, permissionsForApiRequest } from '../src/lib/route-permissions.js';
 
 test('authorization unions permissions across all assigned roles', async () => {
   const database = {
@@ -16,4 +17,75 @@ test('authorization unions permissions across all assigned roles', async () => {
   assert.equal(ability.can('manage', 'Settings'), true);
   assert.equal(hasPermission(ability, 'read', 'User', { id: 7 }), true);
   assert.equal(hasPermission(ability, 'read', 'User', { id: 8 }), false);
+});
+
+test('authorization does not restore a primary role excluded from explicit role assignments', async () => {
+  let rows = [
+    { role: 'custom_reader', actionSlug: 'read_inventory', action: 'read', subject: 'Inventory', ownUserOnly: 0 }
+  ];
+  const database = {
+    execute: async (query, params) => {
+      if (query.startsWith('SELECT DISTINCT')) return [rows];
+      throw new Error(`Unexpected query: ${query}`);
+    }
+  };
+
+  const authorization = await loadAuthorization(database, 12, 'requestor');
+  assert.deepEqual(authorization.roles, ['custom_reader']);
+  assert.deepEqual(
+    authorization.permissions.map(({ actionSlug }) => actionSlug).sort(),
+    ['read_inventory']
+  );
+});
+
+test('authorization backfills the primary role only when no role assignments exist', async () => {
+  let rows = [];
+  const database = {
+    execute: async (query, params) => {
+      if (query.startsWith('SELECT DISTINCT')) return [rows];
+      if (query.startsWith('INSERT IGNORE INTO user_roles')) {
+        rows = [{
+          role: params[1], actionSlug: 'read_requisitions', action: 'read',
+          subject: 'Requisition', ownUserOnly: 1
+        }];
+        return [{ affectedRows: 1 }];
+      }
+      throw new Error(`Unexpected query: ${query}`);
+    }
+  };
+  const authorization = await loadAuthorization(database, 12, 'requestor');
+  assert.deepEqual(authorization.roles, ['requestor']);
+});
+
+test('API permission checks enforce feature and data-scope boundaries', () => {
+  const dashboardRules = permissionsForApiRequest('GET', '/dashboard');
+  const inventoryRules = permissionsForApiRequest('GET', '/inventory');
+  const purchaseOrderDecisionRules = permissionsForApiRequest('PATCH', '/purchase-orders/3/decision');
+  const requisitionRules = permissionsForApiRequest('GET', '/requisitions');
+  const requesterCreateRules = permissionsForApiRequest('POST', '/requisitions');
+
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'Requisition', ownUserOnly: true }
+  ], dashboardRules), false);
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'Inventory', ownUserOnly: false }
+  ], inventoryRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'manage', subject: 'PurchaseOrder', ownUserOnly: false }
+  ], purchaseOrderDecisionRules), false);
+  assert.equal(hasApiPermission([
+    { action: 'approve', subject: 'PurchaseOrderApproval', ownUserOnly: false }
+  ], purchaseOrderDecisionRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'review', subject: 'Requisition', ownUserOnly: false }
+  ], requisitionRules), false);
+  assert.equal(hasApiPermission([
+    { action: 'review', subject: 'ProcurementRequest', ownUserOnly: false }
+  ], requisitionRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'Requisition', ownUserOnly: true }
+  ], requisitionRules), false);
+  assert.equal(hasApiPermission([
+    { action: 'create', subject: 'Requisition', ownUserOnly: true }
+  ], requesterCreateRules), true);
 });

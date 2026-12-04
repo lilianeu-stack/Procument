@@ -12,7 +12,7 @@ import SignatureUpload from '../components/ui/SignatureUpload.jsx';
 import { currency, dateTimeLabel } from '../utils/format.js';
 import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../utils/dates.js';
 import { reportForPage } from '../utils/reportFields.js';
-import { roleLabel } from '../utils/access.js';
+import { canAccessPermission, roleLabel, rolesForUser } from '../utils/access.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 
 function newIdempotencyKey() {
@@ -212,9 +212,12 @@ export default function RfqsPage({
   const [committeeBusy, setCommitteeBusy] = useState(false);
   const [selectedRfqIds, setSelectedRfqIds] = useState([]);
   const [statusFilter, setStatusFilter] = useState(query.status || '');
-  const canAward = ['admin', 'committee'].includes(user.role);
-  const canSendToCommittee = ['admin', 'procurement'].includes(user.role);
-  const canCreateRfq = ['admin', 'procurement'].includes(user.role);
+  const assignedRoles = rolesForUser(user);
+  const canAward = assignedRoles.some((role) => ['admin', 'committee'].includes(role))
+    && canAccessPermission(user, 'review', 'Quotation');
+  const canSendToCommittee = assignedRoles.some((role) => ['admin', 'procurement'].includes(role))
+    && canAccessPermission(user, 'manage', 'RFQ');
+  const canCreateRfq = canAccessPermission(user, 'manage', 'RFQ');
 
   useEffect(() => {
     setStatusFilter(query.status || '');

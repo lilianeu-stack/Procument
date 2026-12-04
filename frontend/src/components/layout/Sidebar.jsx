@@ -1,12 +1,14 @@
 import {
-  Activity, ArrowDownToLine, Bell, Boxes, ChevronLeft, ChevronRight,
-  FileText, Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, ShoppingCart, Truck, UserRound, Users
+  Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, ChevronLeft, ChevronRight,
+  ClipboardCheck, ClipboardList, FileBarChart, FileText, History, Inbox, KeyRound,
+  LayoutDashboard, Mail, MessageSquare, PackageCheck, PackagePlus, PackageSearch, ShoppingCart,
+  Truck, UserRound, Users, Wallet
 } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
-  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
+  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser, workspacePageGroupsForUser
 } from '../../utils/access.js';
 
 const groups = [
@@ -35,7 +37,57 @@ const groups = [
   ] }
 ];
 
+const pageIcons = {
+  'Supervisor Dashboard': LayoutDashboard,
+  'Department Overview': Building2,
+  'My Department': Building2,
+  Requesters: Users,
+  'Procurement Requests': ClipboardList,
+  Approvals: ClipboardCheck,
+  'Stock Overview': Boxes,
+  'Requester Dashboard': LayoutDashboard,
+  'My Procurement Requests': ClipboardList,
+  'My Request History': History,
+  'Create Purchase Request': ClipboardList,
+  Dashboard: LayoutDashboard,
+  'Requests from Supervisors': ClipboardCheck,
+  'Stock In': PackagePlus,
+  'Stock Out': PackageCheck,
+  'Display before delivery': PackageCheck,
+  'Bin Card': PackageSearch,
+  'Inventory Reports': FileBarChart,
+  'Finance Dashboard': LayoutDashboard,
+  'Payment Requests': Wallet,
+  'All Documents': Archive,
+  'HOD Dashboard': LayoutDashboard,
+  'Petty Cash Dashboard': LayoutDashboard,
+  Instructions: Wallet,
+  'Payment Records': FileText,
+  Ledger: FileText
+};
+
 export default function Sidebar({ user, page, counts = {}, open, collapsed, onNavigate, onClose, onToggleCollapse }) {
+  const existingPages = new Set(groups.flatMap((group) => group.links.map((link) => link.name)));
+  const additionalGroups = workspacePageGroupsForUser(user).map((group) => ({
+    section: group.section,
+    links: group.pages.filter((name) => !existingPages.has(name))
+      .map((name) => ({ name, icon: pageIcons[name] || LayoutDashboard }))
+  })).filter((group) => group.links.length);
+  const isMultiRole = rolesForUser(user).length > 1;
+  const navigationGroups = isMultiRole
+    ? [{
+        section: 'WORKSPACE',
+        links: [...groups.flatMap((group) => group.links), ...additionalGroups.flatMap((group) => group.links)]
+          .filter(({ name }, index, links) =>
+            name !== 'Overview'
+            && !['Supervisor Dashboard', 'Requester Dashboard', 'Finance Dashboard', 'HOD Dashboard', 'Petty Cash Dashboard'].includes(name)
+            && canAccessPage(user, name)
+            && links.findIndex((link) => link.name === name) === index
+          )
+          .concat(canAccessPage(user, 'Dashboard') ? [{ name: 'Dashboard', icon: LayoutDashboard }] : [])
+      }]
+    : [...groups, ...additionalGroups];
+
   return <>
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-brand bg-white pb-4 pt-5 shadow-dashboard transition-transform ${collapsed ? 'px-4 lg:w-20 lg:px-2' : 'px-4'} lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
       <div className={`mb-5 flex items-center border-b border-subtle pb-5 ${collapsed ? 'flex-col gap-3' : 'justify-between px-2'}`}>
@@ -47,10 +99,9 @@ export default function Sidebar({ user, page, counts = {}, open, collapsed, onNa
         <button type="button" className="grid h-9 w-9 place-items-center rounded-lg text-black transition-colors hover:bg-accent-tint hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus lg:hidden" onClick={onClose} aria-label="Close navigation">×</button>
       </div>
       <nav aria-label="Main navigation" className="scrollbar-hide flex-1 space-y-6 overflow-y-auto px-1">
-        {groups.map((group) => {
+        {navigationGroups.map((group) => {
           const links = group.links.filter(({ name }) =>
-            !(user.role === 'procurement' && name === 'Goods receipts') &&
-            canAccessPage(user.role, name)
+            canAccessPage(user, name)
           );
           if (!links.length) return null;
           return <div key={group.section}>

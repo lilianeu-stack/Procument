@@ -4,6 +4,7 @@ import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/u
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel } from '../utils/format.js';
+import { canAccessPermission, rolesForUser } from '../utils/access.js';
 
 const newRequestButtonClass = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-black bg-reference px-4 py-2.5 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2';
 const approveButtonClass = 'inline-flex min-h-8 items-center justify-center rounded-lg border border-black bg-reference px-3 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
@@ -30,8 +31,10 @@ function StoreRequestForm({ items, onClose, onSubmit }) {
 export default function StoreRequestsPage({ requests, items, user, onCreate, onDecision, onIssue }) {
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
-  const canDecide = user.role === 'admin';
-  const storekeeper = ['admin', 'storekeeper'].includes(user.role);
+  const assignedRoles = rolesForUser(user);
+  const canDecide = assignedRoles.includes('admin') && canAccessPermission(user, 'manage', 'Inventory');
+  const storekeeper = assignedRoles.some((role) => ['admin', 'storekeeper'].includes(role))
+    && canAccessPermission(user, 'manage', 'Inventory');
 
   async function act(action) {
     try { await action(); setError(''); }

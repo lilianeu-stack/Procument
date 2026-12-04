@@ -10,7 +10,7 @@ import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 // removed so no active button can open it.
 export default function RequisitionsPage({ page, requisitions, user, search, onDecision }) {
   const [error, setError] = useState('');
-  const approver = canAccessPage(user.role, 'Approvals');
+  const approver = canAccessPage(user, 'Approvals');
   const visible = requisitions
     .filter((request) => page !== 'Approvals' || request.status === 'Pending')
     .filter((request) => `${request.reference} ${requisitionDisplayReference(request)} ${request.requester} ${request.department} ${request.supervisorName} ${request.supervisorDecision} ${request.status}`

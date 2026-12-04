@@ -313,7 +313,7 @@ test('Procurement dashboard hides the requested status cards only for Procuremen
   ]) {
     assert.match(overview, new RegExp(`'${label}'`));
   }
-  assert.match(overview, /role === 'procurement'/);
+  assert.match(overview, /rolesForUser\(user\)\.includes\('procurement'\) && !rolesForUser\(user\)\.includes\('admin'\)/);
   assert.match(overview, /section\.metrics\.filter\(\(metric\) => !PROCUREMENT_HIDDEN_METRICS\.has\(metric\.label\)\)/);
 });
 
@@ -339,8 +339,8 @@ test('Stock overview hides its page header and has no Record receipt button', ()
 
 test('Procurement sidebar hides Goods receipts without hiding it for other roles', () => {
   const sidebar = source('../src/components/layout/Sidebar.jsx');
-  assert.match(sidebar, /user\.role === 'procurement' && name === 'Goods receipts'/);
-  assert.match(sidebar, /canAccessPage\(user\.role, name\)/);
+  assert.doesNotMatch(sidebar, /user\.role === 'procurement' && name === 'Goods receipts'/);
+  assert.match(sidebar, /canAccessPage\(user, name\)/);
 });
 
 test('Invoices is absent from the shared sidebar for all roles', () => {

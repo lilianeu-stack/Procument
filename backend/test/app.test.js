@@ -111,6 +111,8 @@ async function createUser(name, email, role, departmentId, active = true) {
     'INSERT INTO users (name, email, password_hash, role, department_id, active) VALUES (?, ?, ?, ?, ?, ?)',
     [name, email, passwordHash, role, departmentId, active]
   );
+  const [[roleRow]] = await pool.execute('SELECT id FROM roles WHERE slug = ? LIMIT 1', [role]);
+  await pool.execute('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [result.insertId, roleRow.id]);
   createdUserIds.push(Number(result.insertId));
   return { id: Number(result.insertId), name, email, role, departmentId, active };
 }
@@ -522,13 +524,11 @@ test('legacy Stock Keeper role cannot be newly assigned to an account', async ()
   }
 });
 
-test('Auditor accounts require a leaf department and can only read audit logs', async () => {
+test('Auditor accounts require a department and can only read audit logs', async () => {
   const listed = await request('/admin/departments', { user: admin });
   assert.equal(listed.response.status, 200, listed.data.message);
   const finance = listed.data.departments.find((department) => department.name === 'Finance');
-  const stores = listed.data.departments.find((department) => department.name === 'Stores');
   assert.ok(finance);
-  assert.ok(stores);
 
   const email = `qa.auditor.${Date.now()}@example.org`;
   const payload = { name: 'QA Auditor', email, password: PASSWORD, role: 'auditor' };
@@ -536,17 +536,12 @@ test('Auditor accounts require a leaf department and can only read audit logs', 
   assert.equal(missingDepartment.response.status, 400);
   assert.match(missingDepartment.data.message, /Auditor.*Department/i);
 
-  const parentDepartment = await request('/admin/users', {
-    method: 'POST', user: admin, body: { ...payload, departmentId: finance.id }
-  });
-  assert.equal(parentDepartment.response.status, 400);
-  assert.match(parentDepartment.data.message, /choose a subdepartment/i);
-
   const created = await request('/admin/users', {
-    method: 'POST', user: admin, body: { ...payload, departmentId: stores.id }
+    method: 'POST', user: admin, body: { ...payload, departmentId: finance.id }
   });
   assert.equal(created.response.status, 201, created.data.message);
   createdUserIds.push(created.data.id);
+  assert.equal(created.data.departmentId, finance.id);
 
   const auditor = { id: created.data.id };
   const logs = await request('/auditor/audit-logs', { user: auditor });
@@ -858,7 +853,7 @@ test('Approver accounts sign in to the Head of Department portal only', async ()
     const data = await request(path, { user: result.user });
     assert.equal(data.response.status, 200, `${path}: ${data.data.message || data.response.statusText}`);
   }
-  for (const path of ['/dashboard', '/purchase-orders', '/store-requests']) {
+  for (const path of ['/dashboard', '/requisitions', '/purchase-orders', '/store-requests']) {
     assert.equal((await request(path, { user: result.user })).response.status, 403, `${path} must remain restricted.`);
   }
   for (const path of ['/purchase-orders/1/decision', '/store-requests/1/decision']) {
@@ -867,18 +862,78 @@ test('Approver accounts sign in to the Head of Department portal only', async ()
   }
 });
 
+test('global requisition listings require the Procurement-specific permission', async () => {
+  const administratorList = await request('/requisitions', { user: admin });
+  const procurementList = await request('/requisitions', { user: users.procurement });
+  assert.equal(administratorList.response.status, 200);
+  assert.equal(procurementList.response.status, 200);
+  assert.equal((await request('/requisitions', { user: users.requesterA })).response.status, 403);
+  assert.equal((await request('/requisitions', { user: users.legacy })).response.status, 403);
+});
+
+test('creating a multi-role account combines its assigned role permissions without a portal choice', async () => {
+  const stamp = Date.now();
+  const [[pettyCashRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'petty_cash'");
+  const [[paymentPermission]] = await pool.execute("SELECT id FROM permissions WHERE action_slug = 'read_payments'");
+  const [existingGrant] = await pool.execute(
+    'SELECT 1 FROM role_permissions WHERE role_id = ? AND permission_id = ?',
+    [pettyCashRole.id, paymentPermission.id]
+  );
+  if (!existingGrant.length) {
+    await pool.execute(
+      'INSERT INTO role_permissions (role_id, permission_id, granted_by) VALUES (?, ?, ?)',
+      [pettyCashRole.id, paymentPermission.id, admin.id]
+    );
+  }
+  try {
+    const created = await request('/admin/users', {
+      method: 'POST',
+      user: admin,
+      body: {
+        name: 'QA Multi Role User',
+        email: `qa.multi.role.${stamp}@example.org`,
+        password: PASSWORD,
+        departmentId: departments.a.id,
+        roleSlugs: ['petty_cash', 'procurement']
+      }
+    });
+    assert.equal(created.response.status, 201, created.data.message);
+    createdUserIds.push(Number(created.data.id));
+    assert.equal(created.data.role, 'petty_cash');
+    assert.deepEqual(created.data.roleSlugs, ['petty_cash', 'procurement']);
+
+    const identity = await request('/auth/me', { user: { id: created.data.id } });
+    assert.equal(identity.response.status, 200);
+    assert.ok(identity.data.user.roles.includes('petty_cash'));
+    assert.ok(identity.data.user.roles.includes('procurement'));
+    assert.ok(identity.data.user.permissions.some(({ actionSlug }) => actionSlug === 'read_payments'));
+    assert.ok(identity.data.user.permissions.some(({ actionSlug }) => actionSlug === 'manage_invoices'));
+    assert.equal((await request('/payments/petty-cash/summary', { user: { id: created.data.id } })).response.status, 200);
+    assert.equal((await request('/invoices', { user: { id: created.data.id } })).response.status, 200);
+  } finally {
+    if (!existingGrant.length) {
+      await pool.execute(
+        'DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ?',
+        [pettyCashRole.id, paymentPermission.id]
+      );
+    }
+  }
+});
+
 test('Approver is the only department approval role and cannot be used for PO approvals', async () => {
   const [rows] = await pool.execute(
-    `SELECT r.slug, r.name, p.action_slug AS actionSlug
+    `SELECT r.slug, r.name, p.action_slug AS actionSlug, rp.granted_by AS grantedBy
        FROM roles r
        LEFT JOIN role_permissions rp ON rp.role_id = r.id
        LEFT JOIN permissions p ON p.id = rp.permission_id
-      WHERE r.slug IN ('approver', 'head_of_department')
+      WHERE r.slug IN ('approver', 'head_of_department', 'admin', 'procurement')
       ORDER BY r.slug, p.action_slug`
   );
   assert.ok(rows.some((row) => row.slug === 'approver' && row.name === 'Approver'));
   assert.ok(rows.every((row) => row.slug !== 'head_of_department'));
   assert.ok(!rows.some((row) => row.slug === 'approver' && row.actionSlug === 'manage_purchase_orders'));
+  assert.ok(!rows.some((row) => row.slug === 'procurement'
+    && row.actionSlug === 'review_requisitions' && row.grantedBy === null));
 
   const [[roleColumn]] = await pool.execute(
     `SELECT COLUMN_TYPE AS columnType FROM information_schema.COLUMNS
@@ -959,40 +1014,60 @@ test('administrator can manage roles and permissions which apply on the next req
       body: {
         name: testRoleName,
         description: 'Temporary integration test role',
-        permissionSlugs: [testPermissionSlug]
+        permissionSlugs: [testPermissionSlug, 'manage_settings']
       }
     });
     assert.equal(newRole.response.status, 201, newRole.data.message);
     createdRole = newRole.data;
     assert.equal(createdRole.slug, testRoleSlug);
-    assert.deepEqual(createdRole.permissionSlugs, [testPermissionSlug]);
+    assert.deepEqual(
+      [...createdRole.permissionSlugs].sort(),
+      [testPermissionSlug, 'manage_settings'].sort()
+    );
 
     const assignedToRole = await request(`/admin/rbac/roles/${testRoleSlug}/permissions`, {
       method: 'PUT', user: admin,
-      body: { permissionSlugs: [testPermissionSlug] }
+      body: { permissionSlugs: [testPermissionSlug, 'manage_settings'] }
     });
     assert.equal(assignedToRole.response.status, 200, assignedToRole.data.message);
 
-    const assignedToUser = await request(`/admin/rbac/users/${users.requesterA.id}/roles`, {
+    const assignedToUser = await request(`/admin/rbac/users/${users.procurement.id}/roles`, {
       method: 'PUT', user: admin,
-      body: { roleSlugs: ['requestor', testRoleSlug] }
+      body: { roleSlugs: ['procurement', testRoleSlug] }
     });
     assert.equal(assignedToUser.response.status, 200, assignedToUser.data.message);
-    const refreshed = await request('/auth/me', { user: users.requesterA });
+    const refreshed = await request('/auth/me', { user: users.procurement });
     assert.equal(refreshed.response.status, 200);
     assert.ok(refreshed.data.user.roles.includes(testRoleSlug));
-    assert.ok(refreshed.data.user.roles.includes('requestor'));
+    assert.ok(refreshed.data.user.roles.includes('procurement'));
     assert.equal(refreshed.data.user.permissions.some((permission) => permission.actionSlug === testPermissionSlug), true);
+    assert.equal((await request('/admin/settings', { user: users.procurement })).response.status, 200);
+
+    const onlyCustomRole = await request(`/admin/rbac/users/${users.procurement.id}/roles`, {
+      method: 'PUT', user: admin,
+      body: { roleSlugs: [testRoleSlug] }
+    });
+    assert.equal(onlyCustomRole.response.status, 200, onlyCustomRole.data.message);
+    const roleRemoved = await request('/auth/me', { user: users.procurement });
+    assert.ok(roleRemoved.data.user.roles.includes(testRoleSlug));
+    assert.equal(roleRemoved.data.user.roles.includes('procurement'), false);
+    assert.equal((await request('/admin/settings', { user: users.procurement })).response.status, 200);
+    assert.equal((await request('/procurement/departments', { user: users.procurement })).response.status, 403);
 
     const updated = await request(`/admin/rbac/permissions/${createdPermission.id}`, {
       method: 'PATCH', user: admin,
       body: { action: 'update', subject: 'TestRecord', ownUserOnly: true }
     });
     assert.equal(updated.response.status, 200, updated.data.message);
-    const updatedAuth = await request('/auth/me', { user: users.requesterA });
+    const updatedAuth = await request('/auth/me', { user: users.procurement });
     const effectivePermission = updatedAuth.data.user.permissions.find((permission) => permission.actionSlug === testPermissionSlug);
     assert.equal(effectivePermission.action, 'update');
     assert.equal(effectivePermission.ownUserOnly, true);
+
+    await request(`/admin/rbac/roles/${testRoleSlug}/permissions`, {
+      method: 'PUT', user: admin, body: { permissionSlugs: [testPermissionSlug] }
+    });
+    assert.equal((await request('/admin/settings', { user: users.procurement })).response.status, 403);
 
     const deleted = await request(`/admin/rbac/permissions/${createdPermission.id}`, {
       method: 'DELETE', user: admin
@@ -1000,8 +1075,8 @@ test('administrator can manage roles and permissions which apply on the next req
     assert.equal(deleted.response.status, 200, deleted.data.message);
     createdPermission = null;
   } finally {
-    await request(`/admin/rbac/users/${users.requesterA.id}/roles`, {
-      method: 'PUT', user: admin, body: { roleSlugs: ['requestor'] }
+    await request(`/admin/rbac/users/${users.procurement.id}/roles`, {
+      method: 'PUT', user: admin, body: { roleSlugs: ['procurement'] }
     });
     if (createdPermission) {
       await request(`/admin/rbac/permissions/${createdPermission.id}`, { method: 'DELETE', user: admin });

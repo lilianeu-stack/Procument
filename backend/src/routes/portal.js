@@ -173,7 +173,10 @@ async function assignedDepartment(req, res) {
   const [rows] = await pool.execute(
     `SELECT d.id, d.name, d.description,
       (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id) AS userCount,
-      (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.role = 'requestor' AND u.active = TRUE) AS requesterCount
+      (SELECT COUNT(*) FROM users u
+        JOIN user_roles ur ON ur.user_id = u.id
+        JOIN roles rr ON rr.id = ur.role_id
+       WHERE u.department_id = d.id AND rr.slug = 'requestor' AND u.active = TRUE) AS requesterCount
      FROM departments d WHERE d.id = ? LIMIT 1`,
     [departmentId]
   );
@@ -186,9 +189,11 @@ async function assignedDepartment(req, res) {
 
 async function activeSupervisor(connection, departmentId) {
   const [rows] = await connection.execute(
-    `SELECT id, name, email FROM users
-      WHERE role = 'supervisor' AND active = TRUE AND department_id = ?
-      ORDER BY id LIMIT 1`,
+    `SELECT u.id, u.name, u.email FROM users u
+      JOIN user_roles ur ON ur.user_id = u.id
+      JOIN roles r ON r.id = ur.role_id
+      WHERE r.slug = 'supervisor' AND u.active = TRUE AND u.department_id = ?
+      ORDER BY u.id LIMIT 1`,
     [departmentId]
   );
   return rows[0] || null;
@@ -201,7 +206,9 @@ async function activeHod(connection, departmentId) {
   const [rows] = await connection.execute(
     `SELECT u.id, u.name, u.email
        FROM users u
-      WHERE u.role = 'approver' AND u.active = TRUE
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles role ON role.id = ur.role_id
+      WHERE role.slug = 'approver' AND u.active = TRUE
         AND (
           u.department_id = ?
           OR EXISTS (
@@ -233,7 +240,10 @@ async function hodDepartments(userId, primaryDepartmentId) {
 
 async function notifyFinance(connection, title, body, link) {
   const [users] = await connection.execute(
-    "SELECT id FROM users WHERE active = TRUE AND role = 'finance'"
+    `SELECT DISTINCT u.id FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles r ON r.id = ur.role_id
+      WHERE u.active = TRUE AND r.slug = 'finance'`
   );
   for (const user of users) {
     await createNotification(connection, user.id, title, body, link, 'finance_request');
@@ -244,7 +254,10 @@ async function notifyRoles(connection, roles, title, body, link) {
   if (!roles.length) return;
   const placeholders = roles.map(() => '?').join(',');
   const [users] = await connection.execute(
-    `SELECT id FROM users WHERE active = TRUE AND role IN (${placeholders})`,
+    `SELECT DISTINCT u.id FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles r ON r.id = ur.role_id
+      WHERE u.active = TRUE AND r.slug IN (${placeholders})`,
     roles
   );
   for (const user of users) await createNotification(connection, user.id, title, body, link);
@@ -336,27 +349,37 @@ function mapRequisition(row) {
   };
 }
 
-async function loadRequisition(connection, id, req) {
+async function loadRequisition(connection, id, req, accessRole = null) {
   let where = 'WHERE r.id = ?';
   const params = [id];
-  if (req.user.role === 'requestor') {
-    where += ' AND r.requester_id = ?';
-    params.push(req.user.id);
-  } else if (req.user.role === 'supervisor') {
-    where += ' AND r.department_id = ?';
-    params.push(parseId(req.user.departmentId) || 0);
-  } else if (req.user.role === 'approver') {
-    // A Head of Department is scoped to the Department on their account plus
-    // any explicit multi-Department assignment. The check is repeated in every
-    // HOD query so a direct URL cannot widen access.
-    where += ` AND (r.department_id = ? OR EXISTS (
-      SELECT 1 FROM hod_department_assignments hda
-      WHERE hda.user_id = ? AND hda.department_id = r.department_id
-    ))`;
-    params.push(parseId(req.user.departmentId) || 0, req.user.id);
-  } else if (req.user.role === 'finance') {
-    // Finance only ever sees requests explicitly routed to Finance by a HOD.
-    where += " AND r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL";
+  const roles = accessRole ? new Set([accessRole]) : new Set(
+    Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+  );
+  if (!roles.has('admin')) {
+    const scopes = [];
+    if (roles.has('requestor')) {
+      scopes.push('r.requester_id = ?');
+      params.push(req.user.id);
+    }
+    if (roles.has('supervisor')) {
+      scopes.push('r.department_id = ?');
+      params.push(parseId(req.user.departmentId) || 0);
+    }
+    if (roles.has('approver')) {
+      scopes.push(`(r.department_id = ? OR EXISTS (
+        SELECT 1 FROM hod_department_assignments hda
+        WHERE hda.user_id = ? AND hda.department_id = r.department_id
+      ))`);
+      params.push(parseId(req.user.departmentId) || 0, req.user.id);
+    }
+    if (roles.has('finance')) {
+      scopes.push("(r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL)");
+    }
+    if (scopes.length) {
+      where += ` AND (${scopes.join(' OR ')})`;
+    } else {
+      where += ' AND 1 = 0';
+    }
   }
   const [rows] = await connection.execute(requisitionQuery(where), params);
   if (!rows[0]) throw httpError(404, 'Request not found or you do not have access to it.');
@@ -660,7 +683,10 @@ router.get('/supervisor/requesters', allowRoles('supervisor'), async (req, res, 
     const [requesters] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.phone, u.active, u.created_at AS createdAt,
         (SELECT COUNT(*) FROM requisitions r WHERE r.requester_id = u.id) AS requestCount
-       FROM users u WHERE u.department_id = ? AND u.role = 'requestor' AND u.active = TRUE
+       FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles role ON role.id = ur.role_id
+       WHERE u.department_id = ? AND role.slug = 'requestor' AND u.active = TRUE
        ORDER BY u.name, u.id`,
       [department.id]
     );
@@ -674,6 +700,8 @@ router.get('/supervisor/department-users', allowRoles('supervisor'), async (req,
     if (!department) return;
     const [users] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at AS createdAt,
+        (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
+           FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roleSlugs,
         (SELECT COUNT(*) FROM requisitions r WHERE r.requester_id = u.id) AS requestCount
        FROM users u WHERE u.department_id = ? AND u.active = TRUE
        ORDER BY FIELD(u.role, 'supervisor', 'requestor', 'storekeeper', 'approver', 'procurement', 'finance', 'committee', 'admin'), u.name, u.id`,
@@ -776,7 +804,7 @@ function getRequisitionDetail(role) {
       const department = await assignedDepartment(req, res);
       if (!department) return;
       return await transaction(async (connection) => {
-        const requisition = await loadRequisition(connection, id, { ...req, user: { ...req.user, role } });
+        const requisition = await loadRequisition(connection, id, req, role);
         const parts = await loadRequisitionParts(connection, id);
         const routingStock = role === 'supervisor'
           ? await loadRoutingStock(connection, id, requisition.departmentId)
@@ -832,7 +860,7 @@ router.post('/requester/requisitions', allowRoles('requestor'), async (req, res,
       await saveAttachments(connection, 'requisition_attachments', 'requisition_id', requisitionId, req.user.id, attachments);
       await recordActivity(connection, requisitionId, req.user.id, 'created', { action, itemCount: items.length });
       if (action === 'submit') {
-        const created = await loadRequisition(connection, requisitionId, req);
+        const created = await loadRequisition(connection, requisitionId, req, 'requestor');
         const submitted = await submitRequisition(connection, created, req);
         return { status: 201, body: submitted };
       }
@@ -859,7 +887,7 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor'), async (req,
     const department = await assignedDepartment(req, res);
     if (!department) return;
     return await transaction(async (connection) => {
-      const existing = await loadRequisition(connection, id, req);
+      const existing = await loadRequisition(connection, id, req, 'requestor');
       if (existing.status !== REQUISITION_STATUS.DRAFT) {
         throw httpError(409, 'Only draft requests can be edited.');
       }
@@ -920,7 +948,7 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor'), async (req,
         [id, ...keptIds]
       );
 
-      const updated = await loadRequisition(connection, id, req);
+      const updated = await loadRequisition(connection, id, req, 'requestor');
       return {
         body: {
           id,
@@ -940,7 +968,7 @@ router.post('/requester/requisitions/:id/submit', allowRoles('requestor'), async
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   try {
     return await transaction(async (connection) => {
-      const requisition = await loadRequisition(connection, id, req);
+      const requisition = await loadRequisition(connection, id, req, 'requestor');
       return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments)) };
     }, res, next);
   } catch (error) { return next(error); }
@@ -951,7 +979,7 @@ router.post('/requester/requisitions/:id/resubmit', allowRoles('requestor'), asy
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   try {
     return await transaction(async (connection) => {
-      const requisition = await loadRequisition(connection, id, req);
+      const requisition = await loadRequisition(connection, id, req, 'requestor');
       if (![REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD].includes(requisition.status)) {
         throw httpError(409, 'This request is not waiting for additional information.');
       }
@@ -1055,8 +1083,10 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         throw httpError(403, 'Only the Supervisor assigned to this request can forward it.');
       }
       const [supervisors] = await connection.execute(
-        `SELECT id FROM users
-          WHERE id = ? AND role = 'supervisor' AND active = TRUE AND department_id = ? LIMIT 1`,
+        `SELECT u.id FROM users u
+          JOIN user_roles ur ON ur.user_id = u.id
+          JOIN roles role ON role.id = ur.role_id
+          WHERE u.id = ? AND role.slug = 'supervisor' AND u.active = TRUE AND u.department_id = ? LIMIT 1`,
         [req.user.id, department.id]
       );
       if (!supervisors.length) throw httpError(403, 'Your Supervisor assignment is no longer active.');
@@ -1336,7 +1366,7 @@ router.get('/hod/requisitions/:id', allowRoles('approver'), async (req, res, nex
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   try {
     return await transaction(async (connection) => {
-      const requisition = await loadRequisition(connection, id, req);
+      const requisition = await loadRequisition(connection, id, req, 'approver');
       const parts = await loadRequisitionParts(connection, id);
       const routing = await loadRoutingHistory(
         connection, id, requisition.routingDestination, requisition.routingComments,
@@ -1604,7 +1634,7 @@ router.get('/finance/requisitions/:id', allowRoles('finance'), async (req, res, 
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   try {
     return await transaction(async (connection) => {
-      const requisition = await loadRequisition(connection, id, req);
+      const requisition = await loadRequisition(connection, id, req, 'finance');
       const parts = await loadRequisitionParts(connection, id);
       return { body: { requisition: { ...requisition, ...parts } } };
     }, res, next);
@@ -1695,19 +1725,34 @@ router.get('/requisitions/:id/attachments/:attachmentId', allowRoles('requestor'
 function otherParty(req, otherId) {
   const id = parseId(otherId);
   if (!id) throw httpError(400, 'Invalid conversation participant.');
+  if (id === Number(req.user.id)) throw httpError(400, 'You cannot start a conversation with your own account.');
   const departmentId = parseId(req.user.departmentId);
   if (!departmentId) throw httpError(403, 'Your account is not assigned to a Department.');
-  const expectedRole = req.user.role === 'requestor' ? 'supervisor' : 'requestor';
-  if (!['supervisor', 'requestor'].includes(req.user.role)) throw httpError(403, 'This messaging area is not available to your role.');
-  return { id, departmentId, expectedRole };
+  const roles = new Set(
+    Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+  );
+  const expectedRoles = [];
+  if (roles.has('requestor')) expectedRoles.push('supervisor');
+  if (roles.has('supervisor')) expectedRoles.push('requestor');
+  if (!expectedRoles.length) throw httpError(403, 'This messaging area is not available to your role.');
+  return { id, departmentId, expectedRoles };
 }
 
 async function validateConversation(req, otherId) {
   const party = otherParty(req, otherId);
+  const placeholders = party.expectedRoles.map(() => '?').join(',');
   const [rows] = await pool.execute(
-    `SELECT id, name, email FROM users
-      WHERE id = ? AND department_id = ? AND role = ? AND active = TRUE LIMIT 1`,
-    [party.id, party.departmentId, party.expectedRole]
+    `SELECT u.id, u.name, u.email,
+        (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
+           FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roleSlugs
+       FROM users u
+      WHERE u.id = ? AND u.department_id = ? AND u.active = TRUE
+        AND EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = u.id AND r.slug IN (${placeholders})
+        )
+      LIMIT 1`,
+    [party.id, party.departmentId, ...party.expectedRoles]
   );
   if (!rows[0]) throw httpError(403, 'You can only communicate with your authorized Department contact.');
   return rows[0];
@@ -1753,7 +1798,13 @@ router.get('/messages/conversations', allowRoles('supervisor', 'requestor'), asy
   try {
     const department = await assignedDepartment(req, res);
     if (!department) return;
-    const isSupervisor = req.user.role === 'supervisor';
+    const assignedRoles = new Set(
+      Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+    );
+    const expectedRoles = [];
+    if (assignedRoles.has('supervisor')) expectedRoles.push('requestor');
+    if (assignedRoles.has('requestor')) expectedRoles.push('supervisor');
+    const rolePlaceholders = expectedRoles.map(() => '?').join(',');
     const [people] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.profile_photo AS photo,
         (SELECT COUNT(*) FROM message_recipients mr
@@ -1774,9 +1825,12 @@ router.get('/messages/conversations', allowRoles('supervisor', 'requestor'), asy
          ORDER BY m.created_at DESC, m.id DESC LIMIT 1
        )
        LEFT JOIN requisitions rr ON rr.id = last.requisition_id
-       WHERE u.department_id = ? AND u.role = ? AND u.active = TRUE
+       WHERE u.department_id = ? AND u.id <> ? AND EXISTS (
+         SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+         WHERE ur.user_id = u.id AND role.slug IN (${rolePlaceholders}))
+         AND u.active = TRUE
        ORDER BY last.created_at DESC, u.name`,
-      [req.user.id, department.id, req.user.id, req.user.id, department.id, isSupervisor ? 'requestor' : 'supervisor']
+      [req.user.id, department.id, req.user.id, req.user.id, department.id, req.user.id, ...expectedRoles]
     );
     const [announcements] = await pool.execute(
       `SELECT m.id, m.body, m.created_at AS createdAt, m.is_announcement AS isAnnouncement,
@@ -1833,7 +1887,10 @@ router.post('/messages', allowRoles('supervisor', 'requestor'), async (req, res,
     const attachments = parseAttachments(req.body.attachments);
     if (!body && !attachments.length) return res.status(400).json({ message: 'Write a message or attach a document.' });
     const isAnnouncement = req.body.announcement === true || req.body.announcement === 'true';
-    if (isAnnouncement && req.user.role !== 'supervisor') {
+    const assignedRoles = new Set(
+      Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+    );
+    if (isAnnouncement && !assignedRoles.has('supervisor')) {
       return res.status(403).json({ message: 'Only Supervisors can send Department announcements.' });
     }
     let participant = null;
@@ -1842,9 +1899,20 @@ router.post('/messages', allowRoles('supervisor', 'requestor'), async (req, res,
     if (req.body.requisitionId) {
       requisitionId = parseId(req.body.requisitionId);
       if (!requisitionId) return res.status(400).json({ message: 'Invalid request reference.' });
-      const where = req.user.role === 'requestor' ? 'id = ? AND requester_id = ?' : 'id = ? AND department_id = ?';
-      const [requests] = await pool.execute(`SELECT id, reference FROM requisitions WHERE ${where} LIMIT 1`,
-        [requisitionId, req.user.role === 'requestor' ? req.user.id : department.id]);
+      const requestScopes = [];
+      const requestParams = [requisitionId];
+      if (assignedRoles.has('requestor')) {
+        requestScopes.push('requester_id = ?');
+        requestParams.push(req.user.id);
+      }
+      if (assignedRoles.has('supervisor')) {
+        requestScopes.push('department_id = ?');
+        requestParams.push(department.id);
+      }
+      const [requests] = await pool.execute(
+        `SELECT id, reference FROM requisitions WHERE id = ? AND (${requestScopes.join(' OR ')}) LIMIT 1`,
+        requestParams
+      );
       if (!requests.length) return res.status(403).json({ message: 'The message must relate to one of your authorized requests.' });
     }
     return await transaction(async (connection) => {
@@ -1857,8 +1925,11 @@ router.post('/messages', allowRoles('supervisor', 'requestor'), async (req, res,
       let recipients = [];
       if (isAnnouncement) {
         const [rows] = await connection.execute(
-          `SELECT id FROM users WHERE department_id = ? AND role = 'requestor' AND active = TRUE`,
-          [department.id]
+          `SELECT u.id FROM users u
+            JOIN user_roles ur ON ur.user_id = u.id
+            JOIN roles role ON role.id = ur.role_id
+            WHERE u.department_id = ? AND u.id <> ? AND role.slug = 'requestor' AND u.active = TRUE`,
+          [department.id, req.user.id]
         );
         recipients = rows.map((row) => row.id);
       } else {
@@ -1870,9 +1941,11 @@ router.post('/messages', allowRoles('supervisor', 'requestor'), async (req, res,
       await saveAttachments(connection, 'message_attachments', 'message_id', messageId, req.user.id, attachments);
       await writeAudit(connection, req.user.id, isAnnouncement ? 'department_announcement' : 'message_sent',
         'message', messageId, { departmentId: department.id, recipientCount: recipients.length, requisitionId });
+      const recipientRoles = new Set(String(participant?.roleSlugs || '').split(',').filter(Boolean));
+      const recipientPortal = recipientRoles.has('supervisor') ? 'supervisor' : 'requester';
       const link = isAnnouncement
         ? `#/requester/Messages?message=${messageId}`
-        : `#/${req.user.role === 'requestor' ? 'supervisor/Department%20Messages' : 'requester/Messages'}?userId=${req.user.id}&request=${requisitionId || ''}&message=${messageId}`;
+        : `#/${recipientPortal}/${recipientPortal === 'supervisor' ? 'Department%20Messages' : 'Messages'}?userId=${req.user.id}&request=${requisitionId || ''}&message=${messageId}`;
       for (const userId of recipients) {
         await createNotification(connection, userId, isAnnouncement ? 'Department announcement' : 'New message',
           `${req.user.name}: ${body || 'A document was attached.'}`, link, 'message');
@@ -1919,9 +1992,12 @@ router.get('/messages/attachments/:attachmentId', allowRoles('supervisor', 'requ
       'SELECT user_id FROM message_recipients WHERE message_id = (SELECT message_id FROM message_attachments WHERE id = ?)',
       [attachmentId]
     );
+    const assignedRoles = new Set(
+      Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+    );
     const allowed = attachment.senderId === req.user.id
       || readers.some((reader) => reader.user_id === req.user.id)
-      || (req.user.role === 'supervisor' && attachment.departmentId === parseId(req.user.departmentId));
+      || (assignedRoles.has('supervisor') && attachment.departmentId === parseId(req.user.departmentId));
     if (!allowed) return res.status(403).json({ message: 'You do not have access to this attachment.' });
     res.setHeader('Content-Type', attachment.mimeType);
     res.setHeader('Content-Disposition', `attachment; filename="${String(attachment.fileName).replace(/["\r\n]/g, '_')}"`);

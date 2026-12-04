@@ -14,6 +14,7 @@ let departmentId;
 let requisitionId;
 const userIds = [];
 const paymentRequestIds = [];
+const temporaryRolePermissions = [];
 
 async function freePort() {
   return new Promise((resolve, reject) => {
@@ -50,6 +51,8 @@ async function createUser(name, role) {
      VALUES (?, ?, ?, ?, ?, TRUE)`,
     [name, email, passwordHash, role, departmentId]
   );
+  const [[roleRow]] = await pool.execute('SELECT id FROM roles WHERE slug = ? LIMIT 1', [role]);
+  await pool.execute('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [result.insertId, roleRow.id]);
   const user = { id: Number(result.insertId), name, role, email, departmentId };
   userIds.push(user.id);
   return user;
@@ -57,6 +60,21 @@ async function createUser(name, role) {
 
 before(async () => {
   await applySchemaMigrations();
+  const [[pettyCashRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'petty_cash'");
+  for (const actionSlug of ['read_payments', 'manage_payments']) {
+    const [[permission]] = await pool.execute('SELECT id FROM permissions WHERE action_slug = ?', [actionSlug]);
+    const [existing] = await pool.execute(
+      'SELECT 1 FROM role_permissions WHERE role_id = ? AND permission_id = ?',
+      [pettyCashRole.id, permission.id]
+    );
+    if (!existing.length) {
+      await pool.execute(
+        'INSERT INTO role_permissions (role_id, permission_id, granted_by) VALUES (?, ?, NULL)',
+        [pettyCashRole.id, permission.id]
+      );
+      temporaryRolePermissions.push([pettyCashRole.id, permission.id]);
+    }
+  }
   const [department] = await pool.execute(
     'INSERT INTO departments (name, description) VALUES (?, ?)',
     [`QA Payments ${Date.now()}`, 'Payment workflow test']
@@ -70,6 +88,12 @@ before(async () => {
 
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
+  for (const [roleId, permissionId] of temporaryRolePermissions) {
+    await pool.execute(
+      'DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ? AND granted_by IS NULL',
+      [roleId, permissionId]
+    );
+  }
   if (paymentRequestIds.length) {
     const marks = paymentRequestIds.map(() => '?').join(',');
     const [instructions] = await pool.execute(
