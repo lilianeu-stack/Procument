@@ -1,26 +1,5 @@
-import {
-  Bell, Boxes, Building2, ClipboardCheck, ClipboardList, LayoutDashboard,
-  MessageSquare, UserRound
-} from 'lucide-react';
 import PortalSidebarFrame from './PortalSidebarFrame.jsx';
-import { SUPERVISOR_PAGES } from '../../utils/access.js';
-
-const groups = [
-  { section: 'SUPERVISOR WORKSPACE', links: [
-    { name: SUPERVISOR_PAGES[0], icon: LayoutDashboard },
-    { name: SUPERVISOR_PAGES[2], icon: Building2 },
-    { name: SUPERVISOR_PAGES[4], label: 'Requests', icon: ClipboardList },
-    { name: SUPERVISOR_PAGES[5], label: 'Review Requests', icon: ClipboardCheck },
-    { name: SUPERVISOR_PAGES[6], icon: Boxes }
-  ] },
-  { section: 'COMMUNICATION', links: [
-    { name: SUPERVISOR_PAGES[7], icon: MessageSquare },
-    { name: SUPERVISOR_PAGES[8], icon: Bell }
-  ] },
-  { section: 'ACCOUNT', links: [
-    { name: SUPERVISOR_PAGES[9], icon: UserRound }
-  ] }
-];
+import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 const accent = {
   aside: 'bg-white text-black',
@@ -31,5 +10,5 @@ const accent = {
 };
 
 export default function SupervisorSidebar(props) {
-  return <PortalSidebarFrame {...props} accent={accent} groups={groups} />;
+  return <PortalSidebarFrame {...props} accent={accent} groups={roleNavigationGroupsForUser(props.user)} includeWorkspacePages={false} />;
 }

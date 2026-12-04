@@ -349,6 +349,19 @@ function mapRequisition(row) {
   };
 }
 
+function requesterVisibleRequisition(requisition) {
+  const {
+    financeNotes,
+    financeReviewedBy,
+    financeReviewedByName,
+    financeForwardedBy,
+    financeForwardedByName,
+    supervisorSignature,
+    ...visible
+  } = requisition;
+  return visible;
+}
+
 async function loadRequisition(connection, id, req, accessRole = null) {
   let where = 'WHERE r.id = ?';
   const params = [id];
@@ -399,7 +412,26 @@ async function loadRequisition(connection, id, req, accessRole = null) {
   });
 }
 
-async function loadRequisitionParts(connection, id) {
+function requesterVisibleActivity(entry) {
+  const source = typeof entry.details === 'string' ? JSON.parse(entry.details) : (entry.details || {});
+  const details = {};
+  if (['information_requested', 'hod_rejected', 'returned_by_hod'].includes(entry.action)
+    && source.reason) {
+    details.reason = source.reason;
+  }
+  if (['forwarded_to_hod', 'routed_to_stockkeeper'].includes(entry.action)) {
+    if (['Head of Department', 'Stock Keeper'].includes(source.destination)) {
+      details.destination = source.destination;
+    }
+    if (source.comments) details.comments = source.comments;
+  }
+  if (entry.action === 'hod_approved' && ['Procurement', 'Finance'].includes(source.destination)) {
+    details.destination = source.destination;
+  }
+  return { ...entry, details };
+}
+
+async function loadRequisitionParts(connection, id, accessRole = null) {
   const [items] = await connection.execute(
     `SELECT id, item_name AS itemName, description, remarks, quantity, unit
      FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
@@ -418,13 +450,18 @@ async function loadRequisitionParts(connection, id) {
      FROM requisition_activity WHERE requisition_id = ? ORDER BY created_at DESC, id DESC`,
     [id]
   );
+  const parsedActivity = activity.map((entry) => ({
+    ...entry,
+    details: typeof entry.details === 'string' ? JSON.parse(entry.details) : (entry.details || {})
+  }));
   return {
     items: items.map((item) => ({ ...item, quantity: Number(item.quantity) })),
     attachments,
-    activity: activity.map((entry) => ({
-      ...entry,
-      details: typeof entry.details === 'string' ? JSON.parse(entry.details) : (entry.details || {})
-    }))
+    activity: accessRole === 'requestor'
+      ? parsedActivity
+        .filter((entry) => !entry.action.startsWith('stock_'))
+        .map(requesterVisibleActivity)
+      : parsedActivity
   };
 }
 
@@ -786,7 +823,10 @@ function listRequisitions(role) {
       );
       const total = Number(countRow?.total) || 0;
       return res.json({
-        requisitions: rows.map(mapRequisition),
+        requisitions: rows.map((row) => {
+          const requisition = mapRequisition(row);
+          return role === 'requestor' ? requesterVisibleRequisition(requisition) : requisition;
+        }),
         pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) }
       });
     } catch (error) { return next(error); }
@@ -805,15 +845,17 @@ function getRequisitionDetail(role) {
       if (!department) return;
       return await transaction(async (connection) => {
         const requisition = await loadRequisition(connection, id, req, role);
-        const parts = await loadRequisitionParts(connection, id);
+        const parts = await loadRequisitionParts(connection, id, role);
         const routingStock = role === 'supervisor'
           ? await loadRoutingStock(connection, id, requisition.departmentId)
           : [];
-        const routing = await loadRoutingHistory(
+        const routing = role === 'requestor' ? null : await loadRoutingHistory(
           connection, id, requisition.routingDestination, requisition.routingComments,
           requisition.routedBySupervisor, requisition.routedAt
         );
-        return { body: { requisition: { ...requisition, ...parts, routingStock, routing } } };
+        const visibleRequisition = role === 'requestor'
+          ? requesterVisibleRequisition(requisition) : requisition;
+        return { body: { requisition: { ...visibleRequisition, ...parts, routingStock, routing } } };
       }, res, next);
     } catch (error) { return next(error); }
   };
@@ -956,7 +998,10 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor'), async (req,
           status: existing.status,
           statusLabel: statusLabel(existing.status),
           message: 'Draft updated.',
-          requisition: { ...updated, ...await loadRequisitionParts(connection, id) }
+          requisition: {
+            ...requesterVisibleRequisition(updated),
+            ...await loadRequisitionParts(connection, id, 'requestor')
+          }
         }
       };
     }, res, next);

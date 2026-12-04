@@ -74,6 +74,41 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-default-role-permissions-v1')"
       );
     }
+    const [[requesterRequisitionPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-requester-own-requisitions-v2'"
+    );
+    if (!requesterRequisitionPermissionSeed) {
+      for (const actionSlug of ['read_requisitions', 'create_requisitions']) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r
+           JOIN permissions p ON p.action_slug = ? AND p.own_user_only = TRUE
+           WHERE r.slug = 'requestor'`,
+          [actionSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-requester-own-requisitions-v2')"
+      );
+    }
+    const [[notificationSelfServiceSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-notification-self-service-v1'"
+    );
+    if (!notificationSelfServiceSeed) {
+      for (const [roleSlug, actionSlugs] of Object.entries(accessRolePermissions)) {
+        if (!actionSlugs.includes('create_notifications')) continue;
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r
+           JOIN permissions p ON p.action_slug = 'create_notifications' AND p.own_user_only = TRUE
+           WHERE r.slug = ?`,
+          [roleSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-notification-self-service-v1')"
+      );
+    }
     const [[auditorPermissionSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-auditor-permissions-v1'"
     );

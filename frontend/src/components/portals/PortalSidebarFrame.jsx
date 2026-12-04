@@ -2,34 +2,27 @@ import { ChevronLeft, ChevronRight, LayoutDashboard } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import { canAccessPage, rolesForUser, workspacePageGroupsForUser } from '../../utils/access.js';
+import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 export default function PortalSidebarFrame({
-  accent, groups, user, page, counts = {}, open, collapsed,
-  onNavigate, onClose, onToggleCollapse
+  accent, groups, user, portal, page, counts = {}, open, collapsed,
+  onNavigate, onClose, onToggleCollapse, includeWorkspacePages = true
 }) {
+  const userRoles = rolesForUser(user);
+  const requesterOnly = userRoles.length === 1 && userRoles[0] === 'requestor';
   const permittedGroups = groups.map((group) => ({
     ...group,
     links: group.links.filter((link) => canAccessPage(user, link.name))
   }));
   const existingPages = new Set(permittedGroups.flatMap((group) => group.links.map((link) => link.name)));
-  const additionalGroups = workspacePageGroupsForUser(user).map((group) => ({
+  const additionalGroups = (requesterOnly || !includeWorkspacePages ? [] : workspacePageGroupsForUser(user)).map((group) => ({
     section: group.section,
     links: group.pages
       .filter((name) => !existingPages.has(name))
       .map((name) => ({ name, icon: LayoutDashboard }))
   })).filter((group) => group.links.length);
-  const isMultiRole = rolesForUser(user).length > 1;
-  const navigationGroups = isMultiRole
-    ? [{
-        section: 'WORKSPACE',
-        links: [...permittedGroups.flatMap((group) => group.links), ...additionalGroups.flatMap((group) => group.links)]
-          .filter(({ name }, index, links) =>
-            !['Supervisor Dashboard', 'Requester Dashboard', 'Finance Dashboard', 'HOD Dashboard', 'Petty Cash Dashboard'].includes(name)
-            && canAccessPage(user, name)
-            && links.findIndex((link) => link.name === name) === index
-          )
-          .concat(canAccessPage(user, 'Dashboard') ? [{ name: 'Dashboard', icon: LayoutDashboard }] : [])
-      }]
+  const navigationGroups = userRoles.length > 1
+    ? roleNavigationGroupsForUser(user)
     : [...permittedGroups, ...additionalGroups];
 
   return <>
@@ -50,14 +43,17 @@ export default function PortalSidebarFrame({
           return <div key={group.section}>
             <div className={`mb-2 px-3 text-[9px] font-extrabold tracking-[.16em] ${accent.sectionText} ${collapsed ? 'lg:hidden' : ''}`}>{group.section}</div>
             <div className="space-y-1">
-              {links.map(({ name, label, icon: Icon }) => <button key={name} onClick={() => { onNavigate(name); onClose(); }}
-                type="button" aria-label={label || name} aria-current={page === name ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
-                className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${page === name ? accent.active : `${accent.mutedText} ${accent.hover}`}`}>
+              {links.map(({ name, label, icon: Icon, portal: linkPortal }) => {
+                const active = page === name && (!linkPortal || linkPortal === portal);
+                return <button key={name} onClick={() => { onNavigate(name, undefined, linkPortal || portal); onClose(); }}
+                  type="button" aria-label={label || name} aria-current={active ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
+                  className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${active ? accent.active : `${accent.mutedText} ${accent.hover}`}`}>
                 <Icon size={17} strokeWidth={1.8} />
                 <span className={`flex-1 ${collapsed ? 'lg:hidden' : ''}`}>{label || name}</span>
                 <SidebarBadge count={counts[name]} floating={collapsed} />
-                {page === name && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
-              </button>)}
+                {active && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
+              </button>;
+              })}
             </div>
           </div>;
         })}

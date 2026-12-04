@@ -9,7 +9,6 @@ import FinanceLayout from './components/portals/FinanceLayout.jsx';
 import HODLayout from './components/portals/HODLayout.jsx';
 import PettyCashLayout from './components/portals/PettyCashLayout.jsx';
 import AccessDenied from './components/portals/AccessDenied.jsx';
-import CombinedDashboard from './components/portals/CombinedDashboard.jsx';
 import RoleBasedDashboard from './components/portals/RoleBasedDashboard.jsx';
 import RequesterDashboard from './components/portals/RequesterDashboard.jsx';
 import PortalPlaceholder from './components/portals/PortalPlaceholder.jsx';
@@ -77,8 +76,7 @@ const initialData = {
   committeeMembers: [],
   notifications: [],
   portalSummary: null,
-  portalExtras: null,
-  combinedDashboard: null
+  portalExtras: null
 };
 
 function request(path, body, method = 'POST') {
@@ -262,17 +260,14 @@ export default function App() {
         if (!active) return;
         const nextUser = result.user;
         const defaultPage = defaultPageForUser(nextUser);
-        const nextPortal = portalForPage(nextUser, defaultPage, portalForRole(nextUser.role));
+        const nextPortal = portalForPage(nextUser, defaultPage);
         setUser(nextUser);
         const current = readRoute();
         if (!nextPortal) return;
-        const roleDashboardPages = [
-          'Overview', 'Supervisor Dashboard', 'Requester Dashboard', 'Dashboard',
-          'Finance Dashboard', 'HOD Dashboard', 'Petty Cash Dashboard'
-        ];
-        if (rolesForUser(nextUser).length > 1 && roleDashboardPages.includes(current.page)) {
+        if (!current.portal || !current.page
+          || (current.page === 'Dashboard' && current.portal !== PORTALS.STOCKKEEPER)) {
           go(nextPortal, defaultPage);
-        } else if (!current.portal) go(nextPortal, defaultPage);
+        }
       })
       .catch(() => localStorage.removeItem('pims-token'))
       .finally(() => { if (active) setAuthLoading(false); });
@@ -373,56 +368,7 @@ export default function App() {
       return path.includes('?') ? `${path}&${filterQuery.slice(1)}` : `${path}${filterQuery}`;
     };
     try {
-      const assignedRoles = Array.isArray(user.roles) && user.roles.length ? user.roles : [user.role];
-      if (assignedRoles.length > 1 && activePage === 'Dashboard') {
-        const tasks = [];
-        const add = (key, promise) => tasks.push([key, promise]);
-        const hasRole = (role) => assignedRoles.includes(role);
-        if (canAccessPage(user, 'Overview')) add('administrator', api('/dashboard'));
-        if (canAccessPage(user, RECEIVED_REQUESTS_PAGE)) {
-          add('receivedRequests', api('/procurement/received-requests/stats'));
-        }
-        if ((hasRole('admin') || hasRole('procurement'))
-          && canAccessPermission(user, 'manage', 'RFQ')) {
-          add('rfqs', api('/rfqs/stats'));
-        }
-        if (hasRole('requestor') && canAccessPage(user, 'Requester Dashboard')) {
-          add('requester', api('/portal/requester/summary'));
-        }
-        if (hasRole('supervisor') && canAccessPage(user, 'Supervisor Dashboard')) {
-          add('supervisor', api('/portal/supervisor/summary'));
-        }
-        if (hasRole('storekeeper') && canAccessPage(user, 'Stock Overview')) {
-          add('stockkeeper', api('/portal/stockkeeper/summary'));
-        }
-        if (hasRole('finance') && canAccessPage(user, 'Payment Requests')) {
-          add('finance', api('/payments/finance/summary'));
-        }
-        if (hasRole('approver') && canAccessPermission(user, 'review', 'Requisition')) {
-          add('approver', api('/portal/hod/summary'));
-        }
-        if (hasRole('petty_cash') && canAccessPage(user, 'Instructions')) {
-          add('pettyCash', api('/payments/petty-cash/summary'));
-        }
-        const results = await Promise.all(tasks.map(async ([key, promise]) => [key, await promise]));
-        const values = Object.fromEntries(results);
-        const combinedDashboard = {
-          ...values,
-          administrator: values.administrator ? {
-            core: values.administrator,
-            receivedRequests: values.receivedRequests?.stats || {},
-            rfqs: values.rfqs?.stats || {}
-          } : {
-            receivedRequests: values.receivedRequests?.stats || {},
-            rfqs: values.rfqs?.stats || {}
-          }
-        };
-        setData((current) => ({
-          ...initialData,
-          notifications: current.notifications,
-          combinedDashboard
-        }));
-      } else if (assignedRoles.length === 1 && assignedRoles[0] === 'auditor') {
+      if (rolesForUser(user).length === 1 && rolesForUser(user)[0] === 'auditor') {
         setData((current) => ({ ...initialData, notifications: current.notifications }));
       } else if (portal === 'admin') {
         const may = (page) => canAccessPage(user, page);
@@ -571,7 +517,7 @@ export default function App() {
   async function login(email, password) {
     const result = await request('/auth/login', { email, password });
     const defaultPage = defaultPageForUser(result.user);
-    const nextPortal = portalForPage(result.user, defaultPage, portalForRole(result.user.role));
+    const nextPortal = portalForPage(result.user, defaultPage);
     if (!nextPortal) {
       throw new Error('Your role does not have an assigned portal. Contact an administrator.');
     }
@@ -1060,6 +1006,7 @@ export default function App() {
           : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
   const shellProps = {
     user: displayUser,
+    portal: activePortal,
     page: activePage,
     hidePageHeading: (portal === 'requester' && (activePage === dashboardPage
       || activePage === 'My Procurement Requests' || activePage === 'My Request History'
@@ -1074,7 +1021,7 @@ export default function App() {
     refreshing: loading,
     mobileNav,
     notificationsOpen,
-    onNavigate: (nextPage, nextQuery) => go(activePortal, nextPage, nextQuery),
+    onNavigate: (nextPage, nextQuery, nextPortal) => go(nextPortal || activePortal, nextPage, nextQuery),
     onNotification: openNotification,
     onToggleNotifications: (next) => setNotificationsOpen(typeof next === 'boolean' ? next : !notificationsOpen),
     onMarkNotificationRead: markNotificationRead,
@@ -1142,14 +1089,7 @@ export default function App() {
   const navigatePage = (page, query) => go(portal, page, query);
   let portalContent;
 
-  if (activePage === 'Dashboard' && rolesForUser(user).length > 1) {
-    portalContent = <CombinedDashboard
-      dashboard={data.combinedDashboard}
-      user={user}
-      onNavigate={navigatePage}
-      loading={loading}
-    />;
-  } else if (activePage === dashboardPage) {
+  if (activePage === dashboardPage) {
     if (portal === 'requester') {
       portalContent = <RequesterDashboard
         user={displayUser}

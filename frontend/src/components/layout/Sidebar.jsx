@@ -10,6 +10,7 @@ import {
   ACCESS_CONTROL_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser, workspacePageGroupsForUser
 } from '../../utils/access.js';
+import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 const groups = [
   { section: 'WORKSPACE', links: [
@@ -66,7 +67,7 @@ const pageIcons = {
   Ledger: FileText
 };
 
-export default function Sidebar({ user, page, counts = {}, open, collapsed, onNavigate, onClose, onToggleCollapse }) {
+export default function Sidebar({ user, portal, page, counts = {}, open, collapsed, onNavigate, onClose, onToggleCollapse }) {
   const existingPages = new Set(groups.flatMap((group) => group.links.map((link) => link.name)));
   const additionalGroups = workspacePageGroupsForUser(user).map((group) => ({
     section: group.section,
@@ -75,17 +76,7 @@ export default function Sidebar({ user, page, counts = {}, open, collapsed, onNa
   })).filter((group) => group.links.length);
   const isMultiRole = rolesForUser(user).length > 1;
   const navigationGroups = isMultiRole
-    ? [{
-        section: 'WORKSPACE',
-        links: [...groups.flatMap((group) => group.links), ...additionalGroups.flatMap((group) => group.links)]
-          .filter(({ name }, index, links) =>
-            name !== 'Overview'
-            && !['Supervisor Dashboard', 'Requester Dashboard', 'Finance Dashboard', 'HOD Dashboard', 'Petty Cash Dashboard'].includes(name)
-            && canAccessPage(user, name)
-            && links.findIndex((link) => link.name === name) === index
-          )
-          .concat(canAccessPage(user, 'Dashboard') ? [{ name: 'Dashboard', icon: LayoutDashboard }] : [])
-      }]
+    ? roleNavigationGroupsForUser(user)
     : [...groups, ...additionalGroups];
 
   return <>
@@ -107,13 +98,16 @@ export default function Sidebar({ user, page, counts = {}, open, collapsed, onNa
           return <div key={group.section}>
             <div className={`mb-2 px-3 text-[9px] font-extrabold tracking-[.16em] text-black ${collapsed ? 'lg:hidden' : ''}`}>{group.section}</div>
             <div className="space-y-1">
-              {links.map(({ name, icon: Icon }) => <button key={name} type="button" onClick={() => { onNavigate(name); onClose(); }}
-                aria-label={name} aria-current={page === name ? 'page' : undefined} title={collapsed ? name : undefined}
-                className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${page === name ? 'bg-reference text-black shadow-sm' : 'text-black hover:bg-hover hover:text-black'}`}>
+              {links.map(({ name, label, icon: Icon, portal: linkPortal }) => {
+                const active = page === name && (!linkPortal || linkPortal === portal);
+                return <button key={name} type="button" onClick={() => { onNavigate(name, undefined, linkPortal || portal); onClose(); }}
+                  aria-label={label || name} aria-current={active ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
+                  className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${active ? 'bg-reference text-black shadow-sm' : 'text-black hover:bg-hover hover:text-black'}`}>
                 <Icon size={17} strokeWidth={1.8} /><span className={`flex-1 ${collapsed ? 'lg:hidden' : ''}`}>{name}</span>
                 <SidebarBadge count={counts[name]} showText={name === 'Email Inbox'} floating={collapsed} />
-                {page === name && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
-              </button>)}
+                {active && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
+              </button>;
+              })}
             </div>
           </div>;
         })}

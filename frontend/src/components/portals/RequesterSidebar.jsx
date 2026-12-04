@@ -1,23 +1,5 @@
-import {
-  Bell, ClipboardList, History, LayoutDashboard, MessageSquare, UserRound
-} from 'lucide-react';
 import PortalSidebarFrame from './PortalSidebarFrame.jsx';
-import { PROFILE_PAGE } from '../../utils/access.js';
-
-const groups = [
-  { section: 'REQUESTER WORKSPACE', links: [
-    { name: 'Requester Dashboard', icon: LayoutDashboard },
-    { name: 'My Procurement Requests', icon: ClipboardList },
-    { name: 'My Request History', icon: History }
-  ] },
-  { section: 'COMMUNICATION', links: [
-    { name: 'Messages', icon: MessageSquare },
-    { name: 'Notifications', icon: Bell }
-  ] },
-  { section: 'ACCOUNT', links: [
-    { name: PROFILE_PAGE, icon: UserRound }
-  ] }
-];
+import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 const accent = {
   aside: 'bg-white text-black',
@@ -28,5 +10,5 @@ const accent = {
 };
 
 export default function RequesterSidebar(props) {
-  return <PortalSidebarFrame {...props} accent={accent} groups={groups} />;
+  return <PortalSidebarFrame {...props} accent={accent} groups={roleNavigationGroupsForUser(props.user)} includeWorkspacePages={false} />;
 }

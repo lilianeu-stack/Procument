@@ -1124,18 +1124,27 @@ test('requisition validation returns a client error for an empty request', async
 test('requester submits a request routed only to the assigned Department Supervisor', async () => {
   const attachmentData = Buffer.from('QA attachment contents').toString('base64');
   const created = await submitRequest(users.requesterA, 'A', {
-    attachments: [{ fileName: 'notes.txt', mimeType: 'text/plain', data: attachmentData }]
+    attachments: [{ fileName: 'notes.txt', mimeType: 'text/plain', data: attachmentData }],
+    destination: 'Finance',
+    directDestination: 'Petty Cash'
   });
   assert.equal(created.response.status, 201, created.data.message);
-  assert.equal(created.data.status, 'Pending Supervisor Approval');
+  assert.equal(created.data.status, 'Pending Supervisor Review');
   const requisitionId = created.data.id;
+  const financeNote = 'Private finance review note for QA.';
+  await pool.execute('UPDATE requisitions SET finance_notes = ? WHERE id = ?', [financeNote, requisitionId]);
 
   const own = await request(`/portal/requester/requisitions/${requisitionId}`, { user: users.requesterA });
   assert.equal(own.response.status, 200, own.data.message);
   assert.equal(own.data.requisition.items.length, 1);
   assert.equal(own.data.requisition.attachmentCount, 1);
+  assert.equal(Number(own.data.requisition.supervisorId), users.supervisorA.id);
+  assert.notEqual(own.data.requisition.routingDestination, 'Finance');
+  assert.equal(own.data.requisition.routing, null);
   assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition, 'total'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition.items[0], 'estimatedUnitCost'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(own.data.requisition, 'financeNotes'), false);
+  assert.equal(JSON.stringify(own.data.requisition).includes(financeNote), false);
   const [[storedItem]] = await pool.execute(
     'SELECT estimated_unit_cost AS estimatedUnitCost FROM requisition_items WHERE requisition_id = ?',
     [requisitionId]
@@ -1152,6 +1161,9 @@ test('requester submits a request routed only to the assigned Department Supervi
 
   const otherRequester = await request(`/portal/requester/requisitions/${requisitionId}`, { user: users.requesterB });
   assert.equal(otherRequester.response.status, 404);
+  const otherRequesterList = await request('/portal/requester/requisitions?limit=100', { user: users.requesterB });
+  assert.equal(otherRequesterList.response.status, 200, otherRequesterList.data.message);
+  assert.ok(!otherRequesterList.data.requisitions.some((row) => Number(row.id) === requisitionId));
 
   const attachmentId = own.data.requisition.attachments[0].id;
   const download = await fetch(`${baseUrl}/portal/requisitions/${requisitionId}/attachments/${attachmentId}`, {
@@ -1159,6 +1171,34 @@ test('requester submits a request routed only to the assigned Department Supervi
   });
   assert.equal(download.status, 200);
   assert.equal(await download.text(), 'QA attachment contents');
+  const otherRequesterDownload = await fetch(`${baseUrl}/portal/requisitions/${requisitionId}/attachments/${attachmentId}`, {
+    headers: { Authorization: `Bearer ${tokenFor(users.requesterB)}`, Connection: 'close' }
+  });
+  assert.equal(otherRequesterDownload.status, 404);
+});
+
+test('notification creation is scoped to the authenticated Requester', async () => {
+  const created = await request('/notifications', {
+    method: 'POST',
+    user: users.requesterA,
+    body: {
+      title: 'QA self-service notification',
+      body: 'This notification must belong only to the signed-in user.',
+      userId: users.requesterB.id
+    }
+  });
+  assert.equal(created.response.status, 201, created.data.message);
+  createdNotificationIds.push(created.data.notification.id);
+
+  const [[stored]] = await pool.execute(
+    'SELECT user_id AS userId FROM notifications WHERE id = ?',
+    [created.data.notification.id]
+  );
+  assert.equal(Number(stored.userId), users.requesterA.id);
+  const recipient = await request('/notifications', { user: users.requesterA });
+  assert.ok(recipient.data.notifications.some((notice) => notice.id === created.data.notification.id));
+  const otherRequester = await request('/notifications', { user: users.requesterB });
+  assert.ok(!otherRequester.data.notifications.some((notice) => notice.id === created.data.notification.id));
 });
 
 test('requisition location and item remarks persist through portal and Procurement views', async () => {

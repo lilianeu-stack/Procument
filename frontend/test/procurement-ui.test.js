@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { ROLE_NAVIGATION } from '../src/utils/roleNavigation.js';
 
 function source(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -381,14 +382,21 @@ test('My Department hides the heading above department cards', () => {
   assert.match(overview, /View all Requesters/);
 });
 
-test('Supervisor sidebar hides Requesters and the Procurement section title', () => {
+test('Supervisor sidebar contains only the eight approved pages in order', () => {
   const sidebar = source('../src/components/portals/SupervisorSidebar.jsx');
-
-  assert.doesNotMatch(sidebar, /SUPERVISOR_PAGES\[3\]/);
-  assert.match(sidebar, /name: SUPERVISOR_PAGES\[4\], label: 'Requests'/);
-  assert.doesNotMatch(sidebar, /section: 'PROCUREMENT'/);
-  const workspace = sidebar.slice(sidebar.indexOf("section: 'SUPERVISOR WORKSPACE'"), sidebar.indexOf("section: 'COMMUNICATION'"));
-  assert.match(workspace, /name: SUPERVISOR_PAGES\[2\][\s\S]*name: SUPERVISOR_PAGES\[4\]/);
+  const links = ROLE_NAVIGATION.supervisor[0].links.map(({ label, name }) => label || name);
+  assert.deepEqual(links, [
+    'Supervisor Dashboard',
+    'Department Overview',
+    'My Departments',
+    'Requesters',
+    'Procurement Requests',
+    'Approvals',
+    'Stock Overview',
+    'Department Messages'
+  ]);
+  assert.match(sidebar, /roleNavigationGroupsForUser/);
+  assert.match(sidebar, /includeWorkspacePages=\{false\}/);
 });
 
 test('Supervisor Stock Overview hides headings and reduces date filters to From and To', () => {
@@ -486,13 +494,15 @@ test('Supervisor routing allows only Stock Keeper or HOD, while Procurement requ
   assert.match(received, /Requests routed to Procurement after HOD approval appear here/);
 });
 
-test('Requester register hides current status and procurement status columns', () => {
+test('Requester register shows current status separately from supervisor routing', () => {
   const requests = source('../src/components/portals/RequesterRequests.jsx');
 
-  assert.doesNotMatch(requests, /Current status/);
+  assert.match(requests, /'Current status'/);
   assert.doesNotMatch(requests, /Procurement status/);
   assert.doesNotMatch(requests, /procurementStatus/);
-  assert.match(requests, /'Supervisor action'\]/);
+  assert.match(requests, /'Supervisor action'/);
+  assert.match(requests, /\{statusLabel\(request\.status\)\}/);
+  assert.match(requests, /\{supervisorActionLabel\(request\)\}/);
 });
 
 test('Supervisor request register hides Priority and Procurement status columns', () => {

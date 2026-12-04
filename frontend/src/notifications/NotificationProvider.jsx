@@ -41,6 +41,10 @@ function writeQueue(items) {
   } catch { /* private browser storage can be unavailable */ }
 }
 
+function shouldRetryPersistence(error) {
+  return !error?.status || error.status === 408 || error.status >= 500;
+}
+
 function moduleFromPath(path) {
   const value = String(path || '');
   if (value.startsWith('/payments')) return 'Payments';
@@ -118,7 +122,8 @@ export function NotificationProvider({ children }) {
     flushingRef.current = true;
     const remaining = [];
     try {
-      for (const item of queue) {
+      for (let index = 0; index < queue.length; index += 1) {
+        const item = queue[index];
         try {
           await api('/notifications', {
             method: 'POST',
@@ -126,8 +131,10 @@ export function NotificationProvider({ children }) {
             suppressGlobalError: true
           });
         } catch (error) {
-          if (error.status === 401) break;
-          remaining.push(item);
+          if (error.status === 401 || shouldRetryPersistence(error)) {
+            remaining.push(...queue.slice(index));
+            break;
+          }
         }
       }
     } finally {
@@ -145,7 +152,7 @@ export function NotificationProvider({ children }) {
         suppressGlobalError: true
       });
     } catch (error) {
-      if (error.status === 401) return;
+      if (!shouldRetryPersistence(error)) return;
       const queue = readQueue();
       const duplicate = queue.some((item) => item.dedupeKey && item.dedupeKey === payload.dedupeKey);
       if (!duplicate) queue.push(payload);

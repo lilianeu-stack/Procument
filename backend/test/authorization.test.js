@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { abilityForPermissions, hasPermission, loadAuthorization } from '../src/lib/authorization.js';
 import { hasApiPermission, permissionsForApiRequest } from '../src/lib/route-permissions.js';
+import { rolePermissions } from '../src/seeds/role_permissions.js';
 
 test('authorization unions permissions across all assigned roles', async () => {
   const database = {
@@ -88,4 +89,37 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   assert.equal(hasApiPermission([
     { action: 'create', subject: 'Requisition', ownUserOnly: true }
   ], requesterCreateRules), true);
+});
+
+test('Requester requisition API grants are limited to reading and creating own requests', () => {
+  const createRules = permissionsForApiRequest('POST', '/portal/requester/requisitions');
+  const readRules = permissionsForApiRequest('GET', '/portal/requester/requisitions/42');
+  const requestorPermissionSlugs = rolePermissions.requestor;
+
+  assert.ok(requestorPermissionSlugs.includes('create_requisitions'));
+  assert.equal(hasApiPermission([
+    { action: 'create', subject: 'Requisition', ownUserOnly: true }
+  ], createRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'Requisition', ownUserOnly: true }
+  ], readRules), true);
+});
+
+test('notification self-service is scoped to the authenticated user', () => {
+  const readRules = permissionsForApiRequest('GET', '/notifications');
+  const createRules = permissionsForApiRequest('POST', '/notifications');
+  assert.equal(readRules[0].action, 'read');
+  assert.equal(readRules[0].scope, 'own');
+  assert.equal(createRules[0].action, 'create');
+  assert.equal(createRules[0].scope, 'own');
+  for (const role of ['requestor', 'supervisor']) {
+    assert.ok(rolePermissions[role].includes('read_notifications'));
+    assert.ok(rolePermissions[role].includes('create_notifications'));
+    assert.equal(hasApiPermission([
+      { action: 'read', subject: 'Notification', ownUserOnly: true }
+    ], readRules), true);
+    assert.equal(hasApiPermission([
+      { action: 'create', subject: 'Notification', ownUserOnly: true }
+    ], createRules), true);
+  }
 });

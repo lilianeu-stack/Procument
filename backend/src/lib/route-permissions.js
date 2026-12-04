@@ -49,6 +49,9 @@ export function permissionsForApiRequest(method, requestPath) {
     if (/\/read(?:\/|$)/.test(path) || path.includes('read-module') || path.includes('read-all')) {
       return [has('Notification', 'own')];
     }
+    if (verb === 'POST' && path === '/notifications') {
+      return [permission('create', 'Notification', 'own')];
+    }
     return [actionForMethod(verb, has('Notification', 'own'), manage('Notification'))];
   }
 
