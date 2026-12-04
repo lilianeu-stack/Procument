@@ -48,6 +48,7 @@ test('deactivate and activate actions require confirmation', () => {
   assert.ok(adminPages.includes('Confirm Activate'));
   assert.ok(adminPages.includes('onToggleUser(person.id, nextActive)'));
   assert.ok(adminPages.includes('updateDepartmentUser(person.id, { active: nextActive })'));
+  assert.ok(adminPages.includes("person.active ? 'Deactivate' : 'Activate'"));
 });
 
 test('delete actions call the correct backend endpoints and refresh data', () => {
@@ -55,6 +56,8 @@ test('delete actions call the correct backend endpoints and refresh data', () =>
   assert.ok(app.includes('loadData().then(() => result)'));
   assert.ok(app.includes("mutate(`/admin/users/${id}`, {}, 'DELETE')"));
   assert.ok(app.includes("mutate(`/admin/users/${id}/status`, { active }, 'PATCH')"));
+  assert.ok(adminPages.includes('removeDepartmentUser(person.id, person.active)'));
+  assert.ok(adminPages.includes('(wasActive ? 1 : 0)'));
 });
 
 test('backend department deletion reassigns all dependencies and blocks conflicts', () => {

@@ -2052,13 +2052,56 @@ test('a department cannot have conflicting active supervisors without replacemen
   assert.equal(Boolean(oldSupervisor.active), false);
 });
 
-test('delete endpoints reject non-administrator direct API calls', async () => {
+test('user status and delete endpoints reject non-administrator direct API calls', async () => {
   for (const user of [users.requesterA, users.requesterB, users.stockkeeper]) {
+    const userStatus = await request(`/admin/users/${users.requesterA.id}/status`, {
+      method: 'PATCH', user, body: { active: false }
+    });
+    assert.equal(userStatus.response.status, 403);
     const userDelete = await request(`/admin/users/${users.requesterA.id}`, { method: 'DELETE', user });
     assert.equal(userDelete.response.status, 403);
     const departmentDelete = await request('/admin/departments/999999', { method: 'DELETE', user, body: {} });
     assert.equal(departmentDelete.response.status, 403);
   }
+});
+
+test('administrator can deactivate and reactivate an account, with access revoked until restored', async () => {
+  const person = await createUser(
+    'QA Account Status',
+    `qa.account.status.${Date.now()}@example.org`,
+    'requestor',
+    departments.a.id
+  );
+  const deactivated = await request(`/admin/users/${person.id}/status`, {
+    method: 'PATCH',
+    user: admin,
+    body: { active: false }
+  });
+  assert.equal(deactivated.response.status, 200, deactivated.data.message);
+  assert.equal(deactivated.data.active, false);
+
+  const disabledAccess = await request('/auth/me', { user: person });
+  assert.equal(disabledAccess.response.status, 401);
+
+  const activated = await request(`/admin/users/${person.id}/status`, {
+    method: 'PATCH',
+    user: admin,
+    body: { active: true }
+  });
+  assert.equal(activated.response.status, 200, activated.data.message);
+  assert.equal(activated.data.active, true);
+
+  const restoredAccess = await request('/auth/me', { user: person });
+  assert.equal(restoredAccess.response.status, 200, restoredAccess.data.message);
+
+  const [events] = await pool.execute(
+    `SELECT action FROM audit_logs
+      WHERE user_id = ? AND entity_type = 'user' AND entity_id = ?
+        AND action IN ('user_deactivated', 'user_activated')
+      ORDER BY id`,
+    [admin.id, String(person.id)]
+  );
+  assert.deepEqual(events.map((event) => event.action), ['user_deactivated', 'user_activated']);
 });
 
 test('deleting an account soft-deletes it, preserves history, and records an audit event', async () => {
@@ -2108,6 +2151,12 @@ test('self-delete and last active administrator delete are blocked', async () =>
 
   const [[{ total }]] = await pool.execute("SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND active = TRUE");
   if (Number(total) === 1) {
+    const lastAdminDeactivation = await request(`/admin/users/${admin.id}/status`, {
+      method: 'PATCH', user: admin, body: { active: false }
+    });
+    assert.equal(lastAdminDeactivation.response.status, 400);
+    assert.match(lastAdminDeactivation.data.message, /last active administrator/i);
+
     const lastAdmin = await request(`/admin/users/${admin.id}`, { method: 'DELETE', user: admin });
     assert.equal(lastAdmin.response.status, 400);
     assert.match(lastAdmin.data.message, /last active administrator/i);

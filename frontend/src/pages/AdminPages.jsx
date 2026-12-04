@@ -1126,12 +1126,12 @@ export function UsersPage({
     }
   }
 
-  function removeDepartmentUser(userId) {
+  function removeDepartmentUser(userId, wasActive) {
     setDepartmentUsers((current) => current ? current.filter((person) => person.id !== userId) : current);
     setDepartmentMeta((current) => current ? {
       ...current,
       userCount: Math.max(0, Number(current.userCount || 0) - 1),
-      activeUserCount: Math.max(0, Number(current.activeUserCount || 0) - 1)
+      activeUserCount: Math.max(0, Number(current.activeUserCount || 0) - (wasActive ? 1 : 0))
     } : current);
   }
 
@@ -1470,7 +1470,7 @@ export function UsersPage({
           () => onDeleteUser(person.id),
           'Account deactivated.',
           () => {
-            removeDepartmentUser(person.id);
+            removeDepartmentUser(person.id, person.active);
             refreshCurrentDepartment();
           }
         );
