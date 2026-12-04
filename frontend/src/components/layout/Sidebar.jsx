@@ -1,5 +1,5 @@
 import {
-  Activity, ArrowDownToLine, Bell, Boxes, BriefcaseBusiness, ChevronLeft, ChevronRight,
+  Activity, ArrowDownToLine, Bell, Boxes, ChevronLeft, ChevronRight,
   FileText, Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, ShoppingCart, Truck, UserRound, Users
 } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
@@ -29,6 +29,7 @@ const groups = [
   { section: 'ADMINISTRATION', links: [
     { name: 'Users', icon: Users },
     { name: ACCESS_CONTROL_PAGE, icon: KeyRound },
+    { name: 'Audit logs', icon: Activity },
     { name: PROCUREMENT_COMMITTEE_PAGE, icon: Users },
     { name: PROFILE_PAGE, icon: UserRound }
   ] }

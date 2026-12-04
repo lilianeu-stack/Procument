@@ -239,7 +239,7 @@ async function assertHodRequest(connection, requestId, user) {
   return requestById(connection, requestId);
 }
 
-router.post('/hod/requests/:id/resubmit', allowRoles('head_of_department'), async (req, res, next) => {
+router.post('/hod/requests/:id/resubmit', allowRoles('approver'), async (req, res, next) => {
   const requestId = id(req.params.id);
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   const amount = text(req.body.amount, 30);
@@ -281,7 +281,7 @@ router.post('/hod/requests/:id/resubmit', allowRoles('head_of_department'), asyn
   });
 });
 
-router.get('/hod/requests', allowRoles('head_of_department'), async (req, res, next) => {
+router.get('/hod/requests', allowRoles('approver'), async (req, res, next) => {
   try {
     const [requests] = await pool.execute(
       `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef, pr.title,
@@ -308,7 +308,7 @@ router.get('/hod/requests', allowRoles('head_of_department'), async (req, res, n
   } catch (error) { return next(error); }
 });
 
-router.get('/hod/requests/:id', allowRoles('head_of_department'), async (req, res, next) => {
+router.get('/hod/requests/:id', allowRoles('approver'), async (req, res, next) => {
   const requestId = id(req.params.id);
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   try {
@@ -405,7 +405,7 @@ router.get('/finance/requests/:id/source-documents/:attachmentId', allowRoles(..
   } catch (error) { return next(error); }
 });
 
-router.get('/hod/requests/:id/source-documents/:attachmentId', allowRoles('head_of_department'), async (req, res, next) => {
+router.get('/hod/requests/:id/source-documents/:attachmentId', allowRoles('approver'), async (req, res, next) => {
   const requestId = id(req.params.id);
   const attachmentId = id(req.params.attachmentId);
   if (!requestId || !attachmentId) return res.status(400).json({ message: 'Invalid document identifier.' });

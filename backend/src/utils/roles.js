@@ -18,8 +18,8 @@ export const USER_ROLES = [
   'storekeeper',
   'finance',
   'committee',
-  'head_of_department',
-  'petty_cash'
+  'petty_cash',
+  'auditor'
 ];
 
 export const PORTAL_ROLES = new Set([
@@ -27,31 +27,32 @@ export const PORTAL_ROLES = new Set([
   PORTALS.HOD, PORTALS.FINANCE, PORTALS.PETTY_CASH
 ]);
 export const DEPARTMENT_ROLES = new Set([
-  'supervisor', 'requestor', 'storekeeper', 'head_of_department'
+  'supervisor', 'requestor', 'storekeeper', 'approver'
 ]);
 
 const PORTAL_BY_ROLE = {
   admin: PORTALS.ADMIN,
-  approver: PORTALS.ADMIN,
+  approver: PORTALS.HOD,
   procurement: PORTALS.ADMIN,
   finance: PORTALS.FINANCE,
   committee: PORTALS.ADMIN,
   supervisor: PORTALS.SUPERVISOR,
   requestor: PORTALS.REQUESTER,
   storekeeper: PORTALS.STOCKKEEPER,
-  head_of_department: PORTALS.HOD,
-  petty_cash: PORTALS.PETTY_CASH
+  petty_cash: PORTALS.PETTY_CASH,
+  auditor: PORTALS.ADMIN
 };
 
 const ROLE_LABELS = {
   admin: 'Administrator',
-  procurement: 'Procurement Officer',
-  supervisor: 'Department Supervisor',
+  approver: 'Approver',
+  procurement: 'Procurement',
+  supervisor: 'Reviewer (Supervisor)',
   requestor: 'Requester',
   storekeeper: 'Stock Keeper',
-  head_of_department: 'Head of Department',
-  finance: 'Finance Officer',
-  petty_cash: 'Petty Cash Officer'
+  finance: 'Finance',
+  petty_cash: 'Petty Cash',
+  auditor: 'Auditors'
 };
 
 export function portalForRole(role) {

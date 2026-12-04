@@ -12,9 +12,12 @@ test('admin users page manages departments as a two-level hierarchy', () => {
 
   assert.match(adminPages, /topLevelDepartments = departments\.filter\(\(department\) => department\.parentId === null \|\| department\.parentId === undefined\)/);
   assert.match(adminPages, /subdepartments = departments\.filter\(\(department\) => department\.parentId !== null && department\.parentId !== undefined\)/);
-  assert.match(adminPages, /const childUsers = children\.reduce/);
+  assert.match(adminPages, /const activeUsers = Number\(department\.activeUserCount \|\| 0\)/);
   assert.match(adminPages, /currentSubdepartments\.map/);
-  assert.match(adminPages, /const parent = department\.parentName \|\| 'Other'/);
+  assert.match(adminPages, /Directly assigned users/);
+  assert.match(adminPages, /Review assignments/);
+  assert.match(adminPages, /disabled=\{isDirectDepartmentUserView && !isDirectLeafDepartmentUserView\}/);
+  assert.match(adminPages, /const parent = department\.parentName \|\| 'Departments'/);
   assert.match(adminPages, /\(groups\[parent\] \|\|= \[\]\)\.push\(department\)/);
   assert.match(adminPages, /<optgroup key=\{parent\} label=\{parent\}>/);
   assert.match(adminPages, /parentName=\{departments\.find/);

@@ -6,6 +6,7 @@ import pool from '../config/db.js';
 import { roles } from '../seeds/roles.js';
 import { permissions } from '../seeds/permissions.js';
 import { rolePermissions } from '../seeds/role_permissions.js';
+import { USER_ROLES } from '../utils/roles.js';
 
 const databaseDirectory = fileURLToPath(new URL('../../database/', import.meta.url));
 
@@ -32,7 +33,8 @@ export async function migrateRbac(database = pool) {
     await connection.beginTransaction();
     for (const [slug, name, description] of roles) {
       await connection.execute(
-        'INSERT IGNORE INTO roles (slug, name, description) VALUES (?, ?, ?)',
+        `INSERT INTO roles (slug, name, description) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE name = VALUES(name), description = VALUES(description)`,
         [slug, name, description]
       );
     }
@@ -72,6 +74,22 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-default-role-permissions-v1')"
       );
     }
+    const [[auditorPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-auditor-permissions-v1'"
+    );
+    if (!auditorPermissionSeed) {
+      for (const actionSlug of rolePermissions.auditor || []) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+           WHERE r.slug = 'auditor'`,
+          [actionSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-permissions-v1')"
+      );
+    }
     const [[userSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-user-role-backfill-v1'"
     );
@@ -84,12 +102,68 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-user-role-backfill-v1')"
       );
     }
+
+    const [[approverMigration]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-approver-department-only-v1'"
+    );
+    if (!approverMigration) {
+      const [[approverRole]] = await connection.execute(
+        "SELECT id FROM roles WHERE slug = 'approver' LIMIT 1"
+      );
+      if (!approverRole) throw new Error('The Approver role is required for the department-approval migration.');
+
+      const [[legacyHodRole]] = await connection.execute(
+        "SELECT id FROM roles WHERE slug = 'head_of_department' LIMIT 1"
+      );
+      await connection.execute(
+        "UPDATE users SET role = 'approver' WHERE role = 'head_of_department'"
+      );
+      if (legacyHodRole) {
+        await connection.execute(
+          `INSERT IGNORE INTO user_roles (user_id, role_id, granted_by, created_at)
+           SELECT user_id, ?, granted_by, created_at
+             FROM user_roles WHERE role_id = ?`,
+          [approverRole.id, legacyHodRole.id]
+        );
+        await connection.execute('DELETE FROM user_roles WHERE role_id = ?', [legacyHodRole.id]);
+        await connection.execute('DELETE FROM role_permissions WHERE role_id = ?', [legacyHodRole.id]);
+        await connection.execute('DELETE FROM roles WHERE id = ?', [legacyHodRole.id]);
+      }
+
+      await connection.execute(
+        `INSERT IGNORE INTO user_roles (user_id, role_id)
+         SELECT id, ? FROM users WHERE role = 'approver'`,
+        [approverRole.id]
+      );
+      await connection.execute('DELETE FROM role_permissions WHERE role_id = ?', [approverRole.id]);
+      for (const actionSlug of rolePermissions.approver || []) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT ?, id FROM permissions WHERE action_slug = ?`,
+          [approverRole.id, actionSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-approver-department-only-v1')"
+      );
+    }
     await connection.commit();
   } catch (error) {
     await connection.rollback();
     throw error;
   } finally {
     connection.release();
+  }
+
+  const [roleColumns] = await database.query(
+    `SELECT COLUMN_TYPE AS columnType FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'role' LIMIT 1`
+  );
+  if (roleColumns[0]?.columnType.includes("'head_of_department'")) {
+    await database.query(
+      `ALTER TABLE users MODIFY COLUMN role
+       ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'requestor'`
+    );
   }
 }
 

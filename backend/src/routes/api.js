@@ -17,6 +17,7 @@ import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { RECEIVED_STATUS_GROUPS } from '../utils/requisition-status.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import admin from './admin.js';
+import auditor from './auditor.js';
 import exportsRouter from './exports.js';
 import stockkeeper from './stockkeeper.js';
 import portal from './portal.js';
@@ -36,7 +37,7 @@ import payments from './payments.js';
 
 const router = Router();
 const procurementRoles = ['admin', 'procurement'];
-const approverRoles = ['admin', 'approver'];
+const administratorDecisionRoles = ['admin'];
 const storeRoles = ['admin', 'storekeeper'];
 const COMMITTEE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SUPPLIER_ADDRESS_FIELDS = ['city', 'district', 'sector', 'cell'];
@@ -103,12 +104,12 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (['approver', 'committee'].includes(role)) return [SIDEBAR_PAGES.rfqs];
+  if (role === 'committee') return [SIDEBAR_PAGES.rfqs];
   if (role === 'finance') return [
     SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
   ];
-  if (role === 'head_of_department') return [
+  if (role === 'approver') return [
     SIDEBAR_PAGES.hodDepartmentRequests, SIDEBAR_PAGES.financePayments,
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
   ];
@@ -311,7 +312,7 @@ router.get('/sidebar-counts', async (req, res, next) => {
     };
     const counts = {};
     for (const page of sidebarPagesForRole(req.user.role)) {
-      const count = req.user.role === 'head_of_department' && page === SIDEBAR_PAGES.hodDepartmentRequests
+      const count = req.user.role === 'approver' && page === SIDEBAR_PAGES.hodDepartmentRequests
         ? Number(notificationRow?.hodDepartmentRequests) || 0
         : allCounts[page] || 0;
       counts[page] = count;
@@ -334,7 +335,7 @@ router.patch('/notifications/read-module', async (req, res, next) => {
     if (!sidebarPagesForRole(req.user.role).includes(page)) {
       return next(apiError(403, 'This module is not available in your portal.', 'FORBIDDEN'));
     }
-    const condition = req.user.role === 'head_of_department' && page === SIDEBAR_PAGES.hodDepartmentRequests
+    const condition = req.user.role === 'approver' && page === SIDEBAR_PAGES.hodDepartmentRequests
       ? HOD_REQUESTS_NOTIFICATION_CONDITION
       : MODULE_NOTIFICATION_CONDITIONS[page];
     if (!condition) {
@@ -369,7 +370,7 @@ router.use('/notifications', notifications);
 router.use((req, res, next) => {
   const portalRoles = {
     finance: '/portal/finance',
-    head_of_department: '/portal/hod',
+    approver: '/portal/hod',
     petty_cash: '/portal/petty-cash'
   };
   const portalPrefix = portalRoles[req.user.role];
@@ -681,7 +682,7 @@ router.post('/requisitions', allowRoles('requestor'), async (req, res, next) => 
   }
 });
 
-router.patch('/requisitions/:id/decision', allowRoles(...approverRoles), async (req, res, next) => {
+router.patch('/requisitions/:id/decision', allowRoles(...administratorDecisionRoles), async (req, res, next) => {
   const { decision } = req.body;
   if (!['Approved', 'Rejected'].includes(decision)) {
     return res.status(400).json({ message: 'Decision must be Approved or Rejected.' });
@@ -1429,5 +1430,6 @@ router.use(purchaseOrderPricing);
 router.use(workflows);
 router.use(inventoryWorkflows);
 router.use('/admin', admin);
+router.use('/auditor', auditor);
 
 export default router;

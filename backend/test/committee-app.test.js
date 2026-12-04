@@ -659,7 +659,7 @@ test('concurrent Stock Keeper issues cannot overdraw an inventory balance', asyn
   assert.equal(Number(balance.quantity), 1);
 });
 
-test('back-office roles sign in to the Administrator-side portal', async () => {
+test('Approver accounts sign in to the Head of Department portal only', async () => {
   const response = await fetch(`${baseUrl}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -668,24 +668,16 @@ test('back-office roles sign in to the Administrator-side portal', async () => {
   const result = await response.json();
   assert.equal(response.status, 200, result.message);
   assert.equal(result.user.role, 'approver');
-  assert.equal(result.user.portal, 'admin');
+  assert.equal(result.user.portal, 'hod');
+  assert.equal(result.user.roleLabel, 'Approver');
 
-  for (const path of [
-    '/dashboard',
-    '/requisitions',
-    '/inventory',
-    '/suppliers',
-    '/rfqs',
-    '/purchase-orders',
-    '/goods-receipts',
-    '/invoices',
-    '/store-requests',
-    '/notifications'
-  ]) {
+  for (const path of ['/portal/hod/summary', '/portal/hod/requisitions', '/messages/conversations']) {
     const data = await request(path, { user: result.user });
     assert.equal(data.response.status, 200, `${path}: ${data.data.message || data.response.statusText}`);
   }
-  assert.equal((await request('/procurement/received-requests', { user: result.user })).response.status, 403);
+  for (const path of ['/dashboard', '/purchase-orders', '/store-requests']) {
+    assert.equal((await request(path, { user: result.user })).response.status, 403, `${path} must remain restricted.`);
+  }
 });
 
 test('authentication resolves role changes even with an older token', async () => {

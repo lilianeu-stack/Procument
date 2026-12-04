@@ -109,18 +109,23 @@ async function indexExists(table, index) {
 
 // The only departments and subdepartments the application should expose.
 export const DEPARTMENT_HIERARCHY = Object.freeze({
-  Administration: ['Procurement'],
-  Education: [],
   Facility: ['IT'],
-  Stores: ['StoreKeeper']
+  Education: [],
+  Finance: ['Procurement', 'Petty Cash', 'Stores'],
+  Family: [],
+  'Leadership Institute': [],
+  HHR: [],
+  Administration: []
 });
 
 const LEGACY_DEPARTMENT_NAMES = Object.freeze({
   Facilities: 'Facility',
   'IT Department': 'IT',
-  'Store Keeper': 'StoreKeeper',
-  Storekeeper: 'StoreKeeper',
-  Procument: 'Procurement'
+  'Store Keeper': 'Stores',
+  Storekeeper: 'Stores',
+  StoreKeeper: 'Stores',
+  Procument: 'Procurement',
+  'Petty Chash': 'Petty Cash'
 });
 const DEFAULT_DEPARTMENT_REASSIGNMENT = 'Procurement';
 const DEPARTMENT_REFERENCE_TABLES = [
@@ -135,7 +140,7 @@ async function reassignDepartmentReferences(fromId, toId) {
 }
 
 // Departments form a two-level hierarchy: department -> subdepartment. This
-// seeder is idempotent and also prunes departments outside the requested list.
+// seeder is idempotent and prunes departments outside the approved structure.
 // Linked users and historical records are reassigned to Procurement, never
 // deleted.
 export async function seedDepartmentHierarchy() {

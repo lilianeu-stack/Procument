@@ -9,7 +9,7 @@ import PurchaseOrdersPage from './PurchaseOrdersPage.jsx';
 import GoodsReceiptsPage from './GoodsReceiptsPage.jsx';
 import InvoicesPage from './InvoicesPage.jsx';
 import StoreRequestsPage from './StoreRequestsPage.jsx';
-import { AccessControlPage, UsersPage } from './AdminPages.jsx';
+import { AccessControlPage, AuditLogsPage, UsersPage } from './AdminPages.jsx';
 import ReceivedRequests from '../components/portals/ReceivedRequests.jsx';
 import ProcurementDocumentView from '../components/portals/ProcurementDocumentView.jsx';
 import ProcurementProcessingPage from '../components/portals/ProcurementProcessingPage.jsx';
@@ -104,10 +104,14 @@ export default function PageContent({
       onUpdateUserRoles={actions.onUpdateUserRoles}
       onUpdateRolePermissions={actions.onUpdateRolePermissions}
       onCreateRole={actions.onCreateRbacRole}
+      onUpdateRole={actions.onUpdateRbacRole}
+      onDeleteRole={actions.onDeleteRbacRole}
       onCreatePermission={actions.onCreateRbacPermission}
       onUpdatePermission={actions.onUpdateRbacPermission}
       onDeletePermission={actions.onDeleteRbacPermission}
     />;
+  } else if (page === 'Audit logs') {
+    content = <AuditLogsPage onLoad={actions.getAuditorAuditLogs} />;
   } else if (page === 'Email Inbox') {
     content = <Suspense fallback={<div role="status" className="rounded-xl border border-slate-100 bg-white p-8 text-sm text-black">Loading email inbox…</div>}>
       <EmailInboxPage actions={actions} query={query} />

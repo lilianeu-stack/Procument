@@ -26,7 +26,7 @@ import {
 
 const router = Router();
 const procurement = ['admin', 'procurement'];
-const approvers = ['admin', 'approver'];
+const purchaseOrderDecisionRoles = ['admin'];
 const committee = ['admin', 'committee'];
 const finance = ['admin', 'finance'];
 const stores = ['admin', 'storekeeper', 'procurement'];
@@ -352,7 +352,7 @@ export function assertApprovalRecipient(user, approval) {
   if (!user) {
     throw httpError(401, 'Sign in with the intended recipient account to open this approval link.');
   }
-  if (!approvers.includes(user.role) || Number(user.id) !== Number(approval.recipientUserId)) {
+  if (!purchaseOrderDecisionRoles.includes(user.role) || Number(user.id) !== Number(approval.recipientUserId)) {
     throw httpError(403, 'This approval link is reserved for another registered user.');
   }
 }
@@ -1353,14 +1353,14 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
   }, res, next);
 });
 
-// Registered users who may review or approve a purchase order. Procurement
-// prepares documents but is intentionally not in this list.
+// Administrators may review or approve purchase orders. Procurement prepares
+// documents but is intentionally not in this list.
 router.get('/purchase-orders/approvers', allowRoles(...procurement), async (req, res, next) => {
   try {
     const [users] = await pool.execute(
       `SELECT id, name, email, role, active
          FROM users
-        WHERE active = TRUE AND role IN ('admin', 'approver')
+        WHERE active = TRUE AND role = 'admin'
         ORDER BY name, id`
     );
     return res.json({ users });
@@ -1398,10 +1398,10 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
 
     const [[recipient]] = await connection.execute(
       `SELECT id, name, email, role, active FROM users
-        WHERE id = ? AND active = TRUE AND role IN ('admin', 'approver')`,
+        WHERE id = ? AND active = TRUE AND role = 'admin'`,
       [recipientId]
     );
-    if (!recipient) throw httpError(400, 'Choose an active registered Administrator or Approver.');
+    if (!recipient) throw httpError(400, 'Choose an active registered Administrator.');
     if (Number(recipient.id) === Number(req.user.id)) {
       throw httpError(400, 'Choose another authorized user; you cannot review a purchase order you prepared.');
     }
@@ -1635,7 +1635,7 @@ router.patch('/purchase-orders/:id', allowRoles(...procurement), async (req, res
 // Signature images belong to the official document, not to the financial
 // editing flow. Procurement signs the prepared block; approvers sign the
 // approved block; administrators may complete either one.
-router.patch('/purchase-orders/:id/signatures', allowRoles('admin', 'procurement', 'approver'), async (req, res, next) => {
+router.patch('/purchase-orders/:id/signatures', allowRoles('admin', 'procurement'), async (req, res, next) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ message: 'Invalid purchase order identifier.' });
   const updates = {};
@@ -1647,8 +1647,8 @@ router.patch('/purchase-orders/:id/signatures', allowRoles('admin', 'procurement
       updates.prepared_signature = await normalizeSignature(req.body.preparedBySignature, 'Prepared by');
     }
     if (Object.prototype.hasOwnProperty.call(req.body, 'approvedBySignature')) {
-      if (!approvers.includes(req.user.role)) {
-        return res.status(403).json({ message: 'Only an approver may upload the approved-by signature.' });
+      if (!purchaseOrderDecisionRoles.includes(req.user.role)) {
+        return res.status(403).json({ message: 'Only an Administrator may upload the approved-by signature.' });
       }
       updates.approved_signature = await normalizeSignature(req.body.approvedBySignature, 'Approved by');
     }
@@ -1675,7 +1675,7 @@ router.patch('/purchase-orders/:id/signatures', allowRoles('admin', 'procurement
   } catch (error) { return next(error); }
 });
 
-router.patch('/purchase-orders/:id/decision', allowRoles(...approvers), async (req, res, next) => {
+router.patch('/purchase-orders/:id/decision', allowRoles(...purchaseOrderDecisionRoles), async (req, res, next) => {
   const decision = req.body.decision;
   const id = Number(req.params.id);
   if (!['Approved', 'Rejected'].includes(decision)) return res.status(400).json({ message: 'Decision must be Approved or Rejected.' });

@@ -13,17 +13,21 @@ import { departmentDependencyText, requiresDepartmentReassignment } from '../uti
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 import { userCan } from '../utils/ability.js';
 
-const ROLES = ['supervisor', 'requestor', 'approver', 'procurement', 'committee', 'storekeeper', 'finance', 'head_of_department', 'petty_cash', 'admin'];
+const ROLES = ['requestor', 'supervisor', 'approver', 'finance', 'petty_cash', 'procurement', 'auditor', 'admin'];
 const ROLE_LABELS = {
-  supervisor: 'Department Supervisor',
+  supervisor: 'Reviewer (Supervisor)',
   requestor: 'Requester',
   storekeeper: 'Stock Keeper',
-  finance: 'Finance Officer',
-  head_of_department: 'Head of Department',
-  petty_cash: 'Petty Cash Officer',
+  finance: 'Finance',
+  approver: 'Approver',
+  petty_cash: 'Petty Cash',
+  procurement: 'Procurement',
+  auditor: 'Auditors',
+  committee: 'Committee Member',
   admin: 'Administrator'
 };
-const TEMPLATE_HEADERS = ['First Name', 'Last Name', 'Email', 'Role', 'Subdepartment', 'Phone Number'];
+const REQUIRED_DEPARTMENT_ROLES = ROLES.filter((role) => role !== 'admin');
+const TEMPLATE_HEADERS = ['First Name', 'Last Name', 'Email', 'Role', 'Department', 'Phone Number'];
 const USERS_PAGE_SIZE = 8;
 const primaryActionClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-black bg-reference px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2';
 const secondaryActionClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2';
@@ -39,6 +43,10 @@ function Notice({ notice, onClose }) {
 
 function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit }) {
   const editing = Boolean(initial);
+  const roleOptions = initial && !ROLES.includes(initial.role) ? [...ROLES, initial.role] : ROLES;
+  const selectableDepartments = initial?.departmentId && !departments.some((department) => department.id === initial.departmentId)
+    ? [...departments, { id: initial.departmentId, name: initial.department, parentName: 'Current assignment' }]
+    : departments;
   const [form, setForm] = useState({
     name: initial?.name || '',
     email: initial?.email || '',
@@ -82,21 +90,23 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
-        <label className="block text-xs font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })} className="field">{ROLES.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}</select></label>
+        <label className="block text-xs font-bold">Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })} className="field">{roleOptions.map((role) => <option key={role} value={role}>{ROLE_LABELS[role] || role}</option>)}</select></label>
       </div>
-      <label className="block text-xs font-bold">Subdepartment<select required={['supervisor', 'requestor', 'storekeeper', 'head_of_department'].includes(form.role)} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })} className="field"><option value="">Select a subdepartment…</option>{Object.entries(departments.reduce((groups, department) => {
-        const parent = department.parentName || 'Other';
+      <label className="block text-xs font-bold">Department / subdepartment<select required={REQUIRED_DEPARTMENT_ROLES.includes(form.role)} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })} className="field"><option value="">Select a department…</option>{Object.entries(selectableDepartments.reduce((groups, department) => {
+        const parent = department.parentName || 'Departments';
         (groups[parent] ||= []).push(department);
         return groups;
       }, {})).map(([parent, children]) => <optgroup key={parent} label={parent}>{children.map((department) => <option value={department.id} key={department.id}>{department.name}</option>)}</optgroup>)}</select></label>
-      {['supervisor', 'requestor', 'storekeeper', 'head_of_department'].includes(form.role) && <p className="-mt-2 text-[11px] text-black">
+      {REQUIRED_DEPARTMENT_ROLES.includes(form.role) && <p className="-mt-2 text-[11px] text-black">
         {form.role === 'supervisor'
-          ? 'Each subdepartment can have only one active Supervisor. The Supervisor must belong to the subdepartment they oversee.'
+          ? 'Each department or subdepartment can have only one active Reviewer (Supervisor).'
           : form.role === 'requestor'
-            ? 'The Requester must belong to the subdepartment where they work.'
+            ? 'The Requester must belong to the department or subdepartment where they work.'
             : form.role === 'storekeeper'
-              ? 'The Stock Keeper must be assigned to the subdepartment they support.'
-              : 'The Head of Department must belong to the subdepartment they oversee.'}
+              ? 'The Stock Keeper must be assigned to the department or subdepartment they support.'
+              : form.role === 'approver'
+                ? 'The Approver must be assigned to the department or subdepartment they oversee.'
+                : 'Choose the department or subdepartment where this account works.'}
       </p>}
       {form.role === 'supervisor' && <label className="flex items-start gap-2 rounded-lg border border-brand bg-white p-3 text-[11px] text-black">
         <input type="checkbox" checked={form.replaceSupervisor} onChange={(event) => setForm({ ...form, replaceSupervisor: event.target.checked })} className="mt-0.5" />
@@ -268,7 +278,7 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
 
   function downloadErrors() {
     downloadCsv('procurement-users-import-errors.csv', [
-      ['Row', 'Name', 'Email', 'Role', 'Subdepartment', 'Errors'],
+      ['Row', 'Name', 'Email', 'Role', 'Department', 'Errors'],
       ...report.rows.filter((row) => !row.valid).map((row) => [row.row, row.name, row.email, row.role, row.department, row.errors.join('; ')])
     ]);
   }
@@ -288,7 +298,7 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
           <button onClick={() => inputRef.current?.click()} className="flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Upload size={14} />Choose completed file</button>
           <input ref={inputRef} type="file" accept=".csv,text/csv" onChange={handleFile} className="hidden" />
         </div>
-        <p className="text-xs text-black">CSV opens in Excel. Required columns: First Name, Last Name, Email, Role, Subdepartment. Phone Number is optional. A secure temporary password is generated for every imported account.{defaultDepartment?.name ? ` Rows with a blank Subdepartment will be assigned to ${defaultDepartment.name}.` : ''}</p>
+        <p className="text-xs text-black">CSV opens in Excel. Required columns: First Name, Last Name, Email, Role, Department. Phone Number is optional. A secure temporary password is generated for every imported account.{defaultDepartment?.name ? ` Rows with a blank Department will be assigned to ${defaultDepartment.name}.` : ''}</p>
         <ErrorMessage>{error}</ErrorMessage>
         {busy && <p className="text-xs text-black">Validating file…</p>}
         {report && <div className="space-y-3">
@@ -299,7 +309,7 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
           </div>
           <div className="max-h-64 overflow-auto rounded-lg border border-brand">
             <table className="w-full min-w-[560px] text-left text-xs">
-              <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr><th className="px-3 py-2">Row</th><th className="px-3 py-2">User</th><th className="px-3 py-2">Role</th><th className="px-3 py-2">Subdepartment</th><th className="px-3 py-2">Result</th></tr></thead>
+              <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr><th className="px-3 py-2">Row</th><th className="px-3 py-2">User</th><th className="px-3 py-2">Role</th><th className="px-3 py-2">Department</th><th className="px-3 py-2">Result</th></tr></thead>
               <tbody className="divide-y">{report.rows.map((row) => <tr key={row.row}><td className="px-3 py-2">{row.row}</td><td className="px-3 py-2"><div className="font-bold">{row.name || '—'}</div><div className="text-black">{row.email}</div></td><td className="px-3 py-2">{row.role}</td><td className="px-3 py-2">{row.department}</td><td className="px-3 py-2">{row.valid ? <span className="text-black">Ready</span> : <span className="text-black">{row.errors.join(', ')}</span>}</td></tr>)}</tbody>
             </table>
           </div>
@@ -378,7 +388,8 @@ function PermissionGroups({ permissions, selectedSlugs, onToggle, search = '' })
 
 export function AccessControlPage({
   users, user, onGetRoles, onGetPermissions, onUpdateUserRoles,
-  onUpdateRolePermissions, onCreateRole, onCreatePermission, onUpdatePermission, onDeletePermission
+  onUpdateRolePermissions, onCreateRole, onUpdateRole, onDeleteRole,
+  onCreatePermission, onUpdatePermission, onDeletePermission
 }) {
   const canManageRoles = userCan(user, 'manage', 'Roles');
   const canManageUsers = userCan(user, 'manage', 'Users');
@@ -399,6 +410,7 @@ export function AccessControlPage({
   const [editingPermissionId, setEditingPermissionId] = useState(null);
   const [permissionFormOpen, setPermissionFormOpen] = useState(false);
   const [roleForm, setRoleForm] = useState({ name: '', description: '', permissionSlugs: [] });
+  const [editingRoleSlug, setEditingRoleSlug] = useState(null);
   const [permissionForm, setPermissionForm] = useState({
     actionSlug: '', action: '', subject: '', description: '', ownUserOnly: false
   });
@@ -497,15 +509,67 @@ export function AccessControlPage({
     setBusy(true);
     setError('');
     try {
-      const created = await onCreateRole(roleForm);
-      const updatedRoles = await refreshAccessData();
-      const newRole = updatedRoles.find((role) => role.slug === created.slug);
-      setSelectedRoleSlug(newRole?.slug || '');
-      setRoleForm({ name: '', description: '', permissionSlugs: [] });
-      setPermissionSearch('');
-      setRoleView(newRole ? 'details' : 'list');
+      if (editingRoleSlug) {
+        await onUpdateRole(editingRoleSlug, {
+          name: roleForm.name,
+          description: roleForm.description,
+          ...(canManagePermissions ? { permissionSlugs: roleForm.permissionSlugs } : {})
+        });
+        const updatedRoles = await refreshAccessData();
+        setSelectedRoleSlug(editingRoleSlug);
+        setEditingRoleSlug(null);
+        setRoleForm({ name: '', description: '', permissionSlugs: [] });
+        setPermissionSearch('');
+        setRoleView(updatedRoles.some((role) => role.slug === editingRoleSlug) ? 'details' : 'list');
+      } else {
+        const created = await onCreateRole(roleForm);
+        const updatedRoles = await refreshAccessData();
+        const newRole = updatedRoles.find((role) => role.slug === created.slug);
+        setSelectedRoleSlug(newRole?.slug || '');
+        setRoleForm({ name: '', description: '', permissionSlugs: [] });
+        setPermissionSearch('');
+        setRoleView(newRole ? 'details' : 'list');
+      }
     } catch (exception) {
-      setError(exception.message || 'Unable to create role.');
+      setError(exception.message || (editingRoleSlug ? 'Unable to update role.' : 'Unable to create role.'));
+    } finally { setBusy(false); }
+  }
+
+  function startCreateRole() {
+    setEditingRoleSlug(null);
+    setError('');
+    setRoleForm({ name: '', description: '', permissionSlugs: [] });
+    setPermissionSearch('');
+    setRoleView('create');
+  }
+
+  function startEditRole(role) {
+    setEditingRoleSlug(role.slug);
+    setError('');
+    setRoleForm({
+      name: role.name || '',
+      description: role.description || '',
+      permissionSlugs: role.permissionSlugs || []
+    });
+    setPermissionSearch('');
+    setRoleView('edit');
+  }
+
+  async function removeRole(role) {
+    if (!window.confirm(`Delete the ${role.name} role? This cannot be undone.`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onDeleteRole(role.slug);
+      const updatedRoles = await refreshAccessData();
+      if (selectedRoleSlug === role.slug) setSelectedRoleSlug(updatedRoles[0]?.slug || '');
+      if (editingRoleSlug === role.slug) {
+        setEditingRoleSlug(null);
+        setRoleForm({ name: '', description: '', permissionSlugs: [] });
+      }
+      setRoleView('list');
+    } catch (exception) {
+      setError(exception.message || 'Unable to delete role.');
     } finally { setBusy(false); }
   }
 
@@ -557,13 +621,17 @@ export function AccessControlPage({
   }
 
   const isRoleDetails = section === 'roles' && roleView === 'details' && currentRole;
+  const isRoleForm = section === 'roles' && (roleView === 'create' || roleView === 'edit');
   const pageTitle = section === 'roles'
-    ? roleView === 'create' ? 'Create Role' : isRoleDetails ? currentRole.name : 'Roles & Permissions'
+    ? roleView === 'create' ? 'Create Role'
+      : roleView === 'edit' ? 'Edit Role'
+        : isRoleDetails ? currentRole.name : 'Roles & Permissions'
     : section === 'users' ? 'User Assignments' : 'Permission Catalog';
   const pageDescription = section === 'roles'
     ? roleView === 'create' ? 'Name the role and assign the permissions it grants.'
-      : isRoleDetails ? currentRole.description || 'Review and update the subjects and permissions granted by this role.'
-        : 'Manage roles and the permissions assigned to each role.'
+      : roleView === 'edit' ? 'Update the role name, description, and permissions.'
+        : isRoleDetails ? currentRole.description || 'Review and update the subjects and permissions granted by this role.'
+          : 'Manage roles and the permissions assigned to each role.'
     : section === 'users' ? 'Choose the roles that determine each user’s access.'
       : 'Create, update, and remove CASL action and subject permissions.';
 
@@ -572,7 +640,7 @@ export function AccessControlPage({
     <div className="space-y-5 p-5">
       {sections.length > 1 && <nav aria-label="Access control sections" className="flex flex-wrap gap-2 border-b border-subtle pb-3">
         {sections.map((item) => <button key={item.id} type="button"
-          onClick={() => { setSection(item.id); setRoleView('list'); setError(''); }}
+          onClick={() => { setSection(item.id); setRoleView('list'); setEditingRoleSlug(null); setError(''); }}
           aria-current={section === item.id ? 'page' : undefined}
           className={`${section === item.id ? primaryActionClass : secondaryActionClass}`}>
           {item.label}
@@ -587,37 +655,44 @@ export function AccessControlPage({
               <input value={roleSearch} onChange={(event) => setRoleSearch(event.target.value)}
                 className="field pl-9" placeholder="Search roles…" aria-label="Search roles" />
             </label>
-            <button type="button" onClick={() => {
-              setError('');
-              setRoleForm({ name: '', description: '', permissionSlugs: [] });
-              setPermissionSearch('');
-              setRoleView('create');
-            }} className={primaryActionClass}><Plus size={15} />Create Role</button>
+            <button type="button" onClick={startCreateRole} className={primaryActionClass}><Plus size={15} />Create Role</button>
           </div>
           <div className="overflow-hidden rounded-lg border border-brand">
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
-              <span>Role</span><span className="min-w-24">Permissions</span>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
+              <span>Role</span><span className="min-w-24">Permissions</span><span className="min-w-28 text-right">Actions</span>
             </div>
-            {visibleRoles.map((role) => <button key={role.slug} type="button"
-              onClick={() => { setSelectedRoleSlug(role.slug); setRoleView('details'); setError(''); }}
-              className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-subtle px-3 py-3 text-left transition-colors hover:bg-hover">
-              <span className="min-w-0">
+            {visibleRoles.map((role) => <div key={role.slug}
+              className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-t border-subtle px-3 py-3 transition-colors hover:bg-hover">
+              <button type="button"
+                onClick={() => { setSelectedRoleSlug(role.slug); setRoleView('details'); setError(''); }}
+                className="min-w-0 text-left">
                 <strong className="block text-sm font-bold text-black">{role.name}</strong>
                 <span className="mt-0.5 block text-xs text-black">{role.description || 'No description provided.'}</span>
-              </span>
+              </button>
               <span className="min-w-24">
                 <span className="inline-flex min-w-9 justify-center rounded-full bg-hover px-2.5 py-1 text-xs font-bold text-black">
                   {role.permissionSlugs?.length || 0}
                 </span>
               </span>
-            </button>)}
+              <span className="flex min-w-28 justify-end gap-2">
+                <button type="button" aria-label={`Edit ${role.name}`} disabled={busy}
+                  onClick={() => startEditRole(role)} className={iconActionClass}><Pencil size={15} /></button>
+                <button type="button" aria-label={`Delete ${role.name}`} disabled={busy || role.slug === 'admin'}
+                  title={role.slug === 'admin' ? 'The Administrator role cannot be deleted.' : undefined}
+                  onClick={() => removeRole(role)} className={iconActionClass}><Trash2 size={15} /></button>
+              </span>
+            </div>)}
             {!visibleRoles.length && <EmptyState>{roles.length ? 'No roles match your search.' : 'No roles are available.'}</EmptyState>}
           </div>
         </div>}
 
-        {section === 'roles' && roleView === 'create' && <form onSubmit={saveRole} className="space-y-5">
-          <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
-            className={`${secondaryActionClass} mb-1`}><ChevronLeft size={15} />Back to roles</button>
+        {isRoleForm && <form onSubmit={saveRole} className="space-y-5">
+          <button type="button" onClick={() => {
+            setRoleView('list');
+            setEditingRoleSlug(null);
+            setRoleForm({ name: '', description: '', permissionSlugs: [] });
+            setError('');
+          }} className={`${secondaryActionClass} mb-1`}><ChevronLeft size={15} />Back to roles</button>
           <label className="block space-y-1.5 text-xs font-bold">Role Name
             <input required maxLength={100} value={roleForm.name}
               onChange={(event) => setRoleForm({ ...roleForm, name: event.target.value })}
@@ -645,14 +720,30 @@ export function AccessControlPage({
           </section>}
           {!canManagePermissions && <p className="text-xs text-black">You do not have permission to assign permissions to roles.</p>}
           <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-4">
-            <button type="button" onClick={() => setRoleView('list')} className={secondaryActionClass}>Cancel</button>
-            <button type="submit" disabled={busy} className={primaryActionClass}>Create Role</button>
+            <button type="button" onClick={() => {
+              setRoleView('list');
+              setEditingRoleSlug(null);
+              setRoleForm({ name: '', description: '', permissionSlugs: [] });
+            }} className={secondaryActionClass}>Cancel</button>
+            <button type="submit" disabled={busy} className={primaryActionClass}>
+              {editingRoleSlug ? 'Save Changes' : 'Create Role'}
+            </button>
           </div>
         </form>}
 
         {section === 'roles' && isRoleDetails && <div className="space-y-5">
-          <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
-            className={secondaryActionClass}><ChevronLeft size={15} />Back to roles</button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
+              className={secondaryActionClass}><ChevronLeft size={15} />Back to roles</button>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => startEditRole(currentRole)} disabled={busy}
+                className={secondaryActionClass}><Pencil size={15} />Edit Role</button>
+              <button type="button" onClick={() => removeRole(currentRole)}
+                disabled={busy || currentRole.slug === 'admin'}
+                title={currentRole.slug === 'admin' ? 'The Administrator role cannot be deleted.' : undefined}
+                className={secondaryActionClass}><Trash2 size={15} />Delete Role</button>
+            </div>
+          </div>
           <dl className="grid gap-3 rounded-lg border border-brand p-4 sm:grid-cols-2">
             <div><dt className="text-[10px] font-bold uppercase tracking-wide text-black">Role Name</dt>
               <dd className="mt-1 text-sm font-bold">{currentRole.name}</dd></div>
@@ -816,6 +907,11 @@ export function UsersPage({
 
   const topLevelDepartments = departments.filter((department) => department.parentId === null || department.parentId === undefined);
   const subdepartments = departments.filter((department) => department.parentId !== null && department.parentId !== undefined);
+  const departmentsWithChildren = new Set(subdepartments.map((department) => department.parentId));
+  const assignableDepartments = [
+    ...subdepartments,
+    ...topLevelDepartments.filter((department) => !departmentsWithChildren.has(department.id))
+  ];
   const isAllUsersView = selectedDepartment === 'all';
   const isDepartmentView = typeof selectedDepartment === 'number';
   const isSubdepartmentView = typeof selectedSubdepartment === 'number';
@@ -826,6 +922,9 @@ export function UsersPage({
   const activeDepartment = isSubdepartmentView
     ? (departmentMeta || departments.find((department) => department.id === selectedSubdepartment))
     : isDepartmentView ? parentOfSelected : null;
+  const isDirectDepartmentUserView = isSubdepartmentView && selectedSubdepartment === selectedDepartment;
+  const isDirectLeafDepartmentUserView = isDirectDepartmentUserView
+    && !subdepartments.some((department) => department.parentId === selectedDepartment);
   const sourceUsers = isAllUsersView ? users : (departmentUsers ?? []);
   const statusMatches = (person) => statusFilter === 'all'
     || (statusFilter === 'active' ? person.active : !person.active);
@@ -928,6 +1027,9 @@ export function UsersPage({
     setStatusFilter('active');
     setPageIndex(1);
     setMenuFor(null);
+    if (id !== 'all' && !subdepartments.some((department) => department.parentId === id)) {
+      void openSubdepartment(id);
+    }
   }
 
   async function openSubdepartment(id) {
@@ -1020,7 +1122,8 @@ export function UsersPage({
             </tr>
             {topLevelDepartments.map((department) => {
               const children = subdepartments.filter((item) => item.parentId === department.id);
-              const childUsers = children.reduce((total, child) => total + Number(child.activeUserCount || 0), 0);
+              const activeUsers = Number(department.activeUserCount || 0)
+                + children.reduce((total, child) => total + Number(child.activeUserCount || 0), 0);
               return <tr
                 key={department.id}
                 role="button"
@@ -1031,10 +1134,10 @@ export function UsersPage({
               >
                 <td className="px-4 py-3"><div className="flex items-center gap-2"><Building2 size={14} className="text-black" /><span className="font-extrabold">{department.name}</span></div></td>
                 <td className="px-4 py-3 font-bold">{children.length}</td>
-                <td className="px-4 py-3 font-bold">{childUsers}</td>
+                <td className="px-4 py-3 font-bold">{activeUsers}</td>
                 <td className="px-4 py-3 text-black">{department.description || 'No description provided.'}</td>
                 <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1">
-                  <button onClick={(event) => { event.stopPropagation(); openDepartment(department.id); }} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">View subdepartments</button>
+                  <button onClick={(event) => { event.stopPropagation(); openDepartment(department.id); }} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">{children.length ? 'View subdepartments' : 'Manage users'}</button>
                   <button disabled={busy || dialogBusy} onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForDelete(department); setReassignTo(''); setDialog('delete-department'); }} aria-label={`Delete ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold text-black disabled:opacity-50"><Trash2 size={14} /></button>
                   <button onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForEdit(department); setDialog('department'); }} aria-label={`Edit ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold"><Pencil size={14} /></button>
                 </div></td>
@@ -1044,11 +1147,12 @@ export function UsersPage({
           </tbody>
         </table>
       </div>
-    </PageCard> : (isDepartmentView && !isSubdepartmentView) ? <PageCard
+    </PageCard> : (isDepartmentView && !isSubdepartmentView && currentSubdepartments.length > 0) ? <PageCard
       title={`${parentOfSelected?.name || 'Department'} · Subdepartments`}
       description="Create a subdepartment inside this department, then add users inside that subdepartment."
       action={<div className="flex flex-wrap gap-2">
         <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>
+        <button disabled={currentSubdepartments.length > 0} title={currentSubdepartments.length ? 'Add users inside one of this department’s subdepartments.' : undefined} onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"><Plus size={14} />Add user</button>
         <button onClick={() => { setCreatingSubdepartmentIn(parentOfSelected); setDialog('department'); }} className="flex items-center gap-1 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Plus size={14} />Add subdepartment</button>
       </div>}
     >
@@ -1080,6 +1184,14 @@ export function UsersPage({
                 <button onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForEdit(department); setDialog('department'); }} aria-label={`Edit ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold"><Pencil size={14} /></button>
               </div></td>
             </tr>)}
+            {Number(parentOfSelected?.userCount || 0) > 0 && <tr>
+              <td className="px-4 py-3 font-semibold">Directly assigned users</td>
+              <td className="px-4 py-3 font-bold">{parentOfSelected.activeUserCount || 0}</td>
+              <td className="px-4 py-3 text-black">Existing accounts assigned before subdepartments were added.</td>
+              <td className="px-4 py-3 text-right">
+                <button onClick={() => openSubdepartment(parentOfSelected.id)} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">Review assignments</button>
+              </td>
+            </tr>}
             {!currentSubdepartments.length && <tr><td colSpan={4} className="px-4 py-8 text-center text-black">No subdepartments yet. Add one to start adding users.</td></tr>}
           </tbody>
         </table>
@@ -1087,18 +1199,20 @@ export function UsersPage({
     </PageCard> : <section className="overflow-hidden rounded-xl border border-brand bg-white shadow-dashboard">
       <div className="flex flex-col gap-5 border-b border-subtle px-5 py-5 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          {isSubdepartmentView ? <button onClick={() => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to {parentOfSelected?.name || 'subdepartments'}</button>
+          {isDirectDepartmentUserView ? <button onClick={isDirectLeafDepartmentUserView ? resetView : () => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />{isDirectLeafDepartmentUserView ? 'Back to Departments' : `Back to ${parentOfSelected?.name || 'subdepartments'}`}</button>
+            : isSubdepartmentView ? <button onClick={() => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to {parentOfSelected?.name || 'subdepartments'}</button>
             : <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>}
           <h2 className="mt-4 text-xl font-extrabold tracking-tight">{isAllUsersView ? 'All Users' : activeDepartment?.name || 'Subdepartment'}</h2>
           {!isAllUsersView && activeDepartment?.description && <p className="mt-1 max-w-2xl text-xs text-black">{activeDepartment.description}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full bg-brand/10 px-3 py-1 font-bold text-black">{totalAccounts} total user(s)</span>
-            <span className="text-black">{isAllUsersView ? 'Accounts from every subdepartment' : `${parentOfSelected?.name || 'Department'} → ${activeDepartment?.name || 'Subdepartment'}`}</span>
+            <span className="text-black">{isAllUsersView ? 'Accounts from every department' : isDirectDepartmentUserView ? activeDepartment?.name : `${parentOfSelected?.name || 'Department'} → ${activeDepartment?.name || 'Subdepartment'}`}</span>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setDialog('user')} className={primaryActionClass}><Plus size={14} />Add user</button>
+          <button type="button" disabled={isDirectDepartmentUserView && !isDirectLeafDepartmentUserView} title={isDirectDepartmentUserView && !isDirectLeafDepartmentUserView ? 'Add users inside one of this department’s subdepartments.' : undefined} onClick={() => setDialog('user')} className={`${primaryActionClass} disabled:cursor-not-allowed disabled:opacity-50`}><Plus size={14} />Add user</button>
           <button type="button" onClick={() => setDialog('bulk')} className={secondaryActionClass}><FileSpreadsheet size={14} />Add users by template</button>
+          {isDirectDepartmentUserView && <button type="button" onClick={() => { setCreatingSubdepartmentIn(activeDepartment); setDialog('department'); }} className={secondaryActionClass}><Building2 size={14} />Add subdepartment</button>}
           {!isAllUsersView && <button type="button" onClick={() => openDepartment('all')} className={secondaryActionClass}>All users</button>}
         </div>
       </div>
@@ -1127,7 +1241,7 @@ export function UsersPage({
             <col style={{ width: '10%' }} /><col style={{ width: '10%' }} />
             <col style={{ width: '9%' }} /><col style={{ width: '18%' }} />
           </colgroup>
-          <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black"><tr>{['Full Name', 'Email', 'Role', 'Subdepartment', 'Phone Number', 'Account Status', 'Date Created', 'Actions'].map((cell) => <th key={cell} className="whitespace-nowrap px-4 py-3.5 font-bold">{cell}</th>)}</tr></thead>
+          <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black"><tr>{['Full Name', 'Email', 'Role', 'Department', 'Phone Number', 'Account Status', 'Date Created', 'Actions'].map((cell) => <th key={cell} className="whitespace-nowrap px-4 py-3.5 font-bold">{cell}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{pagedUsers.map((person) => <tr key={person.id} className="transition-colors hover:bg-hover">
             <td className="break-words px-4 py-4 align-middle font-semibold">{person.name}</td>
             <td className="break-all px-4 py-4 align-middle">{person.email}</td>
@@ -1162,7 +1276,7 @@ export function UsersPage({
       </div>}
     </section>}
 
-    {dialog === 'user' && <UserForm departments={subdepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
+    {dialog === 'user' && <UserForm departments={assignableDepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
       await run(() => id ? onUpdateUser(id, payload) : onCreateUser(payload), id ? 'Account updated.' : 'Account created.');
       refreshCurrentDepartment();
     }} />}
@@ -1178,7 +1292,7 @@ export function UsersPage({
     />}
     {dialog === 'reset' && <ResetPasswordDialog user={selectedUser} onClose={closeDialog} onSubmit={(id, password) => onResetPassword(id, password)} />}
     {dialog === 'details' && details && <UserDetailsDialog data={details} onClose={closeDialog} />}
-    {dialog === 'bulk' && <BulkImportDialog departments={subdepartments} defaultDepartment={isSubdepartmentView ? activeDepartment : null} onValidate={onBulkValidate} onImport={async (rows) => {
+    {dialog === 'bulk' && <BulkImportDialog departments={assignableDepartments} defaultDepartment={isSubdepartmentView ? activeDepartment : null} onValidate={onBulkValidate} onImport={async (rows) => {
       const result = await onBulkImport(rows);
       refreshCurrentDepartment();
       return result;
@@ -1254,4 +1368,47 @@ export function UsersPage({
       <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black"><AlertTriangle size={14} className="mt-0.5 shrink-0" /><span>{departmentDependencyText(selectedDepartmentForDelete)}{requiresDepartmentReassignment(selectedDepartmentForDelete) ? ' Choose a destination subdepartment to enable deletion.' : ''}</span></p>
     </ConfirmDialog>}
   </>;
+}
+
+export function AuditLogsPage({ onLoad }) {
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  async function load() {
+    setLoading(true);
+    setError('');
+    try {
+      const result = await onLoad();
+      setLogs(result.logs || []);
+    } catch (exception) {
+      setError(exception.message || 'Audit history could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { void load(); }, [onLoad]);
+
+  return <PageCard title="Audit logs" description="Read-only history of account and system activity.">
+    <div className="flex justify-end border-b border-subtle px-5 py-3">
+      <button type="button" onClick={load} disabled={loading} className={secondaryActionClass}><RefreshCw size={13} />Refresh</button>
+    </div>
+    {error && <div role="alert" className="m-4 rounded-lg border border-brand px-4 py-3 text-xs">{error}</div>}
+    {loading ? <div role="status" className="p-8 text-center text-xs">Loading audit history…</div>
+      : logs.length ? <div className="overflow-x-auto">
+        <table className="w-full min-w-[760px] text-left text-xs">
+          <thead className="bg-hover text-[10px] uppercase tracking-wide"><tr>
+            {['Date', 'User', 'Action', 'Record', 'Status change'].map((heading) => <th key={heading} className="px-4 py-3">{heading}</th>)}
+          </tr></thead>
+          <tbody className="divide-y divide-subtle">{logs.map((entry) => <tr key={entry.id}>
+            <td className="whitespace-nowrap px-4 py-3">{dateLabel(entry.createdAt)}</td>
+            <td className="px-4 py-3">{entry.actor || 'System'}</td>
+            <td className="px-4 py-3 font-semibold">{entry.action}</td>
+            <td className="px-4 py-3">{[entry.entityType, entry.entityId].filter(Boolean).join(' · ') || '—'}</td>
+            <td className="px-4 py-3">{[entry.previousStatus, entry.newStatus].filter(Boolean).join(' → ') || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <EmptyState>No audit records were found.</EmptyState>}
+  </PageCard>;
 }

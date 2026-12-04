@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(190) NOT NULL UNIQUE,
   phone VARCHAR(50) NULL,
   password_hash VARCHAR(255) NOT NULL,
-  role ENUM('admin','supervisor','requestor','approver','procurement','storekeeper','finance','committee','head_of_department','petty_cash') NOT NULL DEFAULT 'requestor',
+  role ENUM('admin','supervisor','requestor','approver','procurement','storekeeper','finance','committee','petty_cash','auditor') NOT NULL DEFAULT 'requestor',
   active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -1163,19 +1163,21 @@ CREATE TABLE IF NOT EXISTS requisition_email_comments (
 );
 
 -- Departments form a two-level hierarchy: department -> subdepartment.
--- Only the requested departments are seeded; the startup seeder also prunes
--- anything outside this list on an existing database.
 INSERT IGNORE INTO departments (name, parent_id) VALUES
-  ('Administration', NULL), ('Education', NULL), ('Facility', NULL), ('Stores', NULL);
-
-INSERT IGNORE INTO departments (name, parent_id)
-SELECT 'Procurement', id FROM departments WHERE name = 'Administration';
+  ('Facility', NULL), ('Education', NULL), ('Finance', NULL), ('Family', NULL),
+  ('Leadership Institute', NULL), ('HHR', NULL), ('Administration', NULL);
 
 INSERT IGNORE INTO departments (name, parent_id)
 SELECT 'IT', id FROM departments WHERE name = 'Facility';
 
 INSERT IGNORE INTO departments (name, parent_id)
-SELECT 'StoreKeeper', id FROM departments WHERE name = 'Stores';
+SELECT 'Procurement', id FROM departments WHERE name = 'Finance';
+
+INSERT IGNORE INTO departments (name, parent_id)
+SELECT 'Petty Cash', id FROM departments WHERE name = 'Finance';
+
+INSERT IGNORE INTO departments (name, parent_id)
+SELECT 'Stores', id FROM departments WHERE name = 'Finance';
 
 INSERT IGNORE INTO suppliers (id, name, contact_name, email, phone, rating) VALUES
   (1, 'Bright Office Supplies', 'Grace Niyonzima', 'sales@brightoffice.example', '+250 788 120 400', 4.8),

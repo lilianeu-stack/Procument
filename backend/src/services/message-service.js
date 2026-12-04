@@ -14,21 +14,21 @@ import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
 
 const MESSAGE_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-  'head_of_department', 'finance', 'petty_cash'
+  'approver', 'finance', 'petty_cash'
 ]);
 const ADMIN_PORTAL_ROLES = new Set([
-  'admin', 'procurement', 'approver', 'finance', 'committee', 'head_of_department', 'petty_cash'
+  'admin', 'procurement', 'finance', 'committee', 'petty_cash'
 ]);
 const CONTACT_ROLES = {
   admin: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-    'head_of_department', 'finance', 'petty_cash'],
+    'approver', 'finance', 'petty_cash'],
   procurement: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-    'head_of_department', 'finance'],
-  supervisor: ['requestor', 'head_of_department'],
+    'approver', 'finance'],
+  supervisor: ['requestor', 'approver'],
   requestor: ['supervisor'],
   storekeeper: ['supervisor', 'requestor'],
-  head_of_department: ['supervisor', 'finance', 'procurement', 'admin'],
-  finance: ['admin', 'procurement', 'head_of_department', 'petty_cash'],
+  approver: ['supervisor', 'finance', 'procurement', 'admin'],
+  finance: ['admin', 'procurement', 'approver', 'petty_cash'],
   petty_cash: ['admin', 'finance']
 };
 const MAX_ATTACHMENTS = 5;
@@ -88,7 +88,7 @@ const MANAGER_ROLES = new Set(['admin', 'procurement']);
 // A pair is legal if either side is allowed to initiate it and the data scope
 // of both roles agrees. This is symmetric: once a privileged user has started
 // a conversation, the other party must be able to reply to it.
-const FINANCE_CHAIN_ROLES = new Set(['finance', 'petty_cash', 'head_of_department']);
+const FINANCE_CHAIN_ROLES = new Set(['finance', 'petty_cash', 'approver']);
 
 function pairAllowed(user, row, scope) {
   const viewerRole = user.role;
@@ -104,8 +104,8 @@ function pairAllowed(user, row, scope) {
   if (viewerRole === 'finance' || otherRole === 'finance') {
     return ['procurement', 'admin'].includes(viewerRole === 'finance' ? otherRole : viewerRole);
   }
-  if (viewerRole === 'head_of_department' && otherRole === 'supervisor') return true;
-  if (viewerRole === 'supervisor' && otherRole === 'head_of_department') return true;
+  if (viewerRole === 'approver' && otherRole === 'supervisor') return true;
+  if (viewerRole === 'supervisor' && otherRole === 'approver') return true;
   if (MANAGER_ROLES.has(viewerRole)) {
     return ['supervisor', 'requestor', 'storekeeper'].includes(otherRole);
   }
@@ -564,7 +564,7 @@ function messageLink(role, messageId, requisitionId) {
   if (role === 'storekeeper') {
     return `#/stockkeeper/Messages?message=${messageId}`;
   }
-  if (role === 'head_of_department') {
+  if (role === 'approver') {
     return `#/hod/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
   }
   if (role === 'finance') {
@@ -596,7 +596,7 @@ export async function createMessage(user, payload, connection = pool) {
   if (payload.requisitionId) {
     requisitionId = parseId(payload.requisitionId);
     if (!requisitionId) throw httpError(400, 'Invalid request reference.');
-    const scopedRoles = ['supervisor', 'requestor', 'head_of_department', 'finance'];
+    const scopedRoles = ['supervisor', 'requestor', 'approver', 'finance'];
     if (!scopedRoles.includes(user.role)) {
       throw httpError(403, 'You cannot link a message to this procurement request.');
     }
@@ -608,7 +608,7 @@ export async function createMessage(user, payload, connection = pool) {
     } else if (user.role === 'supervisor') {
       where = 'id = ? AND department_id = ?';
       params = [requisitionId, departmentId];
-    } else if (user.role === 'head_of_department') {
+    } else if (user.role === 'approver') {
       where = `id = ? AND (department_id = ? OR EXISTS (
         SELECT 1 FROM hod_department_assignments hda
          WHERE hda.user_id = ? AND hda.department_id = requisitions.department_id))`;
@@ -651,7 +651,7 @@ export async function createMessage(user, payload, connection = pool) {
         );
         return instructions.length > 0;
       }
-      if (person.role === 'head_of_department') {
+      if (person.role === 'approver') {
         if (Number(person.id) === Number(payment.hodId)) return true;
         const [assignments] = await connection.execute(
           `SELECT 1 FROM hod_department_assignments
@@ -682,7 +682,7 @@ export async function createMessage(user, payload, connection = pool) {
     const canView = async (person) => {
       if (person.role === 'requestor') return Number(person.id) === Number(request.requesterId);
       if (person.role === 'supervisor') return Number(person.id) === Number(request.supervisorId);
-      if (person.role === 'head_of_department') {
+      if (person.role === 'approver') {
         if (Number(person.id) === Number(request.hodId)) return true;
         const [assignments] = await connection.execute(
           'SELECT 1 FROM hod_department_assignments WHERE user_id = ? AND department_id = ? LIMIT 1',

@@ -43,7 +43,7 @@ import {
   markModuleNotificationsRead, shouldMarkModuleOnOpen
 } from './services/sidebarCounts.js';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, defaultPageForPortal, portalForRole, roleLabel,
+  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, defaultPageForPortal, defaultPageForRole, portalForRole, roleLabel,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
@@ -218,7 +218,7 @@ export default function App() {
 
   const portal = user ? portalForRole(user.role) : null;
   const activePortal = route.portal || portal;
-  const activePage = canonicalPage(route.page) || (activePortal ? defaultPageForPortal(activePortal) : null);
+  const activePage = canonicalPage(route.page) || (user ? defaultPageForRole(user.role) : activePortal ? defaultPageForPortal(activePortal) : null);
   const routeUnauthorized = Boolean(user && route.portal) && (
     route.portal !== portal || Boolean(route.page && !canAccessPage(user.role, route.page))
   );
@@ -254,7 +254,7 @@ export default function App() {
         setUser(nextUser);
         const current = readRoute();
         if (!nextPortal) return;
-        if (!current.portal) go(nextPortal, defaultPageForPortal(nextPortal));
+        if (!current.portal) go(nextPortal, defaultPageForRole(nextUser.role));
       })
       .catch(() => localStorage.removeItem('pims-token'))
       .finally(() => { if (active) setAuthLoading(false); });
@@ -355,7 +355,9 @@ export default function App() {
       return path.includes('?') ? `${path}&${filterQuery.slice(1)}` : `${path}${filterQuery}`;
     };
     try {
-      if (portal === 'admin') {
+      if (user.role === 'auditor') {
+        setData((current) => ({ ...initialData, notifications: current.notifications }));
+      } else if (portal === 'admin') {
         const [
           dashboard, requisitions, receivedRequests, inventory, suppliers, rfqs, purchaseOrders,
           goodsReceipts, grnSuppliers, invoices, storeRequests, notifications, committee,
@@ -491,7 +493,7 @@ export default function App() {
     localStorage.setItem('pims-token', result.token);
     setData(initialData);
     setUser(result.user);
-    go(nextPortal, defaultPageForPortal(nextPortal));
+    go(nextPortal, defaultPageForRole(result.user.role));
   }
 
   const logout = useCallback(() => {
@@ -770,7 +772,7 @@ export default function App() {
         void loadData();
         return;
       }
-      const routedDestination = canonicalPage(parsed.page) || defaultPageForPortal(parsed.portal);
+      const routedDestination = canonicalPage(parsed.page) || defaultPageForRole(user.role);
       if (parsed.portal && parsed.portal !== 'admin' && canAccessPage(user.role, routedDestination)) {
         go(parsed.portal, routedDestination, parsed.query);
         void loadData();
@@ -854,8 +856,8 @@ export default function App() {
       attemptedPortal={route.portal}
       attemptedPage={route.page}
       correctPortal={portal}
-      correctPage={portal ? defaultPageForPortal(portal) : null}
-      onContinue={() => go(portal, defaultPageForPortal(portal))}
+      correctPage={portal ? defaultPageForRole(user.role) : null}
+      onContinue={() => go(portal, defaultPageForRole(user.role))}
       onLogout={logout}
     />;
   }
@@ -944,6 +946,8 @@ export default function App() {
     onGetRbacRoles: () => api('/admin/rbac/roles'),
     onGetRbacPermissions: () => api('/admin/rbac/permissions'),
     onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
+    onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),
+    onDeleteRbacRole: (slug) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, {}, 'DELETE'),
     onUpdateUserRoles: (id, roleSlugs) => mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT'),
     onUpdateRolePermissions: (slug, permissionSlugs) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT'),
     onCreateRbacPermission: (form) => mutate('/admin/rbac/permissions', form),
@@ -952,7 +956,8 @@ export default function App() {
     getSettings: () => api('/admin/settings'),
     saveSettings: (settings) => request('/admin/settings', { settings }, 'PUT'),
     resetSettings: (keys) => request('/admin/settings/reset', { keys }, 'POST'),
-    getAuditLogs: () => api('/admin/audit-logs')
+    getAuditLogs: () => api('/admin/audit-logs'),
+    getAuditorAuditLogs: () => api('/auditor/audit-logs')
   };
 
   const dashboardPage = portal === 'supervisor' ? 'Supervisor Dashboard'
