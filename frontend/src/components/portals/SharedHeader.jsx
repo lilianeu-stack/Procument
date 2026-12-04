@@ -1,30 +1,46 @@
 import { ChevronRight, Menu } from 'lucide-react';
 import { roleLabel } from '../../utils/access.js';
+import { buildRoute } from '../../utils/routes.js';
 import AccountMenu from '../ui/AccountMenu.jsx';
 import NotificationCenter from '../../notifications/NotificationCenter.jsx';
 
 const portalStyles = {
+  admin: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Administrator Portal' },
   supervisor: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Supervisor Portal' },
   requester: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Requester Portal' },
-  stockkeeper: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Stock Keeper Portal' }
+  stockkeeper: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Stock Keeper Portal' },
+  finance: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Finance Portal' },
+  hod: { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Approver Portal' },
+  'petty-cash': { badge: 'bg-white text-black', dot: 'bg-reference', label: 'Petty Cash Portal' }
 };
 
 export default function SharedHeader({
-  page, portal, user, notifications = [], counts = {}, open, refreshing, busy,
+  page, portal, homePage, user, notifications = [], counts = {}, open, refreshing, busy,
   onToggle, onNotification, onMenu, onLogout, onProfile,
   onMarkNotificationRead, onMarkAllNotificationsRead, onDeleteNotification, onViewAllNotifications
 }) {
   const style = portalStyles[portal] || portalStyles.supervisor;
+  const portalHomeRoute = buildRoute(portal, homePage);
 
   return <header className="sticky top-0 z-20 flex h-[68px] items-center justify-between border-b border-subtle bg-white px-5 backdrop-blur sm:px-8">
     <div className="flex items-center gap-3">
       <button className="text-black lg:hidden" onClick={onMenu} aria-label="Open navigation"><Menu size={20} /></button>
       <div className="hidden items-center gap-2 text-[11px] text-black sm:flex">
-        <span className={`rounded-md px-2 py-1 font-bold ${style.badge}`}>{style.label}</span>
+        <a href={portalHomeRoute} aria-label={`Go to ${style.label} dashboard`}
+          className={`rounded-md px-2 py-1 font-bold ${style.badge} hover:text-black hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus`}>
+          {style.label}
+        </a>
         <ChevronRight size={13} />
         <span className="font-bold text-black">{page}</span>
       </div>
-      <span className="font-bold sm:hidden">{page}</span>
+      <div className="flex items-center gap-2 sm:hidden">
+        <a href={portalHomeRoute} aria-label={`Go to ${style.label} dashboard`}
+          className="text-[10px] font-bold text-black underline decoration-transparent underline-offset-2 hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
+          {style.label}
+        </a>
+        <ChevronRight size={12} />
+        <span className="font-bold">{page}</span>
+      </div>
       {refreshing && <span className="hidden text-[10px] text-black md:inline">Refreshing…</span>}
     </div>
 
