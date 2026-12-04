@@ -2,14 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES, defaultPageForPortal, portalForRole, PORTALS,
+  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES, defaultPageForPortal, defaultPageForRole, portalForRole, PORTALS,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
   PURCHASE_ORDERS_PAGE, SETTINGS_PAGE, STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES,
   SUPERVISOR_INCOMING_PAGE, SUPERVISOR_PAGES, PROFILE_PAGE
 } from '../src/utils/access.js';
 import { parseRoute, readRouteFromLocation } from '../src/utils/routes.js';
 
-const adminSideRoles = ['admin', 'approver', 'procurement', 'committee'];
+const adminSideRoles = ['admin', 'procurement', 'committee'];
 const sharedPages = ['Overview', 'RFQs', 'Goods receipts', 'Invoices', 'Suppliers', 'Stock overview', 'Store requests'];
 const adminPortalRoles = ['admin', 'procurement'];
 const hiddenAdminPages = ['Requisitions', 'Approvals', 'Audit logs'];
@@ -21,7 +21,7 @@ test('administrator-side roles can access shared procurement pages', () => {
 });
 
 test('restricted pages match the backend role policy', () => {
-  assert.equal(canAccessPage('approver', 'Approvals'), true);
+  assert.equal(canAccessPage('approver', 'Approvals'), false);
   assert.equal(canAccessPage('storekeeper', 'Stock movements'), false);
   assert.equal(canAccessPage('finance', 'Stock movements'), false);
   assert.equal(canAccessPage('admin', 'Users'), true);
@@ -164,7 +164,7 @@ test('Stock Keepers have a dedicated inventory workspace with all eleven pages',
 test('Finance, HOD and Petty Cash users have isolated payment workspaces', () => {
   for (const [role, portal, page] of [
     ['finance', 'finance', 'Payment Requests'],
-    ['head_of_department', 'hod', 'Department Requests'],
+    ['approver', 'hod', 'Department Requests'],
     ['petty_cash', 'petty-cash', 'Instructions']
   ]) {
     assert.equal(portalForRole(role), portal);
@@ -207,18 +207,33 @@ test('procurement opens the administrator shell but only its permitted pages', (
   assert.equal(canAccessPage('procurement', 'Approvals'), false);
 });
 
-test('approver and committee roles receive the Administrator-side portal while Finance is isolated', () => {
-  for (const role of ['approver', 'committee']) {
-    assert.equal(portalForRole(role), 'admin');
-    for (const page of sharedPages) assert.equal(canAccessPage(role, page), true);
-    assert.equal(canAccessPage(role, 'Users'), false);
-    assert.equal(canAccessPage(role, SETTINGS_PAGE), false);
-    assert.equal(canAccessPage(role, RECEIVED_REQUESTS_PAGE), false);
-  }
+test('Auditors open the read-only audit log and profile only', () => {
+  assert.equal(portalForRole('auditor'), 'admin');
+  assert.equal(defaultPageForRole('auditor'), 'Audit logs');
+  assert.equal(canAccessPage('auditor', 'Audit logs'), true);
+  assert.equal(canAccessPage('auditor', PROFILE_PAGE), true);
+  assert.equal(canAccessPage('auditor', 'Users'), false);
+  assert.equal(canAccessPage('auditor', ACCESS_CONTROL_PAGE), false);
+});
+
+test('Approver is the department approval role and cannot access procurement approvals', () => {
+  assert.equal(portalForRole('approver'), 'hod');
+  assert.equal(defaultPageForRole('approver'), 'HOD Dashboard');
+  assert.equal(canAccessPage('approver', 'Department Requests'), true);
+  assert.equal(canAccessPage('approver', 'Users'), false);
+  assert.equal(canAccessPage('approver', SETTINGS_PAGE), false);
+  assert.equal(canAccessPage('approver', RECEIVED_REQUESTS_PAGE), false);
+  assert.equal(canAccessPage('approver', PURCHASE_ORDERS_PAGE), false);
+  assert.equal(portalForRole('head_of_department'), null);
+  assert.equal(portalForRole('committee'), 'admin');
+  for (const page of sharedPages) assert.equal(canAccessPage('committee', page), true);
+  assert.equal(canAccessPage('committee', 'Users'), false);
+  assert.equal(canAccessPage('committee', SETTINGS_PAGE), false);
+  assert.equal(canAccessPage('committee', RECEIVED_REQUESTS_PAGE), false);
   assert.equal(portalForRole('finance'), 'finance');
   assert.equal(canAccessPage('finance', 'Payment Requests'), true);
   assert.equal(canAccessPage('finance', 'RFQs'), false);
-  assert.equal(canAccessPage('approver', 'Approvals'), true);
+  assert.equal(canAccessPage('approver', 'Approvals'), false);
   assert.equal(canAccessPage('finance', 'Approvals'), false);
   assert.equal(canAccessPage('committee', 'Approvals'), false);
 });

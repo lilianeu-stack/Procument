@@ -201,7 +201,7 @@ async function activeHod(connection, departmentId) {
   const [rows] = await connection.execute(
     `SELECT u.id, u.name, u.email
        FROM users u
-      WHERE u.role = 'head_of_department' AND u.active = TRUE
+      WHERE u.role = 'approver' AND u.active = TRUE
         AND (
           u.department_id = ?
           OR EXISTS (
@@ -345,7 +345,7 @@ async function loadRequisition(connection, id, req) {
   } else if (req.user.role === 'supervisor') {
     where += ' AND r.department_id = ?';
     params.push(parseId(req.user.departmentId) || 0);
-  } else if (req.user.role === 'head_of_department') {
+  } else if (req.user.role === 'approver') {
     // A Head of Department is scoped to the Department on their account plus
     // any explicit multi-Department assignment. The check is repeated in every
     // HOD query so a direct URL cannot widen access.
@@ -1233,7 +1233,7 @@ function placeholders(values) {
   return values.map(() => '?').join(',');
 }
 
-router.get('/hod/summary', allowRoles('head_of_department'), async (req, res, next) => {
+router.get('/hod/summary', allowRoles('approver'), async (req, res, next) => {
   try {
     const scope = await hodScope(req.user);
     if (!scope.ids.length) {
@@ -1283,7 +1283,7 @@ router.get('/hod/summary', allowRoles('head_of_department'), async (req, res, ne
   } catch (error) { return next(error); }
 });
 
-router.get('/hod/requisitions', allowRoles('head_of_department'), async (req, res, next) => {
+router.get('/hod/requisitions', allowRoles('approver'), async (req, res, next) => {
   try {
     const scope = await hodScope(req.user);
     if (!scope.ids.length) {
@@ -1331,7 +1331,7 @@ router.get('/hod/requisitions', allowRoles('head_of_department'), async (req, re
   } catch (error) { return next(error); }
 });
 
-router.get('/hod/requisitions/:id', allowRoles('head_of_department'), async (req, res, next) => {
+router.get('/hod/requisitions/:id', allowRoles('approver'), async (req, res, next) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   try {
@@ -1347,7 +1347,7 @@ router.get('/hod/requisitions/:id', allowRoles('head_of_department'), async (req
   } catch (error) { return next(error); }
 });
 
-router.post('/hod/requisitions/:id/decision', allowRoles('head_of_department'), async (req, res, next) => {
+router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req, res, next) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   const decision = text(req.body.decision, 30);
@@ -1673,7 +1673,7 @@ router.post('/finance/requisitions/:id/review', allowRoles('finance'), async (re
   } catch (error) { return next(error); }
 });
 
-router.get('/requisitions/:id/attachments/:attachmentId', allowRoles('requestor', 'supervisor', 'admin', 'head_of_department', 'finance'), async (req, res, next) => {
+router.get('/requisitions/:id/attachments/:attachmentId', allowRoles('requestor', 'supervisor', 'admin', 'approver', 'finance'), async (req, res, next) => {
   try {
     const requisitionId = parseId(req.params.id);
     const attachmentId = parseId(req.params.attachmentId);

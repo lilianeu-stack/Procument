@@ -271,7 +271,7 @@ before(async () => {
   department = await createDepartment(`QA Routing Dept ${stamp}`);
   otherDepartment = await createDepartment(`QA Routing Other ${stamp}`);
   supervisor = await createUser('QA Routing Supervisor', 'supervisor', 'supervisor', department.id);
-  hod = await createUser('QA Routing HOD', 'hod', 'head_of_department', department.id);
+  hod = await createUser('QA Routing Approver', 'hod', 'approver', department.id);
   requester = await createUser('QA Routing Requester', 'requester', 'requestor', department.id);
   otherSupervisor = await createUser('QA Routing Other Supervisor', 'other-supervisor', 'supervisor', otherDepartment.id);
   procurement = await createUser('QA Routing Procurement', 'procurement', 'procurement', null);
@@ -284,7 +284,7 @@ before(async () => {
   centralStoresStockkeeper = await createUser(
     'QA Central Stores Stock Keeper', 'central-stores-stockkeeper', 'storekeeper', Number(storesDepartment.id)
   );
-  approver = await createUser('QA Routing Approver', 'approver', 'approver', null);
+  approver = await createUser('QA Routing PO Administrator', 'po-approver', 'admin', null);
 });
 
 after(async () => {

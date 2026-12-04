@@ -20,7 +20,7 @@ const protectedRouter = Router();
 export const publicRouter = Router();
 
 const procurementRoles = ['admin', 'procurement'];
-const readRoles = ['admin', 'procurement', 'approver', 'committee', 'finance'];
+const readRoles = ['admin', 'procurement', 'committee', 'finance'];
 const DEFAULT_LINK_HOURS = 72;
 const ACTIVE_RESPONSE_STATUSES = ['Pending', 'Invited', 'Opened', 'Draft', 'Email failed'];
 

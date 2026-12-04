@@ -6,7 +6,7 @@ import { allowRoles } from '../middleware/auth.js';
 import { businessDate, dateFilterClause, parseDateFilter } from '../utils/dates.js';
 
 const router = Router();
-const approvers = ['admin', 'approver'];
+const storeRequestDecisionRoles = ['admin'];
 
 router.get('/store-requests', async (req, res, next) => {
   try {
@@ -80,7 +80,7 @@ router.post('/store-requests', async (req, res, next) => {
   } finally { connection.release(); }
 });
 
-router.patch('/store-requests/:id/decision', allowRoles(...approvers), async (req, res, next) => {
+router.patch('/store-requests/:id/decision', allowRoles(...storeRequestDecisionRoles), async (req, res, next) => {
   const decision = req.body.decision;
   if (!['Approved', 'Rejected'].includes(decision)) return res.status(400).json({ message: 'Decision must be Approved or Rejected.' });
   const connection = await pool.getConnection();

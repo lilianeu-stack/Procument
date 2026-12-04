@@ -19,7 +19,7 @@ test('report definitions exclude credentials, tokens, file payloads and raw audi
 test('export permissions match the pages each role can actually open', () => {
   assert.equal(canExport(null, 'requisitions'), false);
   assert.equal(canExport({ role: 'admin' }, 'users'), true);
-  assert.equal(canExport({ role: 'approver' }, 'requisitions'), true);
+  assert.equal(canExport({ role: 'approver' }, 'requisitions'), false);
   assert.equal(canExport({ role: 'procurement' }, 'invoices'), true);
   assert.equal(canExport({ role: 'procurement' }, 'storeRequests'), true);
   assert.equal(canExport({ role: 'procurement' }, 'inventoryMovements'), true);
@@ -36,7 +36,7 @@ test('export permissions match the pages each role can actually open', () => {
   assert.equal(canExport({ role: 'supervisor' }, 'auditLogs'), false);
 
   const roles = Object.fromEntries(availableExports().map((entry) => [entry.key, entry.role]));
-  assert.deepEqual([...roles.requisitions].sort(), ['admin', 'approver']);
+  assert.deepEqual([...roles.requisitions].sort(), ['admin']);
   assert.deepEqual([...roles.invoices].sort(), ['finance', 'procurement']);
   assert.deepEqual([...roles.storeRequests].sort(), ['procurement', 'storekeeper']);
   assert.deepEqual([...roles.committeeMembers].sort(), ['admin', 'procurement']);

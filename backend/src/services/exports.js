@@ -53,8 +53,7 @@ const rolesFor = (definition) => (Array.isArray(definition.role) ? definition.ro
 const EXPORT_DEFINITIONS = {
   requisitions: {
     label: 'Purchase Requisitions',
-    role: ['admin', 'approver'],
-    scope: 'approver-pending',
+    role: ['admin'],
     dateFields: { created: 'r.created_at', submitted: 'r.submitted_at', approved: 'r.supervisor_decision_at', forwarded: 'r.forwarded_at', required: 'r.required_by' },
     defaultField: 'submitted',
     textFilters: [
@@ -909,7 +908,7 @@ const RECORD_QUERIES = {
       WHERE q.id = ?`
   },
   purchaseOrder: {
-    roles: ['admin', 'procurement', 'approver'],
+    roles: ['admin', 'procurement'],
     label: 'Purchase Order',
     sql: `
       SELECT p.id, p.reference, p.type, p.total, p.status, p.delivery_date AS deliveryDate,
@@ -940,7 +939,7 @@ const RECORD_QUERIES = {
       WHERE a.entity_type = 'purchase_order' AND a.entity_id = ? ORDER BY a.created_at, a.id`
   },
   supplierPricingResponse: {
-    roles: ['admin', 'procurement', 'approver', 'committee', 'finance'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     label: 'Supplier Pricing Response',
     sql: `
       SELECT res.id, CONCAT(res.supplier_name, ' · ', po.reference) AS reference,
@@ -971,7 +970,7 @@ const RECORD_QUERIES = {
       WHERE a.entity_type = 'supplier_pricing_response' AND a.entity_id = ? ORDER BY a.created_at, a.id`
   },
   supplierQuoteComparison: {
-    roles: ['admin', 'procurement', 'approver', 'committee', 'finance'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     label: 'Supplier Quotation Comparison',
     sql: `
       SELECT req.id AS requestId, req.reference, po.reference AS purchaseOrder,
@@ -2074,11 +2073,6 @@ async function reportScope(definition, query, user) {
       throw error;
     }
     return { clause: 'AND m.item_id = ?', params: [itemId, itemId] };
-  }
-  if (definition.scope === 'approver-pending') {
-    return identity.role === 'approver'
-      ? { clause: "AND r.status IN ('Pending Supervisor Review', 'Pending Supervisor Approval')", params: [] }
-      : { clause: '', params: [] };
   }
   if (identity.role !== 'supervisor') return { clause: '', params: [] };
   const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);

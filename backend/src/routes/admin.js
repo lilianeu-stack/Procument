@@ -10,7 +10,11 @@ import { clearSettingsCache, getSettings, saveSettings, SETTINGS_DEFAULTS } from
 
 const router = Router();
 const ROLES = USER_ROLES;
-const DEPARTMENT_ASSIGNED_ROLES = ['supervisor', 'requestor', 'storekeeper', 'head_of_department'];
+const NEW_USER_ROLES = new Set([
+  'requestor', 'supervisor', 'approver', 'finance', 'petty_cash',
+  'procurement', 'auditor', 'admin'
+]);
+const DEPARTMENT_ASSIGNED_ROLES = USER_ROLES.filter((role) => role !== 'admin');
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_ROWS = 500;
 const SLUG_PATTERN = /^[a-z][a-z0-9_]{1,99}$/;
@@ -85,6 +89,117 @@ router.post('/rbac/roles', allowPermission('manage', 'Roles'), async (req, res, 
   } catch (error) {
     await connection.rollback();
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A role with that slug already exists.' });
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.put('/rbac/roles/:slug', allowPermission('manage', 'Roles'), async (req, res, next) => {
+  const roleSlug = text(req.params.slug, 80);
+  if (!SLUG_PATTERN.test(roleSlug)) return badRequest(res, 'Invalid role identifier.');
+  const name = req.body.name === undefined ? null : text(req.body.name, 100);
+  const description = req.body.description === undefined
+    ? undefined : (text(req.body.description, 255) || null);
+  const hasPermissions = req.body.permissionSlugs !== undefined;
+  const permissionSlugs = req.body.permissionSlugs;
+  if ((name !== null && !name) ||
+      (hasPermissions && (!Array.isArray(permissionSlugs) ||
+        permissionSlugs.some((permissionSlug) => typeof permissionSlug !== 'string')))) {
+    return badRequest(res, 'Enter a valid role name and valid permissions.');
+  }
+  const slugs = hasPermissions ? [...new Set(permissionSlugs)] : [];
+  if (roleSlug === 'admin' && hasPermissions &&
+      REQUIRED_ADMIN_PERMISSIONS.some((permissionSlug) => !slugs.includes(permissionSlug))) {
+    return badRequest(res, 'The Administrator role must retain its core role and permission management access.');
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [roles] = await connection.execute(
+      'SELECT id, name, description FROM roles WHERE slug = ? LIMIT 1 FOR UPDATE', [roleSlug]
+    );
+    if (!roles.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Role not found.' });
+    }
+    const current = roles[0];
+    const nextName = name === null ? current.name : name;
+    const nextDescription = description === undefined ? current.description : description;
+    let permissions = [];
+    if (hasPermissions) {
+      [permissions] = slugs.length
+        ? await connection.query('SELECT id, action_slug FROM permissions WHERE action_slug IN (?)', [slugs])
+        : [[]];
+      if (permissions.length !== slugs.length) {
+        await connection.rollback();
+        return badRequest(res, 'One or more permission slugs do not exist.');
+      }
+    }
+    await connection.execute(
+      'UPDATE roles SET name = ?, description = ? WHERE id = ?',
+      [nextName, nextDescription, current.id]
+    );
+    if (hasPermissions) {
+      await connection.execute('DELETE FROM role_permissions WHERE role_id = ?', [current.id]);
+      for (const permission of permissions) {
+        await connection.execute(
+          'INSERT INTO role_permissions (role_id, permission_id, granted_by) VALUES (?, ?, ?)',
+          [current.id, permission.id, req.user.id]
+        );
+      }
+    }
+    await writeAudit(connection, req.user.id, 'role_updated', 'role', roleSlug, {
+      name: nextName,
+      description: nextDescription,
+      ...(hasPermissions ? { permissionSlugs: slugs } : {})
+    });
+    await connection.commit();
+    return res.json({
+      id: current.id,
+      slug: roleSlug,
+      name: nextName,
+      description: nextDescription,
+      ...(hasPermissions ? { permissionSlugs: slugs } : {})
+    });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally { connection.release(); }
+});
+
+router.delete('/rbac/roles/:slug', allowPermission('manage', 'Roles'), async (req, res, next) => {
+  const roleSlug = text(req.params.slug, 80);
+  if (!SLUG_PATTERN.test(roleSlug)) return badRequest(res, 'Invalid role identifier.');
+  if (roleSlug === 'admin') {
+    return badRequest(res, 'The Administrator role cannot be deleted.');
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [roles] = await connection.execute(
+      'SELECT id, name FROM roles WHERE slug = ? LIMIT 1 FOR UPDATE', [roleSlug]
+    );
+    if (!roles.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Role not found.' });
+    }
+    const [[usage]] = await connection.execute(
+      'SELECT COUNT(*) AS total FROM user_roles WHERE role_id = ?', [roles[0].id]
+    );
+    const assignedUsers = Number(usage.total);
+    if (assignedUsers > 0) {
+      await connection.rollback();
+      return res.status(409).json({
+        message: `This role is assigned to ${assignedUsers} user(s). Reassign them before deleting the role.`
+      });
+    }
+    await connection.execute('DELETE FROM roles WHERE id = ?', [roles[0].id]);
+    await writeAudit(connection, req.user.id, 'role_deleted', 'role', roleSlug, {
+      name: roles[0].name
+    });
+    await connection.commit();
+    return res.json({ message: 'Role deleted.' });
+  } catch (error) {
+    await connection.rollback();
     return next(error);
   } finally { connection.release(); }
 });
@@ -426,13 +541,34 @@ function wantsReplacement(value) {
   return value === true || value === 'true' || value === 1 || value === '1';
 }
 
-function departmentAssignmentError(role, departmentId, active = true) {
-  if (active && DEPARTMENT_ASSIGNED_ROLES.includes(role) && !departmentId) {
-    const label = role === 'supervisor' ? 'A Supervisor' : role === 'requestor' ? 'A Requester'
-      : role === 'head_of_department' ? 'A Head of Department' : 'A Stock Keeper';
-    return `${label} must be assigned to a Department.`;
+async function departmentAssignmentError(connection, role, departmentId, active = true) {
+  if (!active || !DEPARTMENT_ASSIGNED_ROLES.includes(role)) return null;
+  const label = role === 'supervisor' ? 'A Reviewer (Supervisor)'
+    : role === 'requestor' ? 'A Requester'
+      : role === 'approver' ? 'An Approver'
+        : role === 'auditor' ? 'An Auditor' : `A ${roleLabel(role)}`;
+  if (!departmentId) return `${label} must be assigned to a Department or subdepartment.`;
+  const [[department]] = await connection.execute(
+    `SELECT d.id,
+       EXISTS(SELECT 1 FROM departments child WHERE child.parent_id = d.id) AS hasChildren
+     FROM departments d WHERE d.id = ? LIMIT 1`,
+    [departmentId]
+  );
+  if (department && department.hasChildren) {
+    return 'Choose a subdepartment for this account; this department contains subdepartments.';
   }
   return null;
+}
+
+function roleLabel(role) {
+  return ({
+    finance: 'Finance',
+    petty_cash: 'Petty Cash',
+    procurement: 'Procurement',
+    storekeeper: 'Stock Keeper',
+    committee: 'Committee Member',
+    approver: 'Approver'
+  })[role] || String(role || 'User').replace(/_/g, ' ');
 }
 
 async function otherActiveSupervisors(connection, departmentId, exceptId = null) {
@@ -743,18 +879,20 @@ router.post('/users', async (req, res, next) => {
   const departmentId = req.body.departmentId === undefined || req.body.departmentId === null || req.body.departmentId === ''
     ? null : parseId(req.body.departmentId);
   const replaceSupervisor = wantsReplacement(req.body.replaceSupervisor);
-  if (!name || !EMAIL_PATTERN.test(email) || password.length < 12 || !ROLES.includes(role)) {
+  if (!name || !EMAIL_PATTERN.test(email) || password.length < 12 || !NEW_USER_ROLES.has(role)) {
     return badRequest(res, 'Enter a name, valid email, 12-character password, and valid role.');
   }
   if (departmentId === null && req.body.departmentId !== undefined && req.body.departmentId !== null && req.body.departmentId !== '') {
     return badRequest(res, 'Invalid department.');
   }
-  const assignmentError = departmentAssignmentError(role, departmentId);
-  if (assignmentError) return badRequest(res, assignmentError);
-
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    const assignmentError = await departmentAssignmentError(connection, role, departmentId);
+    if (assignmentError) {
+      await connection.rollback();
+      return badRequest(res, assignmentError);
+    }
     if (await emailTaken(connection, email)) {
       await connection.rollback();
       return badRequest(res, 'An account with that email already exists.');
@@ -832,7 +970,15 @@ router.patch('/users/:id', async (req, res, next) => {
       await connection.rollback();
       return badRequest(res, 'The selected department does not exist.');
     }
-    const assignmentError = departmentAssignmentError(nextRole, nextDepartmentId, Boolean(current.active));
+    if (role !== undefined && role !== current.role && !NEW_USER_ROLES.has(role)) {
+      await connection.rollback();
+      return badRequest(res, 'That legacy role can remain on this account but cannot be newly assigned.');
+    }
+    const departmentChanged = Number(nextDepartmentId || 0) !== Number(current.department_id || 0);
+    const roleChanged = nextRole !== current.role;
+    const assignmentError = departmentChanged || roleChanged
+      ? await departmentAssignmentError(connection, nextRole, nextDepartmentId, Boolean(current.active))
+      : null;
     if (assignmentError) {
       await connection.rollback();
       return badRequest(res, assignmentError);
@@ -892,7 +1038,7 @@ router.patch('/users/:id/status', async (req, res, next) => {
     }
     let replacedSupervisor = false;
     if (active) {
-      const assignmentError = departmentAssignmentError(existing[0].role, existing[0].departmentId);
+      const assignmentError = await departmentAssignmentError(connection, existing[0].role, existing[0].departmentId);
       if (assignmentError) {
         await connection.rollback();
         return badRequest(res, assignmentError);
@@ -1002,7 +1148,11 @@ router.get('/users/:id/activity', async (req, res, next) => {
 });
 
 async function validateBulkUsers(rows, connection) {
-  const [departments] = await connection.execute('SELECT id, name FROM departments ORDER BY name');
+  const [departments] = await connection.execute(
+    `SELECT d.id, d.name, d.parent_id AS parentId,
+       EXISTS(SELECT 1 FROM departments child WHERE child.parent_id = d.id) AS hasChildren
+     FROM departments d ORDER BY d.name`
+  );
   const [supervisors] = await connection.execute(
     `SELECT id, name, department_id AS departmentId FROM users
       WHERE role = 'supervisor' AND active = TRUE ORDER BY id`
@@ -1024,11 +1174,12 @@ async function validateBulkUsers(rows, connection) {
     const errors = [];
     if (!name) errors.push('Missing name');
     if (!EMAIL_PATTERN.test(email)) errors.push('Invalid email');
-    if (!ROLES.includes(role)) errors.push('Invalid role');
-    if (!department) errors.push('Invalid department');
+    if (!NEW_USER_ROLES.has(role)) errors.push('Invalid or unavailable role');
+    if (departmentName && !department) errors.push('Invalid department');
     if (DEPARTMENT_ASSIGNED_ROLES.includes(role) && !department) {
-      errors.push('A Supervisor, Requester, Stock Keeper, or Head of Department must have a Department');
+      errors.push('This role must be assigned to a Department or subdepartment');
     }
+    if (department?.hasChildren) errors.push('Choose a subdepartment; this department contains subdepartments');
     if (role === 'supervisor' && department) {
       const existing = supervisors.find((item) => Number(item.departmentId) === department.id);
       if (existing) errors.push(`Department already has an active Supervisor (${existing.name})`);

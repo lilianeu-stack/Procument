@@ -510,31 +510,51 @@ test('password change verifies the current password and keeps credentials out of
   assert.equal(login.status, 200);
 });
 
-test('administrator creates assigned Stock Keeper accounts and login resolves the dedicated portal', async () => {
+test('legacy Stock Keeper role cannot be newly assigned to an account', async () => {
   const email = `qa.stockkeeper.unassigned.${Date.now()}@example.org`;
   const payload = {
     name: 'QA New Stock Keeper', email, password: PASSWORD, role: 'storekeeper'
   };
+  for (const body of [payload, { ...payload, departmentId: departments.a.id }]) {
+    const result = await request('/admin/users', { method: 'POST', user: admin, body });
+    assert.equal(result.response.status, 400);
+    assert.match(result.data.message, /valid role/i);
+  }
+});
+
+test('Auditor accounts require a leaf department and can only read audit logs', async () => {
+  const listed = await request('/admin/departments', { user: admin });
+  assert.equal(listed.response.status, 200, listed.data.message);
+  const finance = listed.data.departments.find((department) => department.name === 'Finance');
+  const stores = listed.data.departments.find((department) => department.name === 'Stores');
+  assert.ok(finance);
+  assert.ok(stores);
+
+  const email = `qa.auditor.${Date.now()}@example.org`;
+  const payload = { name: 'QA Auditor', email, password: PASSWORD, role: 'auditor' };
   const missingDepartment = await request('/admin/users', { method: 'POST', user: admin, body: payload });
   assert.equal(missingDepartment.response.status, 400);
-  assert.match(missingDepartment.data.message, /Stock Keeper.*Department/i);
+  assert.match(missingDepartment.data.message, /Auditor.*Department/i);
+
+  const parentDepartment = await request('/admin/users', {
+    method: 'POST', user: admin, body: { ...payload, departmentId: finance.id }
+  });
+  assert.equal(parentDepartment.response.status, 400);
+  assert.match(parentDepartment.data.message, /choose a subdepartment/i);
 
   const created = await request('/admin/users', {
-    method: 'POST', user: admin, body: { ...payload, departmentId: departments.a.id }
+    method: 'POST', user: admin, body: { ...payload, departmentId: stores.id }
   });
   assert.equal(created.response.status, 201, created.data.message);
   createdUserIds.push(created.data.id);
-  assert.equal(created.data.role, 'storekeeper');
-  assert.equal(created.data.departmentId, departments.a.id);
-  const login = await fetch(`${baseUrl}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password: PASSWORD })
-  });
-  const result = await login.json();
-  assert.equal(login.status, 200, result.message);
-  assert.equal(result.user.portal, 'stockkeeper');
-  assert.equal(result.user.roleLabel, 'Stock Keeper');
+
+  const auditor = { id: created.data.id };
+  const logs = await request('/auditor/audit-logs', { user: auditor });
+  assert.equal(logs.response.status, 200, logs.data.message);
+  assert.ok(Array.isArray(logs.data.logs));
+
+  const usersPage = await request('/admin/users', { user: auditor });
+  assert.equal(usersPage.response.status, 403);
 });
 
 test('Stock Keeper APIs are isolated from Administrator and Supervisor functions', async () => {
@@ -822,7 +842,7 @@ test('concurrent Stock Keeper issues cannot overdraw an inventory balance', asyn
   assert.equal(Number(balance.quantity), 1);
 });
 
-test('back-office roles sign in to the Administrator-side portal', async () => {
+test('Approver accounts sign in to the Head of Department portal only', async () => {
   const response = await fetch(`${baseUrl}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -831,24 +851,40 @@ test('back-office roles sign in to the Administrator-side portal', async () => {
   const result = await response.json();
   assert.equal(response.status, 200, result.message);
   assert.equal(result.user.role, 'approver');
-  assert.equal(result.user.portal, 'admin');
+  assert.equal(result.user.portal, 'hod');
+  assert.equal(result.user.roleLabel, 'Approver');
 
-  for (const path of [
-    '/dashboard',
-    '/requisitions',
-    '/inventory',
-    '/suppliers',
-    '/rfqs',
-    '/purchase-orders',
-    '/goods-receipts',
-    '/invoices',
-    '/store-requests',
-    '/notifications'
-  ]) {
+  for (const path of ['/portal/hod/summary', '/portal/hod/requisitions', '/messages/conversations']) {
     const data = await request(path, { user: result.user });
     assert.equal(data.response.status, 200, `${path}: ${data.data.message || data.response.statusText}`);
   }
-  assert.equal((await request('/procurement/received-requests', { user: result.user })).response.status, 403);
+  for (const path of ['/dashboard', '/purchase-orders', '/store-requests']) {
+    assert.equal((await request(path, { user: result.user })).response.status, 403, `${path} must remain restricted.`);
+  }
+  for (const path of ['/purchase-orders/1/decision', '/store-requests/1/decision']) {
+    const denied = await request(path, { method: 'PATCH', user: result.user, body: { decision: 'Approved' } });
+    assert.equal(denied.response.status, 403, `${path} must not grant non-department approval rights.`);
+  }
+});
+
+test('Approver is the only department approval role and cannot be used for PO approvals', async () => {
+  const [rows] = await pool.execute(
+    `SELECT r.slug, r.name, p.action_slug AS actionSlug
+       FROM roles r
+       LEFT JOIN role_permissions rp ON rp.role_id = r.id
+       LEFT JOIN permissions p ON p.id = rp.permission_id
+      WHERE r.slug IN ('approver', 'head_of_department')
+      ORDER BY r.slug, p.action_slug`
+  );
+  assert.ok(rows.some((row) => row.slug === 'approver' && row.name === 'Approver'));
+  assert.ok(rows.every((row) => row.slug !== 'head_of_department'));
+  assert.ok(!rows.some((row) => row.slug === 'approver' && row.actionSlug === 'manage_purchase_orders'));
+
+  const [[roleColumn]] = await pool.execute(
+    `SELECT COLUMN_TYPE AS columnType FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'role'`
+  );
+  assert.ok(!roleColumn.columnType.includes("'head_of_department'"));
 });
 
 test('authentication resolves role changes even with an older token', async () => {
@@ -2775,6 +2811,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
   const emailDepartment = await createDepartment(`QA Email Dept ${stamp}`);
   const emailSupervisor = await createUser('QA Email Supervisor', `qa.email.supervisor.${stamp}@example.org`, 'supervisor', emailDepartment.id);
   const emailRequester = await createUser('QA Email Requester', `qa.email.requester.${stamp}@example.org`, 'requestor', emailDepartment.id);
+  const emailApprover = await createUser('QA Email Approver', `qa.email.approver.${stamp}@example.org`, 'approver', emailDepartment.id);
 
   async function makeSupplier(name, email) {
     const response = await request('/suppliers', { method: 'POST', user: admin, body: { name, email } });
@@ -2787,14 +2824,15 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     const created = await submitRequest(emailRequester, suffix);
     assert.equal(created.response.status, 201, created.data.message);
     if (created.response.status === 201) createdRequisitionIds.push(created.data.id);
-    const approved = await request(`/portal/supervisor/requisitions/${created.data.id}/decision`, {
-      method: 'POST', user: emailSupervisor, body: { decision: 'Approve' }
+    const routed = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
+      method: 'POST', user: emailSupervisor, body: { destination: 'Head of Department' }
+    });
+    assert.equal(routed.response.status, 200, routed.data.message);
+    const approved = await request(`/portal/hod/requisitions/${created.data.id}/decision`, {
+      method: 'POST', user: emailApprover,
+      body: { decision: 'Approve', destination: 'Procurement', comments: 'QA email test' }
     });
     assert.equal(approved.response.status, 200, approved.data.message);
-    const forwarded = await request(`/portal/supervisor/requisitions/${created.data.id}/route`, {
-      method: 'POST', user: emailSupervisor, body: { destination: 'Procurement' }
-    });
-    assert.equal(forwarded.response.status, 200, forwarded.data.message);
     return created.data;
   }
 
@@ -3041,9 +3079,9 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
 
   // Create the procurement fixtures while email is still unconfigured so the
   // relay captures only the approval workflow messages asserted below.
-  const approver = await createUser('QA PO Approver', `qa.po.approver.${stamp}@example.org`, 'approver', departments.a.id);
-  const otherApprover = await createUser('QA PO Approver Two', `qa.po.approver.two.${stamp}@example.org`, 'approver', departments.a.id);
-  const inactiveApprover = await createUser('QA Inactive Approver', `qa.po.approver.inactive.${stamp}@example.org`, 'approver', departments.a.id, false);
+  const approver = await createUser('QA PO Administrator', `qa.po.approver.${stamp}@example.org`, 'admin', null);
+  const otherApprover = await createUser('QA PO Administrator Two', `qa.po.approver.two.${stamp}@example.org`, 'admin', null);
+  const inactiveApprover = await createUser('QA Inactive PO Administrator', `qa.po.approver.inactive.${stamp}@example.org`, 'admin', null, false);
   const approveOrder = await createAwardedPurchaseOrder('POAPPA', { quoteAmount: 1234567 });
   const rejectOrder = await createAwardedPurchaseOrder('POAPPR', { quoteAmount: 2345678 });
   const securityOrder = await createAwardedPurchaseOrder('POAPPS', { quoteAmount: 3456789 });
@@ -3110,10 +3148,11 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     const eligible = await request('/purchase-orders/approvers', { user: users.procurement });
     assert.equal(eligible.response.status, 200, eligible.data.message);
     const eligibleIds = new Set(eligible.data.users.map((user) => user.id));
-    assert.ok(eligibleIds.has(approver.id), 'an active Approver must be selectable');
+    assert.ok(eligibleIds.has(approver.id), 'an active Administrator must be selectable');
     assert.ok(eligibleIds.has(otherApprover.id));
     assert.ok(eligibleIds.has(admin.id), 'an active Administrator must be selectable');
     assert.ok(!eligibleIds.has(inactiveApprover.id), 'an inactive user must not be selectable');
+    assert.ok(!eligibleIds.has(users.legacy.id), 'the department Approver must not be selectable for purchase orders');
     assert.ok(!eligibleIds.has(users.procurement.id), 'Procurement must not be selectable as its own approver');
     assert.ok(!eligibleIds.has(approveOrder.requester.id), 'a Requester must not be selectable');
     const requesterBlocked = await request('/purchase-orders/approvers', { user: users.requesterA });

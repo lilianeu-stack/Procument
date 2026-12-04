@@ -649,7 +649,7 @@ export default function PurchaseOrdersPage({
   const openedQueryOrder = useRef(null);
   const openedQueryRfq = useRef(null);
   const canCreate = ['admin', 'procurement'].includes(user.role);
-  const canApprove = ['admin', 'approver'].includes(user.role);
+  const canApprove = user.role === 'admin';
   const canReceive = ['admin', 'storekeeper', 'procurement'].includes(user.role);
 
   const requestId = requisition ? Number(requisition.id ?? requisition) : null;

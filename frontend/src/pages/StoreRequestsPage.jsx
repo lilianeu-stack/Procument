@@ -30,7 +30,7 @@ function StoreRequestForm({ items, onClose, onSubmit }) {
 export default function StoreRequestsPage({ requests, items, user, onCreate, onDecision, onIssue }) {
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
-  const approver = ['admin', 'approver'].includes(user.role);
+  const canDecide = user.role === 'admin';
   const storekeeper = ['admin', 'storekeeper'].includes(user.role);
 
   async function act(action) {
@@ -75,12 +75,12 @@ export default function StoreRequestsPage({ requests, items, user, onCreate, onD
               <td className="px-5 py-4 align-middle"><StatusBadge value={request.status} /></td>
               <td className="px-5 py-4 align-middle">
                 <div className="flex flex-wrap gap-1.5">
-                  {approver && request.status === 'Pending' && <>
+                  {canDecide && request.status === 'Pending' && <>
                     <button type="button" onClick={() => act(() => onDecision(request.id, 'Approved'))} className={approveButtonClass}>Approve</button>
                     <button type="button" onClick={() => act(() => onDecision(request.id, 'Rejected'))} className={secondaryActionClass}>Reject</button>
                   </>}
                   {storekeeper && request.status === 'Approved' && <button type="button" onClick={() => act(() => onIssue(request.id))} className={approveButtonClass}>Issue</button>}
-                  {!(approver && request.status === 'Pending') && !(storekeeper && request.status === 'Approved') && <span className="text-[11px] text-black">—</span>}
+                  {!(canDecide && request.status === 'Pending') && !(storekeeper && request.status === 'Approved') && <span className="text-[11px] text-black">—</span>}
                 </div>
               </td>
             </tr>)}

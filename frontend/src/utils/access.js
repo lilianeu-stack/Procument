@@ -160,7 +160,7 @@ export function canonicalPage(page) {
 }
 
 const restrictedPages = {
-  Approvals: ['admin', 'approver'],
+  Approvals: ['admin'],
   'Stock movements': ['admin', 'procurement', 'storekeeper'],
   [RECEIVED_REQUESTS_PAGE]: ['admin', 'procurement'],
   [PROCUREMENT_PROCESSING_PAGE]: ['admin', 'procurement'],
@@ -170,24 +170,24 @@ const restrictedPages = {
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
   [ACCESS_CONTROL_PAGE]: ['admin'],
-  'Audit logs': ['admin']
+  'Audit logs': ['auditor']
 };
 
 const ROLE_LABELS = {
   admin: 'Administrator',
-  supervisor: 'Department Supervisor',
+  supervisor: 'Reviewer (Supervisor)',
   requestor: 'Requester',
   storekeeper: 'Stock Keeper',
   approver: 'Approver',
-  procurement: 'Procurement Officer',
-  finance: 'Finance Officer',
+  procurement: 'Procurement',
+  finance: 'Finance',
   committee: 'Committee Member',
-  head_of_department: 'Head of Department',
-  petty_cash: 'Petty Cash Officer'
+  petty_cash: 'Petty Cash',
+  auditor: 'Auditors'
 };
 
 export function portalForRole(role) {
-  if (['admin', 'approver', 'procurement', 'committee'].includes(role)) {
+  if (['admin', 'procurement', 'committee', 'auditor'].includes(role)) {
     return PORTALS.ADMIN;
   }
   if (role === 'supervisor') return PORTALS.SUPERVISOR;
@@ -195,7 +195,7 @@ export function portalForRole(role) {
   if (role === 'requestor') return PORTALS.REQUESTER;
   if (role === 'storekeeper') return PORTALS.STOCKKEEPER;
   if (role === 'finance') return PORTALS.FINANCE;
-  if (role === 'head_of_department') return PORTALS.HOD;
+  if (role === 'approver') return PORTALS.HOD;
   if (role === 'petty_cash') return PORTALS.PETTY_CASH;
   return null;
 }
@@ -221,6 +221,7 @@ export function defaultPageForPortal(portal) {
 }
 
 export function defaultPageForRole(role) {
+  if (role === 'auditor') return 'Audit logs';
   return defaultPageForPortal(portalForRole(role));
 }
 
@@ -241,6 +242,7 @@ export function canAccessPage(role, page) {
   // Every authenticated staff account owns the same personal Profile page,
   // including roles that otherwise share the restricted Administrator shell.
   if (target === PROFILE_PAGE) return Boolean(portal);
+  if (role === 'auditor') return target === 'Audit logs';
   // Department portals use their own page lists; the admin-side restricted
   // pages only apply to Administrator-side roles.
   if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
@@ -255,7 +257,7 @@ export function canAccessPage(role, page) {
   const allowedRoles = restrictedPages[target];
   if (allowedRoles && !allowedRoles.includes(role)) return false;
   if (portal === PORTALS.ADMIN) {
-    if (ADMIN_HIDDEN_PAGES.has(target) && !(role === 'approver' && target === 'Approvals')) return false;
+    if (ADMIN_HIDDEN_PAGES.has(target)) return false;
     // Administrator keeps full access to all remaining pages; Procurement only
     // gets its own pages. Other back-office roles share this shell but remain
     // subject to the role-specific backend authorization on each action.
