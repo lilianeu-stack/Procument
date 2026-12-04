@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import SharedHeader from './SharedHeader.jsx';
-import { canAccessPage, PROFILE_PAGE } from '../../utils/access.js';
+import {
+  canAccessPage, defaultPageForPortal, PROFILE_PAGE
+} from '../../utils/access.js';
 import { formatDate } from '../../utils/format.js';
 
 export default function PortalLayout({
@@ -11,6 +13,7 @@ export default function PortalLayout({
   notificationBusy, onOpenMenu, onCloseMenu, onLogout, children
 }) {
   const [collapsed, setCollapsed] = useState(false);
+  const portalHomePage = defaultPageForPortal(portal);
 
   return <div className="min-h-screen bg-canvas">
     <Sidebar
@@ -28,6 +31,7 @@ export default function PortalLayout({
       <SharedHeader
         page={page}
         portal={portal}
+        homePage={portalHomePage}
         user={user}
         notifications={notifications}
         counts={counts}
