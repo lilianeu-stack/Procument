@@ -10,10 +10,10 @@ import { clearSettingsCache, getSettings, saveSettings, SETTINGS_DEFAULTS } from
 
 const router = Router();
 const ROLES = USER_ROLES;
-const NEW_USER_ROLES = new Set([
-  'requestor', 'supervisor', 'approver', 'finance', 'petty_cash',
-  'procurement', 'auditor', 'admin'
-]);
+// Portal roles that can be stored in users.role (the database ENUM). Roles
+// created later through Access Control can also be assigned through
+// user_roles; they just cannot become the account's primary portal role.
+const NEW_USER_ROLES = new Set(USER_ROLES);
 const DEPARTMENT_ASSIGNED_ROLES = USER_ROLES.filter((role) => role !== 'admin');
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_ROWS = 500;
@@ -389,6 +389,11 @@ router.put('/rbac/users/:id/roles', allowPermission('manage', 'Users'), async (r
       await connection.rollback();
       return badRequest(res, 'One or more role slugs do not exist.');
     }
+    const rolePermissionError = assignRolePermissionError(req, slugs);
+    if (rolePermissionError) {
+      await connection.rollback();
+      return res.status(403).json({ message: rolePermissionError });
+    }
     if (users[0].active && !slugs.includes('admin')
       && await userHasRole(connection, userId, 'admin') && await activeAdminCount(connection) <= 1) {
       await connection.rollback();
@@ -622,6 +627,22 @@ async function assignRole(connection, userId, roleSlug, grantedBy) {
   );
 }
 
+async function existingRoleSlugs(connection, slugs) {
+  if (!slugs.length) return [];
+  const [rows] = await connection.query('SELECT slug FROM roles WHERE slug IN (?)', [slugs]);
+  return rows.map((row) => row.slug);
+}
+
+// The Administrator role is the highest privilege in the system. It may only
+// be assigned by a user who is also allowed to manage roles, so an account
+// that was merely delegated user management cannot create another Super Admin.
+function assignRolePermissionError(req, slugs) {
+  if (slugs.includes('admin') && !req.ability?.can('manage', 'Roles')) {
+    return 'You do not have permission to assign the Administrator role.';
+  }
+  return null;
+}
+
 function temporaryPassword() {
   return randomBytes(18).toString('base64url');
 }
@@ -647,6 +668,34 @@ router.get('/users', async (req, res, next) => {
       params
     );
     return res.json({ users: users.map(mapUser) });
+  } catch (error) { return next(error); }
+});
+
+// All roles that the signed-in administrator can assign when adding or
+// editing a user. Read from the roles table so roles created later through
+// Access Control appear immediately, without a hard-coded frontend list.
+router.get('/users/assignable-roles', allowPermission('manage', 'Users'), async (req, res, next) => {
+  try {
+    const [roles] = await pool.query(
+      `SELECT r.id, r.slug, r.name, r.description,
+          COUNT(DISTINCT ur.user_id) AS userCount
+         FROM roles r
+         LEFT JOIN user_roles ur ON ur.role_id = r.id
+        GROUP BY r.id
+        ORDER BY r.name`
+    );
+    const canAssignAdmin = Boolean(req.ability?.can('manage', 'Roles'));
+    return res.json({
+      roles: roles
+        .filter((role) => role.slug !== 'admin' || canAssignAdmin)
+        .map((role) => ({
+          id: role.id,
+          slug: role.slug,
+          name: role.name,
+          description: role.description || '',
+          userCount: Number(role.userCount)
+        }))
+    });
   } catch (error) { return next(error); }
 });
 
@@ -906,14 +955,14 @@ router.post('/users', async (req, res, next) => {
     ? [...new Set(suppliedRoleSlugs.map((slug) => text(slug, 40)))]
     : (role ? [role] : []);
   const primaryRole = roleSlugs.includes('admin') ? 'admin'
-    : roleSlugs.includes(role) ? role : roleSlugs[0] || '';
+    : USER_ROLES.includes(role) && roleSlugs.includes(role) ? role
+      : roleSlugs.find((slug) => USER_ROLES.includes(slug)) || '';
   const departmentId = req.body.departmentId === undefined || req.body.departmentId === null || req.body.departmentId === ''
     ? null : parseId(req.body.departmentId);
   const replaceSupervisor = wantsReplacement(req.body.replaceSupervisor);
   if (!name || !EMAIL_PATTERN.test(email) || password.length < 12 ||
-      !roleSlugs.length || roleSlugs.some((roleSlug) => !NEW_USER_ROLES.has(roleSlug)) ||
-      !NEW_USER_ROLES.has(primaryRole)) {
-    return badRequest(res, 'Enter a name, valid email, 12-character password, and valid role.');
+      !roleSlugs.length || !NEW_USER_ROLES.has(primaryRole)) {
+    return badRequest(res, 'Enter a name, valid email, 12-character password, and select at least one portal role.');
   }
   if (departmentId === null && req.body.departmentId !== undefined && req.body.departmentId !== null && req.body.departmentId !== '') {
     return badRequest(res, 'Invalid department.');
@@ -921,6 +970,16 @@ router.post('/users', async (req, res, next) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    const foundRoles = await existingRoleSlugs(connection, roleSlugs);
+    if (foundRoles.length !== roleSlugs.length) {
+      await connection.rollback();
+      return badRequest(res, 'One or more selected roles no longer exist. Refresh the page and try again.');
+    }
+    const rolePermissionError = assignRolePermissionError(req, roleSlugs);
+    if (rolePermissionError) {
+      await connection.rollback();
+      return res.status(403).json({ message: rolePermissionError });
+    }
     for (const roleSlug of roleSlugs) {
       const assignmentError = await departmentAssignmentError(connection, roleSlug, departmentId);
       if (assignmentError) {
@@ -1012,19 +1071,19 @@ router.patch('/users/:id', async (req, res, next) => {
     const nextRoleSlugs = requestedRoleSlugs;
     let nextRole = role === undefined ? current.role : role;
     if (nextRoleSlugs) {
-      const allowed = nextRoleSlugs.every((slug) =>
-        NEW_USER_ROLES.has(slug) || slug === current.role || currentRoleSlugs.includes(slug));
-      if (!allowed) {
+      const foundRoles = await existingRoleSlugs(connection, nextRoleSlugs);
+      if (foundRoles.length !== nextRoleSlugs.length) {
         await connection.rollback();
-        return badRequest(res, 'That legacy role can remain on this account but cannot be newly assigned.');
+        return badRequest(res, 'One or more selected roles no longer exist. Refresh the page and try again.');
+      }
+      const rolePermissionError = assignRolePermissionError(req, nextRoleSlugs);
+      if (rolePermissionError) {
+        await connection.rollback();
+        return res.status(403).json({ message: rolePermissionError });
       }
       if (nextRoleSlugs.includes('admin')) nextRole = 'admin';
       else if (!nextRoleSlugs.includes(nextRole)) {
-        nextRole = nextRoleSlugs.find((slug) => NEW_USER_ROLES.has(slug)) || current.role;
-      }
-      if (nextRole !== current.role && !NEW_USER_ROLES.has(nextRole)) {
-        await connection.rollback();
-        return badRequest(res, 'That legacy role can remain on this account but cannot be newly assigned.');
+        nextRole = nextRoleSlugs.find((slug) => USER_ROLES.includes(slug)) || current.role;
       }
     }
     if (nextEmail !== current.email && await emailTaken(connection, nextEmail, id)) {

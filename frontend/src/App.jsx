@@ -983,6 +983,7 @@ export default function App() {
     onBulkImport: (users) => mutate('/admin/users/bulk', { users }),
     onUserActivity: (id) => api(`/admin/users/${id}/activity`),
     onGetRbacRoles: () => api('/admin/rbac/roles'),
+    onGetAssignableRoles: () => api('/admin/users/assignable-roles'),
     onGetRbacPermissions: () => api('/admin/rbac/permissions'),
     onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
     onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),

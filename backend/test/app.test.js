@@ -512,16 +512,22 @@ test('password change verifies the current password and keeps credentials out of
   assert.equal(login.status, 200);
 });
 
-test('legacy Stock Keeper role cannot be newly assigned to an account', async () => {
-  const email = `qa.stockkeeper.unassigned.${Date.now()}@example.org`;
+test('Stock Keeper accounts require a department and can be created', async () => {
+  const email = `qa.stockkeeper.${Date.now()}@example.org`;
   const payload = {
     name: 'QA New Stock Keeper', email, password: PASSWORD, role: 'storekeeper'
   };
-  for (const body of [payload, { ...payload, departmentId: departments.a.id }]) {
-    const result = await request('/admin/users', { method: 'POST', user: admin, body });
-    assert.equal(result.response.status, 400);
-    assert.match(result.data.message, /valid role/i);
-  }
+  const missingDepartment = await request('/admin/users', { method: 'POST', user: admin, body: payload });
+  assert.equal(missingDepartment.response.status, 400);
+  assert.match(missingDepartment.data.message, /Stock Keeper.*Department/i);
+
+  const created = await request('/admin/users', {
+    method: 'POST', user: admin, body: { ...payload, departmentId: departments.a.id }
+  });
+  assert.equal(created.response.status, 201, created.data.message);
+  createdUserIds.push(created.data.id);
+  assert.equal(created.data.role, 'storekeeper');
+  assert.ok(created.data.roleSlugs.includes('storekeeper'));
 });
 
 test('Auditor accounts require a department and can only read audit logs', async () => {
@@ -1083,6 +1089,52 @@ test('administrator can manage roles and permissions which apply on the next req
     }
     if (createdRole) await pool.execute('DELETE FROM roles WHERE slug = ?', [testRoleSlug]);
   }
+});
+
+test('assignable roles returns every role and multi-role assignments survive create and edit', async () => {
+  const listed = await request('/admin/users/assignable-roles', { user: admin });
+  assert.equal(listed.response.status, 200, listed.data.message);
+  const slugs = listed.data.roles.map((role) => role.slug);
+  for (const slug of [
+    'requestor', 'supervisor', 'approver', 'finance', 'petty_cash',
+    'procurement', 'storekeeper', 'committee', 'auditor', 'admin'
+  ]) {
+    assert.ok(slugs.includes(slug), `assignable roles must include ${slug}`);
+  }
+  const [[roleCount]] = await pool.execute('SELECT COUNT(*) AS total FROM roles');
+  assert.equal(listed.data.roles.length, Number(roleCount.total), 'every database role must be returned');
+
+  const email = `qa.multi.role.${Date.now()}@example.org`;
+  const created = await request('/admin/users', {
+    method: 'POST', user: admin,
+    body: {
+      name: 'QA Multi Role', email, password: PASSWORD,
+      departmentId: departments.a.id, roleSlugs: ['requestor', 'storekeeper']
+    }
+  });
+  assert.equal(created.response.status, 201, created.data.message);
+  createdUserIds.push(created.data.id);
+  assert.deepEqual([...created.data.roleSlugs].sort(), ['requestor', 'storekeeper']);
+
+  const edited = await request(`/admin/users/${created.data.id}`, {
+    method: 'PATCH', user: admin,
+    body: { roleSlugs: ['requestor', 'storekeeper', 'committee'] }
+  });
+  assert.equal(edited.response.status, 200, edited.data.message);
+  assert.deepEqual(
+    [...edited.data.roleSlugs].sort(),
+    ['committee', 'requestor', 'storekeeper']
+  );
+
+  const reopened = await request('/admin/users', { user: admin });
+  const saved = reopened.data.users.find((user) => user.id === created.data.id);
+  assert.deepEqual(
+    [...saved.roleSlugs].sort(),
+    ['committee', 'requestor', 'storekeeper']
+  );
+
+  const denied = await request('/admin/users/assignable-roles', { user: users.requesterA });
+  assert.equal(denied.response.status, 403);
 });
 
 test('administrator settings are validated, persisted and restricted', async () => {
