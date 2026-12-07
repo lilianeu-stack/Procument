@@ -1,0 +1,185 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  canAccessPage, defaultPageForUser, portalForPage, recoveryTargetForUser, rolesForUser
+} from '../src/utils/access.js';
+import { roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
+
+// These grants mirror the role permissions in backend/src/seeds/permissions.js
+// so the navigation test exercises the same permission filtering real users get.
+const rolePermissions = {
+  supervisor: [
+    { action: 'read', subject: 'DepartmentUser', ownUserOnly: false },
+    { action: 'read', subject: 'Inventory', ownUserOnly: false },
+    { action: 'read', subject: 'Message', ownUserOnly: false },
+    { action: 'read', subject: 'Notification', ownUserOnly: true },
+    { action: 'review', subject: 'Requisition', ownUserOnly: false }
+  ],
+  requestor: [
+    { action: 'read', subject: 'Requisition', ownUserOnly: true },
+    { action: 'create', subject: 'Requisition', ownUserOnly: true },
+    { action: 'read', subject: 'Message', ownUserOnly: false },
+    { action: 'read', subject: 'Notification', ownUserOnly: true }
+  ],
+  approver: [
+    { action: 'read', subject: 'Payment', ownUserOnly: false },
+    { action: 'review', subject: 'Requisition', ownUserOnly: false },
+    { action: 'read', subject: 'Message', ownUserOnly: false },
+    { action: 'read', subject: 'Notification', ownUserOnly: true }
+  ],
+  finance: [
+    { action: 'read', subject: 'Payment', ownUserOnly: false },
+    { action: 'read', subject: 'Message', ownUserOnly: false },
+    { action: 'read', subject: 'Notification', ownUserOnly: true }
+  ],
+  petty_cash: [
+    { action: 'read', subject: 'Payment', ownUserOnly: false },
+    { action: 'read', subject: 'Message', ownUserOnly: false },
+    { action: 'read', subject: 'Notification', ownUserOnly: true }
+  ]
+};
+
+function permissionsFor(...roles) {
+  const unique = new Map();
+  for (const role of roles) {
+    for (const permission of rolePermissions[role] || []) {
+      unique.set(`${permission.action}:${permission.subject}:${permission.ownUserOnly}`, permission);
+    }
+  }
+  return [...unique.values()];
+}
+
+function userFor(...roles) {
+  return { role: roles[0], roles, permissions: permissionsFor(...roles) };
+}
+
+const approved = {
+  supervisor: {
+    section: 'SUPERVISOR WORKSPACE',
+    portal: 'supervisor',
+    links: [
+      'Supervisor Dashboard', 'Department Overview', 'My Department', 'Requesters',
+      'Procurement Requests', 'Approvals', 'Stock Overview', 'Department Messages'
+    ]
+  },
+  approver: {
+    section: 'DEPARTMENT WORKSPACE',
+    portal: 'hod',
+    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'Messages', 'Notifications', 'Profile']
+  },
+  requestor: {
+    section: 'REQUESTER',
+    portal: 'requester',
+    links: ['Requester Dashboard', 'My Procurement Requests', 'Create Purchase Request', 'My Request History']
+  },
+  finance: {
+    section: 'FINANCE WORKSPACE',
+    portal: 'finance',
+    links: ['Finance Dashboard', 'Payment Requests', 'All Documents', 'Reports']
+  },
+  petty_cash: {
+    section: 'PETTY CASH WORKSPACE',
+    portal: 'petty-cash',
+    links: ['Petty Cash Dashboard', 'Instructions', 'Payment Records', 'Ledger']
+  }
+};
+
+const scenarios = [
+  { name: 'SUPERVISOR only', roles: ['supervisor'], defaultPage: 'Supervisor Dashboard' },
+  { name: 'APPROVER only', roles: ['approver'], defaultPage: 'HOD Dashboard' },
+  {
+    name: 'SUPERVISOR + APPROVER',
+    roles: ['supervisor', 'approver'],
+    defaultPage: 'Supervisor Dashboard'
+  },
+  {
+    name: 'REQUESTER + SUPERVISOR',
+    roles: ['requestor', 'supervisor'],
+    defaultPage: 'Requester Dashboard'
+  },
+  {
+    name: 'REQUESTER + SUPERVISOR + APPROVER',
+    roles: ['requestor', 'supervisor', 'approver'],
+    defaultPage: 'Requester Dashboard'
+  },
+  {
+    name: 'FINANCE + PETTY CASH',
+    roles: ['finance', 'petty_cash'],
+    defaultPage: 'Finance Dashboard'
+  }
+];
+
+for (const scenario of scenarios) {
+  test(`${scenario.name} shows exactly the approved links for its assigned roles`, () => {
+    const user = userFor(...scenario.roles);
+    assert.deepEqual(rolesForUser(user), scenario.roles);
+
+    const expectedGroups = scenario.roles.map((role) => approved[role]);
+    const groups = roleNavigationGroupsForUser(user);
+
+    assert.deepEqual(groups.map((group) => group.role), scenario.roles);
+    assert.deepEqual(groups.map((group) => group.section), expectedGroups.map((group) => group.section));
+    assert.deepEqual(groups.map((group) => group.portal), expectedGroups.map((group) => group.portal));
+    assert.deepEqual(
+      groups.map((group) => group.links.map((link) => link.name)),
+      expectedGroups.map((group) => group.links)
+    );
+
+    for (const group of groups) {
+      assert.ok(scenario.roles.includes(group.role), `${group.section} belongs to an assigned role`);
+      assert.equal(group.links.length > 0, true, `${group.section} must not be empty`);
+      assert.equal(new Set(group.links.map((link) => link.name)).size, group.links.length,
+        `${group.section} must not repeat a link`);
+      for (const link of group.links) {
+        assert.equal(link.portal, group.portal, `${link.name} keeps its portal`);
+        assert.equal(canAccessPage(user, link.name), true, `${link.name} must be accessible`);
+        assert.equal(portalForPage(user, link.name, link.portal), link.portal,
+          `${link.name} must resolve back to the ${link.portal} portal`);
+      }
+    }
+
+    assert.equal(defaultPageForUser(user), scenario.defaultPage);
+    assert.equal(portalForPage(user, scenario.defaultPage), expectedGroups[0].portal);
+  });
+}
+
+test('a removed portal recovers to a portal the account still owns', () => {
+  const supervisor = userFor('supervisor');
+  assert.deepEqual(recoveryTargetForUser(supervisor, 'finance'), {
+    portal: 'supervisor', page: 'Supervisor Dashboard'
+  });
+  assert.deepEqual(recoveryTargetForUser(supervisor, 'supervisor'), {
+    portal: 'supervisor', page: 'Supervisor Dashboard'
+  });
+
+  const supervisorAndApprover = userFor('supervisor', 'approver');
+  assert.deepEqual(recoveryTargetForUser(supervisorAndApprover, 'hod'), {
+    portal: 'hod', page: 'HOD Dashboard'
+  });
+  assert.deepEqual(recoveryTargetForUser(supervisorAndApprover, 'finance'), {
+    portal: 'supervisor', page: 'Supervisor Dashboard'
+  });
+  assert.deepEqual(recoveryTargetForUser({ ...supervisorAndApprover, role: 'approver' }, 'finance'), {
+    portal: 'hod', page: 'HOD Dashboard'
+  });
+
+  const requesterSupervisorApprover = userFor('requestor', 'supervisor', 'approver');
+  assert.deepEqual(recoveryTargetForUser(requesterSupervisorApprover, 'petty-cash'), {
+    portal: 'requester', page: 'Requester Dashboard'
+  });
+
+  const financeAndPettyCash = userFor('finance', 'petty_cash');
+  assert.deepEqual(recoveryTargetForUser(financeAndPettyCash, 'finance'), {
+    portal: 'finance', page: 'Finance Dashboard'
+  });
+  assert.deepEqual(recoveryTargetForUser(financeAndPettyCash, 'petty-cash'), {
+    portal: 'petty-cash', page: 'Petty Cash Dashboard'
+  });
+  assert.deepEqual(recoveryTargetForUser(financeAndPettyCash, 'admin'), {
+    portal: 'finance', page: 'Finance Dashboard'
+  });
+
+  assert.deepEqual(recoveryTargetForUser({ role: null, roles: [], permissions: [] }, 'finance'), {
+    portal: null, page: null
+  });
+});

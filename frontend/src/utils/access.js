@@ -504,6 +504,23 @@ export function defaultPageForUser(user) {
   return [...new Set(candidates)].find((candidate) => canAccessPage(user, candidate)) || PROFILE_PAGE;
 }
 
+// After a stored route loses its portal (or a role is removed), the shell must
+// recover to a route the account still owns. Stay in the current portal when
+// that portal is assigned and its dashboard is permitted; otherwise use the
+// first permitted page across the account's remaining roles.
+export function recoveryTargetForUser(user, portal) {
+  if (!user || !rolesForUser(user).length) return { portal: null, page: null };
+  const requestedPortalIsAssigned = Boolean(portal && portalsForUser(user).includes(portal));
+  const portalDefaultPage = requestedPortalIsAssigned ? defaultPageForPortal(portal) : null;
+  if (portalDefaultPage
+    && canAccessPage(user, portalDefaultPage)
+    && portalForPage(user, portalDefaultPage, portal) === portal) {
+    return { portal, page: portalDefaultPage };
+  }
+  const page = defaultPageForUser(user);
+  return { portal: page ? portalForPage(user, page) : null, page };
+}
+
 export function workspacePageGroupsForUser(user) {
   if (rolesForUser(user).length > 1) return [];
   const seen = new Set();

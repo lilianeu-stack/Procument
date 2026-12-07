@@ -44,7 +44,7 @@ import {
 } from './services/sidebarCounts.js';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
-  defaultPageForUser, portalForPage, portalForRole, portalsForUser, roleLabelForUser,
+  defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser, roleLabelForUser,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
@@ -890,13 +890,17 @@ export default function App() {
   if (!user) return <LoginPage onLogin={login} />;
 
   if (!portal || routeUnauthorized) {
+    // Role changes take effect from the database on refresh. If the current
+    // portal is no longer assigned, send the user to a portal their current
+    // roles still own instead of repeating the denied route.
+    const recovery = recoveryTargetForUser(user, portal);
     return <AccessDenied
-      invalidRole={!portal}
+      invalidRole={!recovery.portal}
       attemptedPortal={route.portal}
       attemptedPage={route.page}
-      correctPortal={portal}
-      correctPage={portal ? defaultPageForUser(user) : null}
-      onContinue={() => go(portal, defaultPageForUser(user))}
+      correctPortal={recovery.portal}
+      correctPage={recovery.page}
+      onContinue={() => go(recovery.portal, recovery.page)}
       onLogout={logout}
     />;
   }

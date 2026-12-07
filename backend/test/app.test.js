@@ -117,6 +117,17 @@ async function createUser(name, email, role, departmentId, active = true) {
   return { id: Number(result.insertId), name, email, role, departmentId, active };
 }
 
+async function addRole(user, role) {
+  const [[roleRow]] = await pool.execute('SELECT id FROM roles WHERE slug = ? LIMIT 1', [role]);
+  await pool.execute('INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)', [user.id, roleRow.id]);
+}
+
+async function createMultiRoleUser(name, email, roles, departmentId) {
+  const user = await createUser(name, email, roles[0], departmentId);
+  for (const role of roles.slice(1)) await addRole(user, role);
+  return user;
+}
+
 async function submitRequest(user, suffix, extra = {}) {
   const response = await request('/portal/requester/requisitions', {
     method: 'POST',
@@ -924,6 +935,96 @@ test('creating a multi-role account combines its assigned role permissions witho
       );
     }
   }
+});
+
+test('each multi-role combination can only call its assigned portal APIs', async () => {
+  const stamp = Date.now();
+  const definitions = [
+    { key: 'supervisor', roles: ['supervisor'], departmentId: departments.a.id },
+    { key: 'approver', roles: ['approver'], departmentId: departments.a.id },
+    { key: 'supervisorApprover', roles: ['supervisor', 'approver'], departmentId: departments.a.id },
+    { key: 'requesterSupervisor', roles: ['requestor', 'supervisor'], departmentId: departments.a.id },
+    {
+      key: 'requesterSupervisorApprover',
+      roles: ['requestor', 'supervisor', 'approver'],
+      departmentId: departments.a.id
+    },
+    { key: 'financePettyCash', roles: ['finance', 'petty_cash'], departmentId: null }
+  ];
+  const accounts = {};
+  for (const definition of definitions) {
+    accounts[definition.key] = await createMultiRoleUser(
+      `QA ${definition.key} portal`,
+      `qa.${definition.key}.${stamp}@example.org`,
+      definition.roles,
+      definition.departmentId
+    );
+    const identity = await request('/auth/me', { user: accounts[definition.key] });
+    assert.equal(identity.response.status, 200, identity.data.message);
+    assert.deepEqual([...identity.data.user.roles].sort(), [...definition.roles].sort());
+  }
+
+  const portalApis = {
+    supervisor: '/portal/supervisor/summary',
+    approver: '/portal/hod/summary',
+    requestor: '/portal/requester/summary',
+    storekeeper: '/portal/stockkeeper/summary',
+    finance: '/payments/finance/summary',
+    petty_cash: '/payments/petty-cash/summary'
+  };
+  const expectations = {
+    supervisor: ['supervisor'],
+    approver: ['approver'],
+    supervisorApprover: ['supervisor', 'approver'],
+    requesterSupervisor: ['requestor', 'supervisor'],
+    requesterSupervisorApprover: ['requestor', 'supervisor', 'approver'],
+    financePettyCash: ['finance', 'petty_cash']
+  };
+
+  for (const [account, allowedRoles] of Object.entries(expectations)) {
+    for (const [role, path] of Object.entries(portalApis)) {
+      const result = await request(path, { user: accounts[account] });
+      const expected = allowedRoles.includes(role) ? 200 : 403;
+      assert.equal(
+        result.response.status,
+        expected,
+        `${account} calling ${path}: ${result.data.message || result.response.statusText}`
+      );
+    }
+    // Combining ordinary roles must never synthesize Administrator access.
+    assert.equal(
+      (await request('/admin/users', { user: accounts[account] })).response.status,
+      403,
+      `${account} must not gain Administrator account management`
+    );
+  }
+});
+
+test('adding or removing a role updates access on the next request with the same token', async () => {
+  const stamp = Date.now();
+  const user = await createMultiRoleUser(
+    'QA Role Update',
+    `qa.role.update.${stamp}@example.org`,
+    ['supervisor', 'approver'],
+    departments.a.id
+  );
+  const [[approverRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'approver' LIMIT 1");
+
+  assert.equal((await request('/portal/supervisor/summary', { user })).response.status, 200);
+  assert.equal((await request('/portal/hod/summary', { user })).response.status, 200);
+
+  await pool.execute('DELETE FROM user_roles WHERE user_id = ? AND role_id = ?', [user.id, approverRole.id]);
+  const withoutApprover = await request('/auth/me', { user });
+  assert.equal(withoutApprover.response.status, 200);
+  assert.deepEqual(withoutApprover.data.user.roles, ['supervisor']);
+  assert.equal((await request('/portal/hod/summary', { user })).response.status, 403);
+  assert.equal((await request('/portal/supervisor/summary', { user })).response.status, 200);
+
+  await addRole(user, 'approver');
+  const withApprover = await request('/auth/me', { user });
+  assert.equal(withApprover.response.status, 200);
+  assert.deepEqual([...withApprover.data.user.roles].sort(), ['approver', 'supervisor']);
+  assert.equal((await request('/portal/hod/summary', { user })).response.status, 200);
 });
 
 test('Approver is the only department approval role and cannot be used for PO approvals', async () => {
