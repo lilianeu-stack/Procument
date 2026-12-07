@@ -518,6 +518,7 @@ export function AccessControlPage({
   onUpdateRolePermissions, onCreateRole, onUpdateRole, onDeleteRole,
   onCreatePermission, onUpdatePermission, onDeletePermission
 }) {
+  const { notify } = useNotifications();
   const canManageRoles = userCan(user, 'manage', 'Roles');
   const canManageUsers = userCan(user, 'manage', 'Users');
   const canManagePermissions = userCan(user, 'manage', 'Permissions');
@@ -619,7 +620,10 @@ export function AccessControlPage({
   }
 
   async function saveRolePermissions() {
-    if (!currentRole) return;
+    if (!currentRole) {
+      notify({ type: 'warning', title: 'Action required', message: 'Select a role before saving permissions.', module: 'Access control' });
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -627,7 +631,16 @@ export function AccessControlPage({
       setRoles((current) => current.map((role) => role.slug === currentRole.slug
         ? { ...role, permissionSlugs: selectedPermissionSlugs } : role));
     } catch (exception) {
-      setError(exception.message || 'Unable to update role permissions.');
+      const reason = exception?.message || 'Unable to update role permissions.';
+      setError(reason);
+      if (!exception?.reported) {
+        notify({
+          type: 'error',
+          title: 'Operation failed',
+          message: `Permissions could not be saved. Reason: ${reason}`,
+          module: 'Access control'
+        });
+      }
     } finally { setBusy(false); }
   }
 
@@ -730,7 +743,16 @@ export function AccessControlPage({
       await refreshAccessData();
       clearPermissionForm();
     } catch (exception) {
-      setError(exception.message || 'Unable to save permission.');
+      const reason = exception?.message || 'Unable to save permission.';
+      setError(reason);
+      if (!exception?.reported) {
+        notify({
+          type: 'error',
+          title: 'Operation failed',
+          message: `Permission could not be saved. Reason: ${reason}`,
+          module: 'Access control'
+        });
+      }
     } finally { setBusy(false); }
   }
 
@@ -888,7 +910,7 @@ export function AccessControlPage({
               : <p className="text-xs text-black">You do not have permission to view or change role permissions.</p>}
             <div className="flex justify-end border-t border-subtle pt-4">
               <button type="button" disabled={busy || !canManagePermissions} onClick={saveRolePermissions}
-                className={primaryActionClass}>Save Permissions</button>
+                className={primaryActionClass}>{busy ? 'Saving permissions...' : 'Save Permissions'}</button>
             </div>
           </section>
         </div>}

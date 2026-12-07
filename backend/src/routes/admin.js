@@ -85,7 +85,7 @@ router.post('/rbac/roles', allowPermission('manage', 'Roles'), async (req, res, 
       name, description, permissionSlugs: slugs
     });
     await connection.commit();
-    return res.status(201).json({ id: result.insertId, slug, name, description, permissionSlugs: slugs });
+    return res.status(201).json({ message: 'Role created successfully.', id: result.insertId, slug, name, description, permissionSlugs: slugs });
   } catch (error) {
     await connection.rollback();
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A role with that slug already exists.' });
@@ -154,6 +154,7 @@ router.put('/rbac/roles/:slug', allowPermission('manage', 'Roles'), async (req, 
     });
     await connection.commit();
     return res.json({
+      message: 'Role updated successfully.',
       id: current.id,
       slug: roleSlug,
       name: nextName,
@@ -239,7 +240,7 @@ router.post('/rbac/permissions', allowPermission('manage', 'Permissions'), async
       actionSlug, action, subject, ownUserOnly
     });
     await connection.commit();
-    return res.status(201).json({ id: result.insertId, actionSlug, action, subject, ownUserOnly, description });
+    return res.status(201).json({ message: 'Permission created successfully.', id: result.insertId, actionSlug, action, subject, ownUserOnly, description });
   } catch (error) {
     await connection.rollback();
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A permission with that slug or action and subject already exists.' });
@@ -289,7 +290,7 @@ router.patch('/rbac/permissions/:id', allowPermission('manage', 'Permissions'), 
       actionSlug, action, subject, ownUserOnly
     });
     await connection.commit();
-    return res.json({ id, actionSlug, action, subject, ownUserOnly, description });
+    return res.json({ message: 'Permission updated successfully.', id, actionSlug, action, subject, ownUserOnly, description });
   } catch (error) {
     await connection.rollback();
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ message: 'A permission with that slug or action and subject already exists.' });
@@ -360,7 +361,7 @@ router.put('/rbac/roles/:slug/permissions', allowPermission('manage', 'Roles'), 
       permissionSlugs: slugs
     });
     await connection.commit();
-    return res.json({ role: roleSlug, permissionSlugs: slugs });
+    return res.json({ message: 'Permissions saved successfully.', role: roleSlug, permissionSlugs: slugs });
   } catch (error) {
     await connection.rollback();
     return next(error);
@@ -408,7 +409,7 @@ router.put('/rbac/users/:id/roles', allowPermission('manage', 'Users'), async (r
       roleSlugs: slugs
     });
     await connection.commit();
-    return res.json({ userId, roleSlugs: slugs });
+    return res.json({ message: 'User roles updated successfully.', userId, roleSlugs: slugs });
   } catch (error) {
     await connection.rollback();
     return next(error);
