@@ -12,6 +12,7 @@ import { csvRowsToUsers, downloadCsv, parseCsv } from '../utils/csv.js';
 import { departmentDependencyText, requiresDepartmentReassignment } from '../utils/deletePolicy.js';
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 import { userCan } from '../utils/ability.js';
+import { useNotifications } from '../notifications/NotificationProvider.jsx';
 
 const ROLES = ['requestor', 'supervisor', 'approver', 'finance', 'petty_cash', 'procurement', 'auditor', 'admin'];
 const ROLE_LABELS = {
@@ -993,6 +994,7 @@ export function UsersPage({
   onUpdateDepartment, onDeleteDepartment, onUpdateUser, onDeleteUser,
   onResetPassword, onBulkValidate, onBulkImport, onUserActivity, onReportFilters
 }) {
+  const { notify: pushFeedback } = useNotifications();
   const [dialog, setDialog] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState(null);
   const [selectedSubdepartment, setSelectedSubdepartment] = useState(null);
@@ -1063,7 +1065,17 @@ export function UsersPage({
     ? (statusFilter === 'all' ? users.length : statusUsers.length)
     : (departmentUsers ? statusUsers.length : (departmentMeta?.userCount ?? activeDepartment?.userCount ?? 0));
 
-  function notify(message, type = 'success') { setNotice({ message, type }); }
+  function notify(message, type = 'success') {
+    const text = String(message || '').trim();
+    if (!text) return;
+    pushFeedback({
+      type: type === 'error' ? 'error' : type === 'warning' ? 'warning' : 'success',
+      title: type === 'error' ? 'Operation failed' : type === 'warning' ? 'Action required' : 'Success',
+      message: text,
+      module: 'Administration'
+    });
+    setNotice(null);
+  }
   function closeDialog(force = false) {
     if (dialogSubmitting.current && !force) return;
     setDialog('');
@@ -1204,7 +1216,7 @@ export function UsersPage({
   }
 
   return <>
-    <Notice notice={notice} onClose={() => setNotice(null)} />
+    {null}
 
     {selectedDepartment === null ? <PageCard
       title="Users Management"

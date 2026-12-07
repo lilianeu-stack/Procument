@@ -577,12 +577,12 @@ export default function App() {
       const identity = await api('/auth/me');
       setUser(identity.user);
       if (result?.message) {
-        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+        notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
       }
       return result;
     }
     if (result?.message) {
-      notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+      notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
     }
     await loadData();
     return result;
@@ -594,7 +594,7 @@ export default function App() {
     const post = async (path, body) => {
       const result = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
       if (result?.message) {
-        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+        notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
       }
       await loadData();
       return result;
@@ -602,7 +602,7 @@ export default function App() {
     const patch = async (path, body) => {
       const result = await api(path, { method: 'PATCH', body: JSON.stringify(body || {}) });
       if (result?.message) {
-        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+        notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
       }
       await loadData();
       return result;
