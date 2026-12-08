@@ -558,40 +558,15 @@ function routingLineProblem(line) {
   return `${line.itemName} requires ${line.quantity} ${unit}, but only ${line.availableQuantity} ${unit} are available (${line.availableQuantity} available, ${line.quantity} requested; shortage ${shortage} ${unit}).`;
 }
 
-// Lock every matched inventory row before comparing requested quantities so a
-// concurrent issue or adjustment between page load and click cannot overdraw
-// stock. Repeated request lines that map to the same item are validated
-// cumulatively, not one by one against the full balance.
-async function revalidateRoutingStock(connection, requisitionId, departmentId) {
+// Forwarding is deliberately independent of stock availability. The Supervisor
+// forwards the complete request, and the Stock Keeper physically verifies the
+// shelf before responding. A live snapshot is still recorded on the routing
+// history for context, but an unavailable, insufficient, unmatched, or
+// unit-mismatched line never blocks the forward.
+async function snapshotRoutingStock(connection, requisitionId, departmentId) {
   const requestItems = await loadRoutingStock(connection, requisitionId, departmentId);
   if (!requestItems.length) throw httpError(409, 'This request has no items to route.');
-  const itemIds = [...new Set(requestItems
-    .map((item) => item.itemId)
-    .filter((itemId) => itemId != null))]
-    .sort((left, right) => left - right);
-  const balances = new Map();
-  for (const itemId of itemIds) {
-    const [[currentStock]] = await connection.execute(
-      'SELECT quantity FROM items WHERE id = ? FOR UPDATE',
-      [itemId]
-    );
-    balances.set(itemId, Number(currentStock?.quantity) || 0);
-  }
-  const remaining = new Map(balances);
-  const verified = [];
-  for (const item of requestItems) {
-    if (item.itemId == null || item.unitMismatch) {
-      throw httpError(409, `Cannot send this request to Stock Keeper. Reason: ${routingLineProblem(item)} Please forward the request to Head of Department.`);
-    }
-    const available = remaining.get(item.itemId) ?? 0;
-    const line = { ...item, availableQuantity: available, stockBalance: balances.get(item.itemId) ?? 0 };
-    if (available < item.quantity) {
-      throw httpError(409, `Cannot send this request to Stock Keeper. Reason: ${routingLineProblem(line)} Please forward the request to Head of Department.`);
-    }
-    remaining.set(item.itemId, available - item.quantity);
-    verified.push({ ...line, status: 'Available' });
-  }
-  return verified;
+  return requestItems;
 }
 
 async function loadRoutingHistory(connection, requisitionId, routingDestination, routingComments, routedBySupervisor, routedAt) {
@@ -641,6 +616,60 @@ async function loadRoutingHistory(connection, requisitionId, routingDestination,
       forwardedBy: item.forwardedBy == null ? null : Number(item.forwardedBy)
     }))
   };
+}
+
+// Immutable verification responses captured by the Stock Keeper. The Supervisor
+// detail endpoint reads these rows directly from persistent storage rather than
+// reconstructing them from the audit trail.
+async function loadStockVerifications(connection, requisitionId) {
+  const [verifications] = await connection.execute(
+    `SELECT v.id, v.store_request_id AS storeRequestId, v.round, v.outcome,
+        v.comments, v.verified_by AS verifiedBy, v.verified_at AS verifiedAt,
+        v.supervisor_response AS supervisorResponse,
+        v.supervisor_responded_by AS supervisorRespondedBy,
+        v.supervisor_responded_at AS supervisorRespondedAt,
+        verifier.name AS verifiedByName,
+        responder.name AS supervisorRespondedByName
+       FROM stock_verifications v
+       LEFT JOIN users verifier ON verifier.id = v.verified_by
+       LEFT JOIN users responder ON responder.id = v.supervisor_responded_by
+      WHERE v.requisition_id = ?
+      ORDER BY v.round DESC, v.id DESC`,
+    [requisitionId]
+  );
+  if (!verifications.length) return [];
+  const ids = verifications.map((row) => Number(row.id));
+  const [items] = await connection.execute(
+    `SELECT id, verification_id AS verificationId, store_request_item_id AS storeRequestItemId,
+        requisition_item_id AS requisitionItemId, item_id AS itemId, item_name AS itemName,
+        requested_quantity AS requestedQuantity, available_quantity AS availableQuantity,
+        supplied_quantity AS suppliedQuantity, unavailable_quantity AS unavailableQuantity,
+        unit, stock_location AS stockLocation, status, comments
+       FROM stock_verification_items
+      WHERE verification_id IN (${ids.map(() => '?').join(',')})
+      ORDER BY id`,
+    ids
+  );
+  return verifications.map((verification) => ({
+    ...verification,
+    id: Number(verification.id),
+    storeRequestId: Number(verification.storeRequestId),
+    round: Number(verification.round),
+    items: items
+      .filter((item) => Number(item.verificationId) === Number(verification.id))
+      .map((item) => ({
+        ...item,
+        id: Number(item.id),
+        verificationId: Number(item.verificationId),
+        storeRequestItemId: Number(item.storeRequestItemId),
+        requisitionItemId: item.requisitionItemId == null ? null : Number(item.requisitionItemId),
+        itemId: item.itemId == null ? null : Number(item.itemId),
+        requestedQuantity: Number(item.requestedQuantity),
+        availableQuantity: Number(item.availableQuantity),
+        suppliedQuantity: Number(item.suppliedQuantity),
+        unavailableQuantity: Number(item.unavailableQuantity)
+      }))
+  }));
 }
 
 async function saveAttachments(connection, table, ownerColumn, ownerId, uploaderId, attachments) {
@@ -942,9 +971,11 @@ function getRequisitionDetail(role) {
           connection, id, requisition.routingDestination, requisition.routingComments,
           requisition.routedBySupervisor, requisition.routedAt
         );
+        const stockVerifications = role === 'requestor'
+          ? [] : await loadStockVerifications(connection, id);
         const visibleRequisition = role === 'requestor'
           ? requesterVisibleRequisition(requisition) : requisition;
-        return { body: { requisition: { ...visibleRequisition, ...parts, routingStock, routing } } };
+        return { body: { requisition: { ...visibleRequisition, ...parts, routingStock, routing, stockVerifications } } };
       }, res, next);
     } catch (error) { return next(error); }
   };
@@ -1287,7 +1318,7 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         };
       }
 
-      const requestItems = await revalidateRoutingStock(connection, id, department.id);
+      const requestItems = await snapshotRoutingStock(connection, id, department.id);
 
       const stockkeepers = await eligibleStockkeepers(connection, department.id);
       if (!stockkeepers.length) {
@@ -1332,7 +1363,7 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         );
       }
 
-      const nextStatus = REQUISITION_STATUS.AWAITING_STOCK_ISSUE;
+      const nextStatus = REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION;
       await connection.execute(
         `UPDATE requisitions
             SET status = ?, routing_destination = ?, routing_comments = ?,
@@ -1347,15 +1378,24 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         destination, reference: requisition.reference, supervisorId: req.user.id,
         supervisorName: req.user.name, department: requisition.departmentName,
         comments: comments || null, storeRequestId,
-        assignedStockkeepers: stockkeepers.map((user) => user.id)
+        assignedStockkeepers: stockkeepers.map((user) => user.id),
+        stockSnapshot: requestItems.map((line) => ({
+          requisitionItemId: line.requisitionItemId,
+          itemId: line.itemId,
+          itemName: line.itemName,
+          quantity: line.quantity,
+          unit: line.unit || line.itemUnit || 'unit',
+          availableQuantity: line.availableQuantity,
+          status: line.status
+        }))
       }, { previousStatus: requisition.status, newStatus: nextStatus });
       for (const stockkeeper of stockkeepers) {
         await createNotification(connection, stockkeeper.id, 'Supervisor request received',
-          `${requisition.reference} from ${requisition.departmentName} (${requisition.requesterName}) was routed to you by ${req.user.name}.`,
+          `${requisition.displayReference} from ${requisition.departmentName} (${requisition.requesterName}) was routed to you by ${req.user.name}. Physically verify the stock and respond to the Supervisor.`,
           `#/stockkeeper/Requests%20from%20Supervisors?request=${storeRequestId}`, 'stock_routing');
       }
       await createNotification(connection, requisition.requesterId, 'Request sent to Stock Keeper',
-        `${requisition.reference} was routed to the Stock Keeper by ${req.user.name}.`,
+        `${requisition.displayReference} was routed to the Stock Keeper by ${req.user.name}.`,
         `#/requester/My%20Procurement%20Requests?request=${id}`);
 
       return {
@@ -1368,7 +1408,170 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
           statusLabel: statusLabel(nextStatus),
           routedBySupervisor: req.user.id,
           routedAt: new Date().toISOString(),
-          message: `Request ${requisition.displayReference} was successfully forwarded to Stock Keeper.`
+          message: `Request ${requisition.displayReference} successfully sent to Stock Keeper for stock verification.`
+        }
+      };
+    }, res, next);
+  } catch (error) { return next(error); }
+});
+
+// The Supervisor answers a Stock Keeper clarification request. The answer is
+// stored on the original verification record and opens a new verification round;
+// the request itself and all of its history remain intact.
+router.post('/supervisor/requisitions/:id/stock-verification/:verificationId/respond',
+  allowRoles('supervisor'), async (req, res, next) => {
+    const id = parseId(req.params.id);
+    const verificationId = parseId(req.params.verificationId);
+    const response = text(req.body.response, 4000);
+    if (!id || !verificationId) return res.status(400).json({ message: 'Invalid request identifier.' });
+    if (!response) return res.status(400).json({ message: 'Enter the clarification information requested by the Stock Keeper.' });
+    try {
+      const department = await assignedDepartment(req, res);
+      if (!department) return;
+      return await transaction(async (connection) => {
+        const [rows] = await connection.execute(
+          `SELECT r.id, r.reference, r.status, r.supervisor_id AS supervisorId, r.requester_id AS requesterId,
+              ${REQUISITION_DISPLAY_SQL}
+             FROM requisitions r
+            WHERE r.id = ? AND r.department_id = ? FOR UPDATE`,
+          [id, department.id]
+        );
+        const requisition = rows[0];
+        if (!requisition) throw httpError(404, 'Request not found in your Department.');
+        requisition.displayReference = requisitionDisplayReference(requisition);
+        if (Number(requisition.supervisorId) !== Number(req.user.id)) {
+          throw httpError(403, 'Only the Supervisor assigned to this request can answer the clarification.');
+        }
+        const [verificationRows] = await connection.execute(
+          `SELECT id, store_request_id AS storeRequestId, round, outcome, supervisor_response AS supervisorResponse
+             FROM stock_verifications
+            WHERE id = ? AND requisition_id = ? FOR UPDATE`,
+          [verificationId, id]
+        );
+        const verification = verificationRows[0];
+        if (!verification) throw httpError(404, 'Stock verification response not found.');
+        if (verification.outcome !== 'Clarification Requested') {
+          throw httpError(409, 'This stock verification did not request clarification.');
+        }
+        if (verification.supervisorResponse) {
+          throw httpError(409, 'This clarification request has already been answered.');
+        }
+        const [update] = await connection.execute(
+          `UPDATE stock_verifications
+              SET supervisor_response = ?, supervisor_responded_by = ?, supervisor_responded_at = UTC_TIMESTAMP()
+            WHERE id = ? AND supervisor_response IS NULL`,
+          [response, req.user.id, verificationId]
+        );
+        if (!update.affectedRows) throw httpError(409, 'This clarification request has already been answered.');
+        await connection.execute(
+          'UPDATE requisitions SET status = ? WHERE id = ?',
+          [REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION, id]
+        );
+        await recordActivity(connection, id, req.user.id, 'stock_clarification_answered', {
+          storeRequestId: Number(verification.storeRequestId),
+          verificationId: Number(verification.id),
+          round: Number(verification.round),
+          response,
+          supervisorName: req.user.name
+        }, {
+          previousStatus: requisition.status,
+          newStatus: REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION
+        });
+        const [keepers] = await connection.execute(
+          `SELECT u.id FROM store_request_assignments a
+             JOIN users u ON u.id = a.user_id
+            WHERE a.store_request_id = ? AND u.active = TRUE`,
+          [verification.storeRequestId]
+        );
+        for (const keeper of keepers) {
+          await createNotification(connection, keeper.id, 'Clarification answered',
+            `${requisition.displayReference}: ${req.user.name} answered the Stock Keeper clarification request. Review the answer and submit the stock verification.`,
+            `#/stockkeeper/Requests%20from%20Supervisors?request=${verification.storeRequestId}`, 'stock_verification');
+        }
+        await createNotification(connection, requisition.requesterId, 'Clarification answered',
+          `${requisition.displayReference}: the Supervisor answered the Stock Keeper clarification request.`,
+          `#/requester/My%20Procurement%20Requests?request=${id}`, 'stock_verification');
+        return {
+          body: {
+            id,
+            verificationId: Number(verification.id),
+            status: REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION,
+            statusLabel: statusLabel(REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION),
+            message: `Clarification for ${requisition.displayReference} sent to the Stock Keeper.`
+          }
+        };
+      }, res, next);
+    } catch (error) { return next(error); }
+  });
+
+// After a partially-available or unavailable verification the Supervisor can
+// escalate the shortfall to the Head of Department. Available quantities stay
+// with the Stock Keeper so partial issuance remains possible; nothing is
+// purchased or issued automatically.
+router.post('/supervisor/requisitions/:id/forward-shortfall', allowRoles('supervisor'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  const comments = text(req.body.comments, 2000);
+  if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  try {
+    const department = await assignedDepartment(req, res);
+    if (!department) return;
+    return await transaction(async (connection) => {
+      const [rows] = await connection.execute(
+        `SELECT r.id, r.reference, r.status, r.supervisor_id AS supervisorId, r.requester_id AS requesterId,
+            r.routed_at AS routedAt, r.routing_destination AS routingDestination,
+            ${REQUISITION_DISPLAY_SQL}
+           FROM requisitions r
+          WHERE r.id = ? AND r.department_id = ? FOR UPDATE`,
+        [id, department.id]
+      );
+      const requisition = rows[0];
+      if (!requisition) throw httpError(404, 'Request not found in your Department.');
+      requisition.displayReference = requisitionDisplayReference(requisition);
+      if (Number(requisition.supervisorId) !== Number(req.user.id)) {
+        throw httpError(403, 'Only the Supervisor assigned to this request can forward the shortfall.');
+      }
+      const [verifications] = await connection.execute(
+        `SELECT id, outcome, round FROM stock_verifications
+          WHERE requisition_id = ? ORDER BY round DESC, id DESC LIMIT 1`,
+        [id]
+      );
+      const latest = verifications[0];
+      if (!latest || !['Partially Available', 'Not Available'].includes(latest.outcome)) {
+        throw httpError(409, 'A partially-available or not-available stock verification is required before forwarding a shortfall.');
+      }
+      const hod = await activeHod(connection, department.id);
+      if (!hod) throw httpError(409, 'No active Head of Department is assigned to this Department.');
+      const nextStatus = REQUISITION_STATUS.PENDING_HOD_REVIEW;
+      await connection.execute(
+        `UPDATE requisitions
+            SET status = ?, routing_comments = ?, forwarded_to_hod_by = ?, forwarded_to_hod_at = NOW(), hod_id = ?
+          WHERE id = ?`,
+        [nextStatus, comments || null, req.user.id, hod.id, id]
+      );
+      await recordActivity(connection, id, req.user.id, 'forwarded_shortfall_to_hod', {
+        reference: requisition.reference,
+        supervisorId: req.user.id,
+        supervisorName: req.user.name,
+        verificationId: Number(latest.id),
+        verificationOutcome: latest.outcome,
+        hodId: hod.id,
+        hodName: hod.name,
+        comments: comments || null
+      }, { previousStatus: requisition.status, newStatus: nextStatus });
+      await createNotification(connection, hod.id, 'Stock shortfall from Supervisor',
+        `${requisition.displayReference} was escalated by ${req.user.name} after the Stock Keeper reported ${latest.outcome}.`
+          + (comments ? ` Note: ${comments}` : ''),
+        `#/hod/Requests%20from%20Supervisors?request=${id}`, 'stock_verification');
+      await createNotification(connection, requisition.requesterId, 'Request forwarded to Head of Department',
+        `${requisition.displayReference} was forwarded to the Head of Department by ${req.user.name} after stock verification.`,
+        `#/requester/My%20Procurement%20Requests?request=${id}`, 'stock_verification');
+      return {
+        body: {
+          id,
+          status: nextStatus,
+          statusLabel: statusLabel(nextStatus),
+          verificationId: Number(latest.id),
+          message: `Shortfall for ${requisition.displayReference} forwarded to ${hod.name}, Head of Department.`
         }
       };
     }, res, next);
@@ -1508,7 +1711,8 @@ router.get('/hod/requisitions/:id', allowRoles('approver'), async (req, res, nex
         connection, id, requisition.routingDestination, requisition.routingComments,
         requisition.routedBySupervisor, requisition.routedAt
       );
-      return { body: { requisition: { ...requisition, ...parts, routing } } };
+      const stockVerifications = await loadStockVerifications(connection, id);
+      return { body: { requisition: { ...requisition, ...parts, routing, stockVerifications } } };
     }, res, next);
   } catch (error) { return next(error); }
 });

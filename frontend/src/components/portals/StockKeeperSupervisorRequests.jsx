@@ -25,7 +25,11 @@ function deriveGroupStatus(group) {
   if (group.requisitionStatus === 'Returned to Supervisor') return 'Returned to Supervisor';
   if ((group.requestStatus === 'Issued' || remaining === 0) && issued > 0) return 'Fully Issued / Completed';
   if (issued > 0 && remaining > 0) return 'Partially Issued';
+  if (group.verificationOutcome === 'Clarification Requested' && !group.verificationSupervisorResponse) {
+    return 'Clarification Requested';
+  }
   if (group.decision === 'Accepted') return 'Accepted by Stock Keeper';
+  if (group.verificationOutcome === 'Not Available') return 'Not Available';
   if (group.decision === 'Pending') return 'Forwarded to Stock Keeper';
   return group.decision;
 }
@@ -49,6 +53,8 @@ function groupRequests(rows) {
         requisitionStatus: row.requisitionStatus,
         requestStatus: row.requestStatus,
         decision: row.stockkeeperDecision || 'Pending',
+        verificationOutcome: row.verificationOutcome || '',
+        verificationSupervisorResponse: row.verificationSupervisorResponse || '',
         isNew: Boolean(row.isNew),
         decisionAt: row.decisionAt,
         comments: row.stockkeeperComments,
@@ -76,6 +82,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
   const [decision, setDecision] = useState(null);
   const [issue, setIssue] = useState(null);
   const [shortage, setShortage] = useState(null);
+  const [verification, setVerification] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -180,6 +187,34 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
     });
   }
 
+  function openVerification(group) {
+    setNotice('');
+    const lines = group.lines.map((line) => {
+      const requested = Number(line.requestedQuantity) || 0;
+      const available = Number(line.availableBalance) || 0;
+      return {
+        storeRequestItemId: line.storeRequestItemId,
+        itemName: line.itemName,
+        unit: line.unit || 'unit',
+        requested,
+        availableQuantity: String(available),
+        suppliedQuantity: String(Math.min(requested, available)),
+        stockLocation: '',
+        comments: ''
+      };
+    });
+    const anySupplied = lines.some((line) => Number(line.suppliedQuantity) > 0);
+    const allFullySupplied = lines.every((line) => Number(line.suppliedQuantity) >= line.requested);
+    setVerification({
+      requestId: group.requestId,
+      reference: group.reference,
+      outcome: allFullySupplied ? 'Fully Available' : anySupplied ? 'Partially Available' : 'Not Available',
+      comments: '',
+      key: transactionKey(),
+      lines
+    });
+  }
+
   async function submitDecision(event) {
     event.preventDefault();
     setBusy(true);
@@ -260,6 +295,34 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
     }
   }
 
+  async function submitVerification(event) {
+    event.preventDefault();
+    setBusy(true);
+    setNotice('');
+    setError('');
+    try {
+      const result = await portalApi.submitStockVerification(verification.requestId, {
+        outcome: verification.outcome,
+        comments: verification.comments,
+        items: verification.lines.map((line) => ({
+          storeRequestItemId: line.storeRequestItemId,
+          availableQuantity: Number(line.availableQuantity),
+          suppliedQuantity: Number(line.suppliedQuantity),
+          unit: line.unit,
+          stockLocation: line.stockLocation,
+          comments: line.comments
+        }))
+      });
+      setNotice(result.message || `Stock verification saved for ${verification.reference}.`);
+      setVerification(null);
+      await load();
+    } catch (exception) {
+      setError(exception.message || 'The stock verification could not be saved.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <>
     <div className="mb-4 flex flex-wrap justify-end gap-2">
       <button type="button" className={tab === 'requests' ? primaryButtonClass() : secondaryButtonClass()} onClick={() => setTab('requests')}>Requests</button>
@@ -311,6 +374,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
                   <td className="px-3 py-3">
                     <PortalBadge tone={statusTone(group.status)}>{statusLabel(group.status)}</PortalBadge>
                     <span className="mt-1 block text-[10px]">Stock Keeper decision: {group.decision}</span>
+                    {group.verificationOutcome && <span className="mt-1 block text-[10px]">Verification: {group.verificationOutcome}</span>}
                     {group.decisionAt && <span className="mt-1 block text-[10px]">{dateTimeLabel(group.decisionAt)}</span>}
                     {group.rejectionReason && <span className="mt-1 block text-[10px]">Reason: {group.rejectionReason}</span>}
                     {group.comments && <span className="mt-1 block text-[10px]">Comments: {group.comments}</span>}
@@ -318,6 +382,12 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
                   <td className="px-3 py-3">
                     <div className="flex flex-wrap gap-1.5">
                       <button type="button" onClick={() => loadDetail(group.requestId)} className={secondaryButtonClass()}><Eye size={13} />View</button>
+                      {group.decision === 'Pending'
+                        && (!group.verificationOutcome
+                          || (group.verificationOutcome === 'Clarification Requested' && group.verificationSupervisorResponse))
+                        && <button type="button" onClick={() => openVerification(group)} className={primaryButtonClass()}>
+                          <ClipboardCheck size={13} />Verify Stock
+                        </button>}
                       {group.decision === 'Pending' && <>
                         <button type="button" onClick={() => openDecision(group, 'Accepted')} className={primaryButtonClass()}><CheckCircle2 size={13} />Ndabyemeye (Accept Request)</button>
                         <button type="button" onClick={() => openDecision(group, 'Rejected')} className={secondaryButtonClass()}><XCircle size={13} />Reject</button>
@@ -401,6 +471,29 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
             </tbody>
           </table>
         </TableScroll>
+        {(detail.verifications || []).map((entry) => <div key={entry.id} className="rounded-lg border border-subtle bg-white p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="font-bold">Stock verification: {entry.outcome}{entry.round > 1 ? ` (round ${entry.round})` : ''}</p>
+              <p className="mt-1">{entry.verifiedByName || 'Stock Keeper'} · {dateTimeLabel(entry.verifiedAt) || '-'}</p>
+            </div>
+            <PortalBadge tone={entry.outcome === 'Fully Available' ? 'emerald' : entry.outcome === 'Not Available' ? 'red' : 'orange'}>
+              {entry.outcome}
+            </PortalBadge>
+          </div>
+          {entry.comments && <p className="mt-2"><strong>Comments:</strong> {entry.comments}</p>}
+          <div className="mt-2 space-y-1">
+            {(entry.items || []).map((line) => <p key={line.id}>
+              {line.itemName}: requested {line.requestedQuantity}, available {line.availableQuantity},
+              supplied {line.suppliedQuantity}, unavailable {line.unavailableQuantity} {line.unit} - {line.status}
+              {line.stockLocation ? ` - ${line.stockLocation}` : ''}
+              {line.comments ? ` - ${line.comments}` : ''}
+            </p>)}
+          </div>
+          {entry.supervisorResponse && <p className="mt-2 rounded-md border border-gray-200 px-3 py-2">
+            <strong>Supervisor clarification:</strong> {entry.supervisorResponse}
+          </p>}
+        </div>)}
         {(detail.returns || []).map((entry) => <p key={entry.id} className="flex items-start gap-2 rounded-lg border border-subtle bg-white p-3">
           <TriangleAlert size={14} className="mt-0.5 shrink-0" />
           {entry.itemName}: {entry.unavailableQuantity} unavailable · {entry.reason} · {entry.status}
@@ -477,6 +570,72 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setIssue(null)} className={secondaryButtonClass()}>Cancel</button>
           <button type="submit" disabled={busy} className={primaryButtonClass()}><PackageCheck size={14} />{busy ? 'Recording…' : 'Confirm Items Issued / Emeza ko Ibikoresho Byatanzwe'}</button>
+        </div>
+      </form>
+    </Modal>}
+
+    {verification && <Modal title={`Verify stock ${verification.reference}`} size="xl" onClose={() => setVerification(null)}>
+      <form onSubmit={submitVerification} className="space-y-3 text-xs text-black">
+        <p className="rounded-lg border border-subtle bg-white p-3">
+          Verify the physical shelf for every item. This records what is available but does not reduce inventory; stock changes only when items are physically issued.
+        </p>
+        <label className="block font-bold">Verification outcome
+          <select required value={verification.outcome}
+            onChange={(event) => setVerification({ ...verification, outcome: event.target.value })} className="field">
+            {['Fully Available', 'Partially Available', 'Not Available', 'Clarification Requested'].map((option) =>
+              <option key={option} value={option}>{option}</option>)}
+          </select>
+        </label>
+        <TableScroll minWidth={860}>
+          <table className="w-full text-left text-xs">
+            <thead className="bg-white text-[10px] uppercase text-black">
+              <tr>{['Item', 'Requested', 'Available', 'Supplied', 'Unavailable', 'Unit', 'Location', 'Item comments'].map((name) =>
+                <th key={name} className="px-2 py-2">{name}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y">
+              {verification.lines.map((line, index) => {
+                const supplied = Number(line.suppliedQuantity) || 0;
+                const unavailable = Math.max(0, line.requested - supplied);
+                return <tr key={line.storeRequestItemId}>
+                  <td className="px-2 py-2 font-bold">{line.itemName}</td>
+                  <td className="px-2 py-2">{line.requested}</td>
+                  <td className="px-2 py-2"><input type="number" min="0" required value={line.availableQuantity}
+                    onChange={(event) => setVerification({
+                      ...verification,
+                      lines: verification.lines.map((item, itemIndex) => itemIndex === index ? { ...line, availableQuantity: event.target.value } : item)
+                    })} className="field h-9 w-20" /></td>
+                  <td className="px-2 py-2"><input type="number" min="0" max={line.requested} required value={line.suppliedQuantity}
+                    onChange={(event) => setVerification({
+                      ...verification,
+                      lines: verification.lines.map((item, itemIndex) => itemIndex === index ? { ...line, suppliedQuantity: event.target.value } : item)
+                    })} className="field h-9 w-20" /></td>
+                  <td className="px-2 py-2">{unavailable}</td>
+                  <td className="px-2 py-2">{line.unit}</td>
+                  <td className="px-2 py-2"><input value={line.stockLocation}
+                    onChange={(event) => setVerification({
+                      ...verification,
+                      lines: verification.lines.map((item, itemIndex) => itemIndex === index ? { ...line, stockLocation: event.target.value } : item)
+                    })} className="field h-9 min-w-28" /></td>
+                  <td className="px-2 py-2"><input value={line.comments}
+                    onChange={(event) => setVerification({
+                      ...verification,
+                      lines: verification.lines.map((item, itemIndex) => itemIndex === index ? { ...line, comments: event.target.value } : item)
+                    })} className="field h-9 min-w-32" /></td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </TableScroll>
+        <label className="block font-bold">Comments for the Supervisor
+          <textarea rows="3" value={verification.comments}
+            onChange={(event) => setVerification({ ...verification, comments: event.target.value })}
+            className="field h-auto py-2" />
+        </label>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={() => setVerification(null)} className={secondaryButtonClass()}>Cancel</button>
+          <button type="submit" disabled={busy} className={primaryButtonClass()}>
+            <ClipboardCheck size={14} />{busy ? 'Saving...' : 'Submit stock verification'}
+          </button>
         </div>
       </form>
     </Modal>}

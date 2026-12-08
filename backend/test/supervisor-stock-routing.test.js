@@ -11,9 +11,11 @@ const PASSWORD = 'QaStockRouting!2026';
 let server;
 let baseUrl;
 let department;
+let otherDepartment;
 let supervisor;
 let requester;
 let stockkeeper;
+let otherStockkeeper;
 let hod;
 const requisitionIds = [];
 const itemIds = [];
@@ -148,6 +150,39 @@ async function createRequisitionFor(item, quantity, unit = 'unit', suffix = 'sin
   return submitItems([{ itemName: item.name, quantity, unit }], suffix);
 }
 
+async function forward(item, quantity, unit, suffix) {
+  const created = await createRequisitionFor(item, quantity, unit, suffix);
+  const routed = await route(created.id);
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  storeRequestIds.push(Number(routed.data.storeRequestId));
+  return { created, routed };
+}
+
+async function stockDetail(storeRequestId) {
+  const response = await request(`/portal/stockkeeper/routed-requests/${storeRequestId}`, { user: stockkeeper });
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  return response.data;
+}
+
+function verify(storeRequestId, body, user = stockkeeper) {
+  return request(`/portal/stockkeeper/routed-requests/${storeRequestId}/verification`, {
+    method: 'POST', user, body
+  });
+}
+
+function verificationItems(lines, resolver) {
+  return lines.map((line) => {
+    const result = resolver(line);
+    return {
+      storeRequestItemId: line.id,
+      availableQuantity: result.available,
+      suppliedQuantity: result.supplied ?? result.available,
+      stockLocation: 'QA shelf',
+      comments: result.comments || ''
+    };
+  });
+}
+
 before(async () => {
   await applySchemaMigrations();
   server = app.listen(await freePort());
@@ -155,9 +190,11 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${server.address().port}/api`;
   const stamp = Date.now();
   department = await createDepartment(`QA Stock Routing Dept ${stamp}`);
+  otherDepartment = await createDepartment(`QA Other Stock Routing Dept ${stamp}`);
   supervisor = await createUser('QA Stock Routing Supervisor', 'supervisor', 'supervisor', department.id);
   requester = await createUser('QA Stock Routing Requester', 'requester', 'requestor', department.id);
   stockkeeper = await createUser('QA Stock Routing Keeper', 'stockkeeper', 'storekeeper', department.id);
+  otherStockkeeper = await createUser('QA Other Stock Routing Keeper', 'otherkeeper', 'storekeeper', otherDepartment.id);
   hod = await createUser('QA Stock Routing HOD', 'hod', 'approver', department.id);
 });
 
@@ -205,8 +242,9 @@ test('16 requested with 20 available forwards to Stock Keeper with reference, no
 
   const routed = await route(created.id, 'Stock Keeper', 'Prepare sixteen computers for Facility');
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  assert.equal(routed.data.message, `Request ${before.displayReference} was successfully forwarded to Stock Keeper.`);
-  assert.match(routed.data.message, /^Request HHR\/.+ was successfully forwarded to Stock Keeper\.$/);
+  assert.equal(routed.data.message, `Request ${before.displayReference} successfully sent to Stock Keeper for stock verification.`);
+  assert.match(routed.data.message, /^Request HHR\/.+ successfully sent to Stock Keeper for stock verification\.$/);
+  assert.equal(routed.data.status, 'Awaiting Stock Verification');
   assert.ok(routed.data.storeRequestId);
   storeRequestIds.push(Number(routed.data.storeRequestId));
 
@@ -221,11 +259,10 @@ test('16 requested with 20 available forwards to Stock Keeper with reference, no
   assert.equal(row.requestedQuantity, 16);
   assert.ok(row.forwardedAt || row.routedAt);
 
-  const stockDetail = await request(`/portal/stockkeeper/routed-requests/${routed.data.storeRequestId}`, { user: stockkeeper });
-  assert.equal(stockDetail.status, 200, JSON.stringify(stockDetail.data));
-  assert.equal(stockDetail.data.items[0].itemName, item.name);
-  assert.equal(Number(stockDetail.data.items[0].requestedQuantity), 16);
-  assert.equal(stockDetail.data.request.supervisorComments, 'Prepare sixteen computers for Facility');
+  const stock = await stockDetail(routed.data.storeRequestId);
+  assert.equal(stock.items[0].itemName, item.name);
+  assert.equal(Number(stock.items[0].requestedQuantity), 16);
+  assert.equal(stock.request.supervisorComments, 'Prepare sixteen computers for Facility');
 
   const [[assignment]] = await pool.execute(
     'SELECT user_id FROM store_request_assignments WHERE store_request_id = ?',
@@ -234,6 +271,14 @@ test('16 requested with 20 available forwards to Stock Keeper with reference, no
   assert.equal(Number(assignment.user_id), stockkeeper.id);
   const [[unchanged]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
   assert.equal(Number(unchanged.quantity), 20, 'forwarding must not reduce stock');
+
+  const [[snapshot]] = await pool.execute(
+    `SELECT details FROM requisition_activity
+      WHERE requisition_id = ? AND action = 'routed_to_stockkeeper' ORDER BY id DESC LIMIT 1`,
+    [created.id]
+  );
+  const snapshotDetails = typeof snapshot.details === 'string' ? JSON.parse(snapshot.details) : snapshot.details;
+  assert.equal(snapshotDetails.stockSnapshot[0].availableQuantity, 20);
 });
 
 test('16 requested with exactly 16 available forwards to Stock Keeper', async () => {
@@ -247,68 +292,56 @@ test('16 requested with exactly 16 available forwards to Stock Keeper', async ()
   storeRequestIds.push(Number(routed.data.storeRequestId));
 });
 
-test('16 requested with 15 available is blocked without a store request or assignment', async () => {
+test('16 requested with 15 available is forwarded for physical verification, not blocked', async () => {
   const item = await createItem(`QA stock computer short ${Date.now()}`, 15);
   const created = await createRequisitionFor(item, 16, 'piece', 'short');
+  const before = await detail(created.id);
+  assert.equal(before.routingStock[0].status, 'Insufficient');
 
   const routed = await route(created.id);
-  assert.equal(routed.status, 409, JSON.stringify(routed.data));
-  assert.match(routed.data.message, /Cannot send this request to Stock Keeper/i);
-  assert.match(routed.data.message, /15 available, 16 requested/);
-  assert.match(routed.data.message, /only 15 piece/i);
-  assert.match(routed.data.message, /Head of Department/i);
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  assert.equal(routed.data.status, 'Awaiting Stock Verification');
+  storeRequestIds.push(Number(routed.data.storeRequestId));
 
-  const artifacts = await routeArtifacts(created.id);
-  assert.deepEqual(artifacts, { storeRequests: 0, assignments: 0, stockkeeperNotices: 0 });
-  const after = await detail(created.id);
-  assert.equal(after.routedAt, null);
+  const stock = await stockDetail(routed.data.storeRequestId);
+  assert.equal(Number(stock.items[0].requestedQuantity), 16);
+  assert.equal(Number(stock.items[0].availableBalance), 15);
+  const [[unchanged]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
+  assert.equal(Number(unchanged.quantity), 15, 'forwarding must not reduce stock');
 });
 
-test('16 requested with 0 available is blocked and directs the Supervisor to the HOD', async () => {
+test('16 requested with 0 available is forwarded for physical verification, not blocked', async () => {
   const item = await createItem(`QA stock computer zero ${Date.now()}`, 0);
   const created = await createRequisitionFor(item, 16, 'unit', 'zero');
+  const before = await detail(created.id);
+  assert.equal(before.routingStock[0].status, 'Unavailable');
 
   const routed = await route(created.id);
-  assert.equal(routed.status, 409, JSON.stringify(routed.data));
-  assert.match(routed.data.message, /only 0 unit/i);
-  assert.match(routed.data.message, /Head of Department/i);
-  assert.deepEqual(await routeArtifacts(created.id), { storeRequests: 0, assignments: 0, stockkeeperNotices: 0 });
-
-  const hodRoute = await route(created.id, 'Head of Department', 'No stock; purchase sixteen computers');
-  assert.equal(hodRoute.status, 200, JSON.stringify(hodRoute.data));
-  const [[activity]] = await pool.execute(
-    `SELECT details FROM requisition_activity
-      WHERE requisition_id = ? AND action = 'forwarded_to_hod' ORDER BY id DESC LIMIT 1`,
-    [created.id]
-  );
-  const details = typeof activity.details === 'string' ? JSON.parse(activity.details) : activity.details;
-  assert.equal(details.comments, 'No stock; purchase sixteen computers');
-  assert.match(details.stockSummary, /requested 16 unit, available 0 unit/);
-  assert.ok(details.stockShortages.length > 0);
-});
-
-test('multiple items all sufficiently available forward as one complete request', async () => {
-  const first = await createItem(`QA stock multi chair ${Date.now()}`, 10);
-  const second = await createItem(`QA stock multi desk ${Date.now()}`, 4);
-  const created = await submitItems([
-    { itemName: first.name, quantity: 10, unit: 'unit' },
-    { itemName: second.name, quantity: 4, unit: 'unit' }
-  ], 'multi-ok');
-  const stock = await detail(created.id);
-  assert.equal(stock.routingStock.length, 2);
-  assert.ok(stock.routingStock.every((line) => line.status === 'Available'));
-
-  const routed = await route(created.id, 'Stock Keeper', 'All items available');
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
   storeRequestIds.push(Number(routed.data.storeRequestId));
-  const [[itemCount]] = await pool.execute(
-    'SELECT COUNT(*) AS total FROM store_request_items WHERE store_request_id = ?',
-    [routed.data.storeRequestId]
-  );
-  assert.equal(Number(itemCount.total), 2);
+  assert.notDeepEqual(await routeArtifacts(created.id), { storeRequests: 0, assignments: 0, stockkeeperNotices: 0 });
+
+  const stock = await stockDetail(routed.data.storeRequestId);
+  assert.equal(Number(stock.items[0].requestedQuantity), 16);
+  assert.equal(Number(stock.items[0].availableBalance), 0);
 });
 
-test('multiple items with one insufficient line block the entire request', async () => {
+test('an unmatched free-text request is forwarded to the Stock Keeper for verification', async () => {
+  const itemName = `VBCXFG-${Date.now()}`;
+  const created = await submitItems([{ itemName, quantity: 3, unit: 'unit' }], 'unmatched-route');
+  const verification = (await detail(created.id)).routingStock;
+  assert.equal(Boolean(verification[0].matched), false, 'the free-text line must be deliberately unmatched');
+
+  const routed = await route(created.id);
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  storeRequestIds.push(Number(routed.data.storeRequestId));
+
+  const stock = await stockDetail(routed.data.storeRequestId);
+  assert.equal(stock.items[0].itemName, itemName);
+  assert.equal(stock.items[0].itemId, null);
+});
+
+test('multiple items with one shortage forward as one complete request', async () => {
   const sufficient = await createItem(`QA stock multi available ${Date.now()}`, 20);
   const insufficient = await createItem(`QA stock multi shortage ${Date.now()}`, 4);
   const created = await submitItems([
@@ -317,47 +350,38 @@ test('multiple items with one insufficient line block the entire request', async
   ], 'multi-short');
 
   const routed = await route(created.id);
-  assert.equal(routed.status, 409, JSON.stringify(routed.data));
-  assert.match(routed.data.message, new RegExp(insufficient.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(routed.data.message, /4 available, 5 requested/);
-  assert.deepEqual(await routeArtifacts(created.id), { storeRequests: 0, assignments: 0, stockkeeperNotices: 0 });
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  storeRequestIds.push(Number(routed.data.storeRequestId));
+  const stock = await stockDetail(routed.data.storeRequestId);
+  assert.equal(stock.items.length, 2);
+  assert.equal(stock.items[0].requestedQuantity, 10);
+  assert.equal(stock.items[1].requestedQuantity, 5);
 });
 
-test('repeated lines for the same item are validated cumulatively against one balance', async () => {
+test('repeated lines for the same item are forwarded and verified line by line', async () => {
   const item = await createItem(`QA stock cumulative ${Date.now()}`, 20);
-  const blocked = await submitItems([
+  const created = await submitItems([
     { itemName: item.name, quantity: 12, unit: 'unit' },
     { itemName: item.name, quantity: 12, unit: 'unit' }
-  ], 'cumulative-block');
-
-  const blockedRoute = await route(blocked.id);
-  assert.equal(blockedRoute.status, 409, JSON.stringify(blockedRoute.data));
-  assert.match(blockedRoute.data.message, /8 available, 12 requested/);
-  assert.match(blockedRoute.data.message, /shortage 4 unit/);
-  assert.deepEqual(await routeArtifacts(blocked.id), { storeRequests: 0, assignments: 0, stockkeeperNotices: 0 });
-
-  const exact = await submitItems([
-    { itemName: item.name, quantity: 10, unit: 'unit' },
-    { itemName: item.name, quantity: 10, unit: 'unit' }
-  ], 'cumulative-ok');
-  const exactRoute = await route(exact.id);
-  assert.equal(exactRoute.status, 200, JSON.stringify(exactRoute.data));
-  storeRequestIds.push(Number(exactRoute.data.storeRequestId));
+  ], 'cumulative');
+  const routed = await route(created.id);
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  storeRequestIds.push(Number(routed.data.storeRequestId));
+  const stock = await stockDetail(routed.data.storeRequestId);
+  assert.equal(stock.items.length, 2);
+  assert.ok(stock.items.every((line) => line.requestedQuantity === 12));
 });
 
-test('stock decreasing after page load is revalidated at click time', async () => {
+test('stock decreasing after page load does not block forwarding', async () => {
   const item = await createItem(`QA stock concurrent ${Date.now()}`, 20);
   const created = await createRequisitionFor(item, 16, 'unit', 'concurrent');
   const before = await detail(created.id);
   assert.equal(before.routingStock[0].availableQuantity, 20);
-  assert.equal(before.routingStock[0].status, 'Available');
 
   await pool.execute('UPDATE items SET quantity = 12 WHERE id = ?', [item.id]);
   const routed = await route(created.id);
-  assert.equal(routed.status, 409, JSON.stringify(routed.data));
-  assert.match(routed.data.message, /12 available, 16 requested/);
-  assert.match(routed.data.message, /only 12 unit/i);
-  assert.deepEqual(await routeArtifacts(created.id), { storeRequests: 0, assignments: 0, stockkeeperNotices: 0 });
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  storeRequestIds.push(Number(routed.data.storeRequestId));
 });
 
 test('items supplied with a catalogue SKU suffix and unit synonym still match real stock', async () => {
@@ -373,6 +397,208 @@ test('items supplied with a catalogue SKU suffix and unit synonym still match re
   const routed = await route(created.id);
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
   storeRequestIds.push(Number(routed.data.storeRequestId));
+});
+
+test('Fully Available verification authorises supplied quantity without reducing stock', async () => {
+  const item = await createItem(`QA verify fully ${Date.now()}`, 20);
+  const { created, routed } = await forward(item, 16, 'unit', 'verify-full');
+  const stock = await stockDetail(routed.data.storeRequestId);
+
+  const result = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    comments: 'Counted on shelf',
+    items: verificationItems(stock.items, () => ({ available: 20, supplied: 16 }))
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.outcome, 'Fully Available');
+  assert.equal(result.data.status, 'Stock Fully Available');
+
+  const [[line]] = await pool.execute(
+    'SELECT accepted_quantity, issued_quantity FROM store_request_items WHERE store_request_id = ?',
+    [routed.data.storeRequestId]
+  );
+  assert.equal(Number(line.accepted_quantity), 16);
+  assert.equal(Number(line.issued_quantity), 0);
+  const [[requestRow]] = await pool.execute(
+    'SELECT stockkeeper_decision FROM store_requests WHERE id = ?',
+    [routed.data.storeRequestId]
+  );
+  assert.equal(requestRow.stockkeeper_decision, 'Accepted');
+  const [[unchanged]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
+  assert.equal(Number(unchanged.quantity), 20, 'verification must not reduce stock');
+
+  const [[verificationRow]] = await pool.execute(
+    'SELECT outcome, round FROM stock_verifications WHERE store_request_id = ? ORDER BY id DESC LIMIT 1',
+    [routed.data.storeRequestId]
+  );
+  assert.equal(verificationRow.outcome, 'Fully Available');
+  assert.equal(Number(verificationRow.round), 1);
+
+  const duplicate = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    items: verificationItems(stock.items, () => ({ available: 20, supplied: 16 }))
+  });
+  assert.equal(duplicate.status, 409, JSON.stringify(duplicate.data));
+
+  const supervisorDetail = await detail(created.id);
+  assert.equal(supervisorDetail.stockVerifications.length, 1);
+  assert.equal(supervisorDetail.stockVerifications[0].items[0].suppliedQuantity, 16);
+  assert.equal(supervisorDetail.stockVerifications[0].verifiedByName, stockkeeper.name);
+
+  const issue = await request(`/portal/stockkeeper/requests/${routed.data.storeRequestId}/issue`, {
+    method: 'POST',
+    user: stockkeeper,
+    body: {
+      idempotencyKey: `qa-issue-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      date: new Date().toISOString().slice(0, 10),
+      receivedBy: requester.name,
+      comments: 'Issued after verification',
+      lines: [{ storeRequestItemId: stock.items[0].id, quantity: 16 }]
+    }
+  });
+  assert.equal(issue.status, 201, JSON.stringify(issue.data));
+  const [[deducted]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
+  assert.equal(Number(deducted.quantity), 4, 'stock reduces only when items are physically issued');
+});
+
+test('Partially Available verification authorises only the supplied quantity', async () => {
+  const item = await createItem(`QA verify partial ${Date.now()}`, 20);
+  const { routed } = await forward(item, 16, 'unit', 'verify-partial');
+  const stock = await stockDetail(routed.data.storeRequestId);
+
+  const result = await verify(routed.data.storeRequestId, {
+    outcome: 'Partially Available',
+    comments: 'Only ten on the shelf',
+    items: verificationItems(stock.items, () => ({ available: 10, supplied: 10 }))
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.status, 'Stock Partially Available');
+
+  const [[line]] = await pool.execute(
+    'SELECT accepted_quantity FROM store_request_items WHERE store_request_id = ?',
+    [routed.data.storeRequestId]
+  );
+  assert.equal(Number(line.accepted_quantity), 10);
+  const [[unchanged]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
+  assert.equal(Number(unchanged.quantity), 20);
+});
+
+test('Not Available verification records the shortfall without authorising stock', async () => {
+  const item = await createItem(`QA verify none ${Date.now()}`, 8);
+  const { routed } = await forward(item, 8, 'unit', 'verify-none');
+  const stock = await stockDetail(routed.data.storeRequestId);
+
+  const result = await verify(routed.data.storeRequestId, {
+    outcome: 'Not Available',
+    comments: 'Shelf is empty',
+    items: verificationItems(stock.items, () => ({ available: 0, supplied: 0 }))
+  });
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.status, 'Stock Not Available');
+
+  const [[line]] = await pool.execute(
+    'SELECT accepted_quantity FROM store_request_items WHERE store_request_id = ?',
+    [routed.data.storeRequestId]
+  );
+  assert.equal(Number(line.accepted_quantity), 0);
+  const [[requestRow]] = await pool.execute(
+    'SELECT stockkeeper_decision FROM store_requests WHERE id = ?',
+    [routed.data.storeRequestId]
+  );
+  assert.equal(requestRow.stockkeeper_decision, 'Pending');
+  const [[unchanged]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
+  assert.equal(Number(unchanged.quantity), 8);
+});
+
+test('Request Clarification waits for the Supervisor and opens a new verification round', async () => {
+  const item = await createItem(`QA verify clarify ${Date.now()}`, 12);
+  const { created, routed } = await forward(item, 6, 'unit', 'verify-clarify');
+  const stock = await stockDetail(routed.data.storeRequestId);
+
+  const clarification = await verify(routed.data.storeRequestId, {
+    outcome: 'Clarification Requested',
+    comments: 'Confirm whether the blue or black version is required.',
+    items: verificationItems(stock.items, () => ({ available: 12, supplied: 0 }))
+  });
+  assert.equal(clarification.status, 200, JSON.stringify(clarification.data));
+  assert.equal(clarification.data.status, 'Clarification Requested');
+
+  const blocked = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    items: verificationItems(stock.items, () => ({ available: 12, supplied: 6 }))
+  });
+  assert.equal(blocked.status, 409, JSON.stringify(blocked.data));
+
+  const answer = await request(`/portal/supervisor/requisitions/${created.id}/stock-verification/${clarification.data.verificationId}/respond`, {
+    method: 'POST',
+    user: supervisor,
+    body: { response: 'The blue version is required.' }
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.equal(answer.data.status, 'Awaiting Stock Verification');
+
+  const answeredTwice = await request(`/portal/supervisor/requisitions/${created.id}/stock-verification/${clarification.data.verificationId}/respond`, {
+    method: 'POST',
+    user: supervisor,
+    body: { response: 'Duplicate answer' }
+  });
+  assert.equal(answeredTwice.status, 409, JSON.stringify(answeredTwice.data));
+
+  const secondRound = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    comments: 'Blue version confirmed on shelf',
+    items: verificationItems(stock.items, () => ({ available: 12, supplied: 6 }))
+  });
+  assert.equal(secondRound.status, 200, JSON.stringify(secondRound.data));
+  assert.equal(secondRound.data.round, 2);
+
+  const supervisorDetail = await detail(created.id);
+  assert.equal(supervisorDetail.stockVerifications.length, 2);
+  assert.equal(supervisorDetail.stockVerifications[0].round, 2);
+  assert.equal(supervisorDetail.stockVerifications[1].supervisorResponse, 'The blue version is required.');
+});
+
+test('verification rejects inconsistent item quantities and incomplete item lists', async () => {
+  const item = await createItem(`QA verify invalid ${Date.now()}`, 10);
+  const { routed } = await forward(item, 5, 'unit', 'verify-invalid');
+  const stock = await stockDetail(routed.data.storeRequestId);
+
+  const tooMany = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    items: verificationItems(stock.items, () => ({ available: 10, supplied: 6 }))
+  });
+  assert.equal(tooMany.status, 400, JSON.stringify(tooMany.data));
+
+  const aboveAvailable = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    items: verificationItems(stock.items, () => ({ available: 3, supplied: 5 }))
+  });
+  assert.equal(aboveAvailable.status, 400, JSON.stringify(aboveAvailable.data));
+
+  const incomplete = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    items: []
+  });
+  assert.equal(incomplete.status, 400, JSON.stringify(incomplete.data));
+
+  const inconsistentOutcome = await verify(routed.data.storeRequestId, {
+    outcome: 'Not Available',
+    comments: 'No stock',
+    items: verificationItems(stock.items, () => ({ available: 10, supplied: 5 }))
+  });
+  assert.equal(inconsistentOutcome.status, 400, JSON.stringify(inconsistentOutcome.data));
+});
+
+test('a Stock Keeper outside the assignment scope cannot verify the request', async () => {
+  const item = await createItem(`QA verify authz ${Date.now()}`, 10);
+  const { routed } = await forward(item, 5, 'unit', 'verify-authz');
+  const stock = await stockDetail(routed.data.storeRequestId);
+
+  const denied = await verify(routed.data.storeRequestId, {
+    outcome: 'Fully Available',
+    items: verificationItems(stock.items, () => ({ available: 10, supplied: 5 }))
+  }, otherStockkeeper);
+  assert.equal(denied.status, 404, JSON.stringify(denied.data));
 });
 
 test('unauthorized users cannot invoke the routing API and create no artifacts', async () => {

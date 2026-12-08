@@ -654,6 +654,10 @@ export default function App() {
       downloadRequisitionAttachment: (requisitionId, attachmentId) =>
         apiBlob(`/portal/requisitions/${requisitionId}/attachments/${attachmentId}`),
       routeRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/route`, payload),
+      respondToStockVerification: (id, verificationId, payload) =>
+        post(`/portal/supervisor/requisitions/${id}/stock-verification/${verificationId}/respond`, payload),
+      forwardStockShortfall: (id, payload) =>
+        post(`/portal/supervisor/requisitions/${id}/forward-shortfall`, payload),
       getRequesters: async () => api('/portal/supervisor/requesters'),
       getDepartmentUsers: async () => api('/portal/supervisor/department-users'),
       getDepartments: async () => api('/procurement/departments'),
@@ -721,6 +725,7 @@ export default function App() {
       getRoutedRequests: () => api('/portal/stockkeeper/routed-requests'),
       getRoutedRequest: (id) => api(`/portal/stockkeeper/routed-requests/${id}`),
       reportStockShortage: (id, payload) => post(`/portal/stockkeeper/routed-requests/${id}/return-shortage`, payload),
+      submitStockVerification: (id, payload) => post(`/portal/stockkeeper/routed-requests/${id}/verification`, payload),
       decideStockRequest: (id, payload) => post(`/portal/stockkeeper/requests/${id}/decision`, payload),
       issueStock: (payload) => post('/portal/stockkeeper/transactions/stock-out', payload),
       issueRequest: (id, payload) => post(`/portal/stockkeeper/requests/${id}/issue`, payload),

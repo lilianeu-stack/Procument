@@ -24,17 +24,6 @@ function DetailSection({ title, children }) {
   </section>;
 }
 
-function routingProblemText(line) {
-  const unit = line.unit || line.itemUnit || 'unit';
-  if (line.status === 'Unmatched') {
-    return `${line.itemName} is not matched to an inventory item, so availability cannot be verified.`;
-  }
-  if (line.status === 'Unit mismatch') {
-    return `${line.itemName} is requested in ${line.unit || 'unit'}, but inventory records it in ${line.itemUnit || 'another unit'}.`;
-  }
-  return `${line.itemName} requires ${line.quantity} ${unit}, but only ${line.availableQuantity} ${unit} are available.`;
-}
-
 export default function RequestDetail({
   requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit
 }) {
@@ -48,10 +37,14 @@ export default function RequestDetail({
   const [showOfficial, setShowOfficial] = useState(false);
   const [routingComments, setRoutingComments] = useState('');
   const [confirmForwardDestination, setConfirmForwardDestination] = useState('');
+  const [clarificationResponse, setClarificationResponse] = useState('');
+  const [shortfallNote, setShortfallNote] = useState('');
 
   useEffect(() => {
     setRoutingComments('');
     setConfirmForwardDestination('');
+    setClarificationResponse('');
+    setShortfallNote('');
   }, [requisition?.id]);
 
   if (!requisition) return null;
@@ -62,8 +55,12 @@ export default function RequestDetail({
   const otherUserId = isSupervisor ? requisition.requesterId : requisition.supervisorId;
   const items = requisition.items || [];
   const routingStock = requisition.routingStock || [];
-  const routingProblems = routingStock.filter((line) => line.status !== 'Available');
-  const canSendToStockKeeper = routingStock.length > 0 && routingProblems.length === 0;
+  const stockVerifications = requisition.stockVerifications || [];
+  const latestVerification = stockVerifications[0] || null;
+  const awaitingClarification = latestVerification?.outcome === 'Clarification Requested'
+    && !latestVerification?.supervisorResponse;
+  const canForwardShortfall = ['Partially Available', 'Not Available'].includes(latestVerification?.outcome)
+    && status !== 'Pending HOD Review';
   const total = items.length
     ? items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.estimatedUnitCost), 0)
     : Number(requisition.total) || 0;
@@ -116,6 +113,25 @@ export default function RequestDetail({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function respondToClarification() {
+    if (!clarificationResponse.trim() || !latestVerification) return;
+    await run(
+      () => portalApi.respondToStockVerification(requisition.id, latestVerification.id, {
+        response: clarificationResponse.trim()
+      }),
+      'Clarification sent to the Stock Keeper.'
+    );
+    setClarificationResponse('');
+  }
+
+  async function forwardShortfall() {
+    await run(
+      () => portalApi.forwardStockShortfall(requisition.id, { comments: shortfallNote.trim() }),
+      'Shortfall forwarded to the Head of Department.'
+    );
+    setShortfallNote('');
   }
 
   return <Modal title={`Request · ${displayReference}`} size="xl" onClose={onClose}>
@@ -234,19 +250,10 @@ export default function RequestDetail({
     {isSupervisor && isPendingApproval(status) && !requisition.routedAt
       && !requisition.routingDestination && <DetailSection title="Supervisor routing">
       <p className="mb-4 text-xs leading-5 text-black">
-        Supervisors do not approve or reject requests. Route requests with sufficient stock to the Stock Keeper; route purchasing or payment needs to the Head of Department.
+        Supervisors do not approve or reject requests. Send every request to the Stock Keeper for physical stock verification; the Stock Keeper will report what is actually available. Use the Head of Department for purchasing or payment needs.
       </p>
       {routingStock.length === 0 && <div className="mb-4 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs leading-5 text-black">
-        Live stock availability could not be loaded for this request. Reopen the request, or send it to the Head of Department.
-      </div>}
-      {routingProblems.length > 0 && <div role="alert" data-routing-shortage
-        className="mb-4 rounded-lg border px-3 py-3 text-xs leading-5"
-        style={{ backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', color: '#991B1B' }}>
-        <p className="font-bold">Cannot send this request to Stock Keeper.</p>
-        <ul className="mt-2 list-disc space-y-1 pl-4">
-          {routingProblems.map((line) => <li key={line.requisitionItemId}>{routingProblemText(line)}</li>)}
-        </ul>
-        <p className="mt-2">Please use <strong>Send to Head of Department</strong> for purchasing or stock replenishment.</p>
+        Stock availability could not be loaded for this request, but you can still send it to the Stock Keeper for physical verification.
       </div>}
       <label className="mb-4 block text-xs font-bold">
         Routing notes (optional)
@@ -254,7 +261,7 @@ export default function RequestDetail({
           placeholder="Add context for the next reviewer…" className="field mt-1.5 h-auto py-2" />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy || !canSendToStockKeeper}
+        <button type="button" disabled={busy}
           onClick={() => setConfirmForwardDestination('Stock Keeper')}
           className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">
           <Send size={14} />Send to Stock Keeper
@@ -295,11 +302,76 @@ export default function RequestDetail({
             className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand">
             Cancel
           </button>
-          <button type="button" disabled={busy || (confirmForwardDestination === 'Stock Keeper' && !canSendToStockKeeper)} onClick={confirmForward}
+          <button type="button" disabled={busy} onClick={confirmForward}
             className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:opacity-50">
             {busy ? 'Sending…' : `Confirm and send to ${confirmForwardDestination === 'Head of Department' ? 'Head of Department' : 'Stock Keeper'}`}
           </button>
         </div>
+      </div>}
+    </DetailSection>}
+
+    {isSupervisor && stockVerifications.length > 0 && <DetailSection title="Stock Keeper verification">
+      <div className="space-y-4">
+        {stockVerifications.map((verification, index) => <div key={verification.id}
+          className={`rounded-lg border p-3 text-xs text-black ${index === 0 ? 'border-strong bg-hover' : 'border-gray-300 bg-white'}`}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="font-bold">{verification.outcome}{verification.round > 1 ? ` · Round ${verification.round}` : ''}</p>
+              <p className="mt-1">{verification.verifiedByName || 'Stock Keeper'} · {dateTimeLabel(verification.verifiedAt) || '—'}</p>
+            </div>
+            <PortalBadge tone={verification.outcome === 'Fully Available' ? 'emerald'
+              : verification.outcome === 'Not Available' ? 'red' : 'orange'}>
+              {verification.outcome}
+            </PortalBadge>
+          </div>
+          {verification.comments && <p className="mt-2"><strong>Stock Keeper comments:</strong> {verification.comments}</p>}
+          {(verification.items || []).length > 0 && <TableScroll minWidth={640}>
+            <table className="mt-3 w-full text-left text-xs">
+              <thead className="bg-white text-[10px] uppercase text-black">
+                <tr>{['Item', 'Requested', 'Available', 'Supplied', 'Unavailable', 'Unit', 'Location', 'Status'].map((heading) =>
+                  <th key={heading} className="px-2 py-2">{heading}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y">
+                {verification.items.map((line) => <tr key={line.id}>
+                  <td className="px-2 py-2 font-bold">{line.itemName}{line.comments && <span className="mt-1 block font-normal">{line.comments}</span>}</td>
+                  <td className="px-2 py-2">{line.requestedQuantity}</td>
+                  <td className="px-2 py-2">{line.availableQuantity}</td>
+                  <td className="px-2 py-2">{line.suppliedQuantity}</td>
+                  <td className="px-2 py-2">{line.unavailableQuantity}</td>
+                  <td className="px-2 py-2">{line.unit}</td>
+                  <td className="px-2 py-2">{line.stockLocation || '—'}</td>
+                  <td className="px-2 py-2">{line.status}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </TableScroll>}
+          {verification.supervisorResponse && <p className="mt-2 rounded-md border border-gray-200 px-3 py-2">
+            <strong>Your clarification response:</strong> {verification.supervisorResponse}
+            {verification.supervisorRespondedAt && <span className="mt-1 block text-[10px]">{dateTimeLabel(verification.supervisorRespondedAt)}</span>}
+          </p>}
+        </div>)}
+      </div>
+      {awaitingClarification && <div className="mt-4 space-y-3 rounded-lg border border-gray-300 bg-white p-3">
+        <p className="font-bold">The Stock Keeper needs clarification before completing verification.</p>
+        <label className="block text-xs font-bold">Your response
+          <textarea rows="3" required value={clarificationResponse}
+            onChange={(event) => setClarificationResponse(event.target.value)}
+            placeholder="Answer the Stock Keeper's clarification request…" className="field mt-1.5 h-auto py-2" />
+        </label>
+        <button type="button" disabled={busy || !clarificationResponse.trim()} onClick={respondToClarification} className={primaryButtonClass()}>
+          <MessageSquare size={14} />{busy ? 'Sending…' : 'Send clarification to Stock Keeper'}
+        </button>
+      </div>}
+      {canForwardShortfall && <div className="mt-4 space-y-3 rounded-lg border border-gray-300 bg-white p-3">
+        <p className="font-bold">Escalate the stock shortfall</p>
+        <p className="text-xs leading-5 text-black">Available quantities stay with the Stock Keeper for issuance. Send the shortfall to the Head of Department for a purchasing or payment decision; nothing is approved or purchased automatically.</p>
+        <label className="block text-xs font-bold">Note for the Head of Department (optional)
+          <textarea rows="2" value={shortfallNote} onChange={(event) => setShortfallNote(event.target.value)}
+            placeholder="Add context about the shortfall…" className="field mt-1.5 h-auto py-2" />
+        </label>
+        <button type="button" disabled={busy} onClick={forwardShortfall} className={primaryButtonClass()}>
+          <Send size={14} />{busy ? 'Sending…' : 'Send shortfall to Head of Department'}
+        </button>
       </div>}
     </DetailSection>}
 
