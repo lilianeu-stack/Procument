@@ -24,6 +24,17 @@ function DetailSection({ title, children }) {
   </section>;
 }
 
+function routingProblemText(line) {
+  const unit = line.unit || line.itemUnit || 'unit';
+  if (line.status === 'Unmatched') {
+    return `${line.itemName} is not matched to an inventory item, so availability cannot be verified.`;
+  }
+  if (line.status === 'Unit mismatch') {
+    return `${line.itemName} is requested in ${line.unit || 'unit'}, but inventory records it in ${line.itemUnit || 'another unit'}.`;
+  }
+  return `${line.itemName} requires ${line.quantity} ${unit}, but only ${line.availableQuantity} ${unit} are available.`;
+}
+
 export default function RequestDetail({
   requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit
 }) {
@@ -50,6 +61,9 @@ export default function RequestDetail({
   const displayReference = requisitionDisplayReference(requisition);
   const otherUserId = isSupervisor ? requisition.requesterId : requisition.supervisorId;
   const items = requisition.items || [];
+  const routingStock = requisition.routingStock || [];
+  const routingProblems = routingStock.filter((line) => line.status !== 'Available');
+  const canSendToStockKeeper = routingStock.length > 0 && routingProblems.length === 0;
   const total = items.length
     ? items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.estimatedUnitCost), 0)
     : Number(requisition.total) || 0;
@@ -90,12 +104,18 @@ export default function RequestDetail({
   async function confirmForward() {
     if (!confirmForwardDestination) return;
     const destination = confirmForwardDestination;
-    await run(
-      () => portalApi.routeRequest(requisition.id, { destination, comments: routingComments.trim() }),
-      destination === 'Head of Department' ? 'Request sent to the Head of Department.' : 'Request sent to Stock Keeper.'
-    );
-    setConfirmForwardDestination('');
-    setRoutingComments('');
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await portalApi.routeRequest(requisition.id, { destination, comments: routingComments.trim() });
+      setConfirmForwardDestination('');
+      setRoutingComments('');
+      await onChanged?.();
+    } catch (exception) {
+      setError(exception.message || 'The action could not be completed.');
+      try { await onChanged?.(); } catch { /* keep the original failure visible */ }
+    } finally {
+      setBusy(false);
+    }
   }
 
   return <Modal title={`Request · ${displayReference}`} size="xl" onClose={onClose}>
@@ -180,7 +200,7 @@ export default function RequestDetail({
                 {requisition.routingStock.map((line) => <tr key={line.requisitionItemId}>
                   <td className="px-2 py-2 font-bold">{line.itemName}</td>
                   <td className="px-2 py-2">{line.quantity} {line.unit}</td>
-                  <td className="px-2 py-2">{line.availableQuantity} {line.unit}</td>
+                  <td className="px-2 py-2">{line.availableQuantity} {line.itemUnit || line.unit}</td>
                   <td className="px-2 py-2">{line.status}</td>
                 </tr>)}
               </tbody>
@@ -216,14 +236,25 @@ export default function RequestDetail({
       <p className="mb-4 text-xs leading-5 text-black">
         Supervisors do not approve or reject requests. Route requests with sufficient stock to the Stock Keeper; route purchasing or payment needs to the Head of Department.
       </p>
+      {routingStock.length === 0 && <div className="mb-4 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs leading-5 text-black">
+        Live stock availability could not be loaded for this request. Reopen the request, or send it to the Head of Department.
+      </div>}
+      {routingProblems.length > 0 && <div role="alert" data-routing-shortage
+        className="mb-4 rounded-lg border px-3 py-3 text-xs leading-5"
+        style={{ backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', color: '#991B1B' }}>
+        <p className="font-bold">Cannot send this request to Stock Keeper.</p>
+        <ul className="mt-2 list-disc space-y-1 pl-4">
+          {routingProblems.map((line) => <li key={line.requisitionItemId}>{routingProblemText(line)}</li>)}
+        </ul>
+        <p className="mt-2">Please use <strong>Send to Head of Department</strong> for purchasing or stock replenishment.</p>
+      </div>}
       <label className="mb-4 block text-xs font-bold">
         Routing notes (optional)
         <textarea rows="2" value={routingComments} onChange={(event) => setRoutingComments(event.target.value)}
           placeholder="Add context for the next reviewer…" className="field mt-1.5 h-auto py-2" />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy || !requisition.routingStock?.length
-          || requisition.routingStock.some((line) => line.status !== 'Available')}
+        <button type="button" disabled={busy || !canSendToStockKeeper}
           onClick={() => setConfirmForwardDestination('Stock Keeper')}
           className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">
           <Send size={14} />Send to Stock Keeper
@@ -264,7 +295,7 @@ export default function RequestDetail({
             className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand">
             Cancel
           </button>
-          <button type="button" disabled={busy} onClick={confirmForward}
+          <button type="button" disabled={busy || (confirmForwardDestination === 'Stock Keeper' && !canSendToStockKeeper)} onClick={confirmForward}
             className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:opacity-50">
             {busy ? 'Sending…' : `Confirm and send to ${confirmForwardDestination === 'Head of Department' ? 'Head of Department' : 'Stock Keeper'}`}
           </button>

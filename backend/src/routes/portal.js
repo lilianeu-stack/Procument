@@ -465,6 +465,28 @@ async function loadRequisitionParts(connection, id, accessRole = null) {
   };
 }
 
+const ROUTING_UNIT_ALIASES = new Map([
+  ['unit', 'unit'], ['units', 'unit'], ['piece', 'unit'], ['pieces', 'unit'],
+  ['pcs', 'unit'], ['pc', 'unit'], ['item', 'unit'], ['items', 'unit'],
+  ['set', 'set'], ['sets', 'set'], ['ream', 'ream'], ['reams', 'ream'],
+  ['box', 'box'], ['boxes', 'box'], ['pack', 'pack'], ['packs', 'pack'],
+  ['roll', 'roll'], ['rolls', 'roll'], ['pair', 'pair'], ['pairs', 'pair'],
+  ['litre', 'l'], ['litres', 'l'], ['liter', 'l'], ['liters', 'l'], ['l', 'l'],
+  ['kg', 'kg'], ['kgs', 'kg'], ['kilogram', 'kg'], ['kilograms', 'kg'],
+  ['metre', 'm'], ['meter', 'm'], ['metres', 'm'], ['meters', 'm'], ['m', 'm'],
+  ['bottle', 'bottle'], ['bottles', 'bottle']
+]);
+
+function normalizeRoutingUnit(value) {
+  const unit = String(value || '').trim().toLowerCase().replace(/\.$/, '');
+  return ROUTING_UNIT_ALIASES.get(unit) || unit;
+}
+
+function routingUnitsMatch(requestedUnit, stockedUnit) {
+  if (!requestedUnit || !stockedUnit) return true;
+  return normalizeRoutingUnit(requestedUnit) === normalizeRoutingUnit(stockedUnit);
+}
+
 async function loadRoutingStock(connection, requisitionId, departmentId) {
   const [[storesDepartment]] = await connection.execute(
     "SELECT id FROM departments WHERE LOWER(name) = 'stores' LIMIT 1"
@@ -472,16 +494,21 @@ async function loadRoutingStock(connection, requisitionId, departmentId) {
   const storesDepartmentId = storesDepartment?.id == null ? null : Number(storesDepartment.id);
   const [rows] = await connection.execute(
     `SELECT ri.id AS requisitionItemId, ri.item_name AS itemName, ri.quantity, ri.unit,
-        matched.id AS itemId, COALESCE(matched.quantity, 0) AS availableQuantity
+        matched.id AS itemId, matched.sku AS itemSku, matched.unit AS itemUnit,
+        COALESCE(matched.quantity, 0) AS availableQuantity
        FROM requisition_items ri
        JOIN requisitions r ON r.id = ri.requisition_id
        LEFT JOIN items matched ON matched.id = (
          SELECT candidate.id
            FROM items candidate
-          WHERE LOWER(TRIM(candidate.name)) = LOWER(TRIM(ri.item_name))
-             AND (candidate.department_id = ? OR candidate.department_id = ? OR candidate.department_id IS NULL)
-           ORDER BY (candidate.department_id = ?) DESC,
-                    (candidate.department_id = ?) DESC, candidate.id
+          WHERE (
+              LOWER(TRIM(candidate.name)) = LOWER(TRIM(ri.item_name))
+              OR LOWER(TRIM(ri.item_name)) = CONCAT(LOWER(TRIM(candidate.name)), ' ', LOWER(TRIM(candidate.sku)))
+            )
+            AND (candidate.department_id = ? OR candidate.department_id = ? OR candidate.department_id IS NULL)
+          ORDER BY (LOWER(TRIM(candidate.name)) = LOWER(TRIM(ri.item_name))) DESC,
+                   (candidate.department_id = ?) DESC,
+                   (candidate.department_id = ?) DESC, candidate.id
           LIMIT 1
        )
       WHERE ri.requisition_id = ?
@@ -492,17 +519,79 @@ async function loadRoutingStock(connection, requisitionId, departmentId) {
     const availableQuantity = Number(row.availableQuantity) || 0;
     const quantity = Number(row.quantity) || 0;
     const matched = row.itemId != null;
+    const unitMismatch = matched && !routingUnitsMatch(row.unit, row.itemUnit);
     return {
       ...row,
       itemId: row.itemId == null ? null : Number(row.itemId),
       quantity,
       availableQuantity,
       matched,
+      unitMismatch,
       status: !matched ? 'Unmatched'
-        : availableQuantity === 0 ? 'Unavailable'
-          : availableQuantity < quantity ? 'Insufficient' : 'Available'
+        : unitMismatch ? 'Unit mismatch'
+          : availableQuantity === 0 ? 'Unavailable'
+            : availableQuantity < quantity ? 'Insufficient' : 'Available'
     };
   });
+}
+
+function routingStockSummary(lines) {
+  return lines.map((line) => {
+    const unit = line.unit || line.itemUnit || 'unit';
+    const status = line.status === 'Available' ? 'sufficient'
+      : line.status === 'Unavailable' ? 'out of stock'
+        : line.status === 'Insufficient' ? 'insufficient'
+          : line.status === 'Unit mismatch' ? 'unit mismatch' : 'no inventory match';
+    return `${line.itemName}: requested ${line.quantity} ${unit}, available ${line.availableQuantity} ${unit} (${status})`;
+  }).join('; ');
+}
+
+function routingLineProblem(line) {
+  const unit = line.unit || line.itemUnit || 'unit';
+  if (line.itemId == null) {
+    return `${line.itemName} is not matched to an inventory item, so its availability cannot be verified.`;
+  }
+  if (line.unitMismatch) {
+    return `${line.itemName} is requested in ${line.unit || 'unit'}, but inventory records it in ${line.itemUnit || 'another unit'}.`;
+  }
+  const shortage = Math.max(0, line.quantity - line.availableQuantity);
+  return `${line.itemName} requires ${line.quantity} ${unit}, but only ${line.availableQuantity} ${unit} are available (${line.availableQuantity} available, ${line.quantity} requested; shortage ${shortage} ${unit}).`;
+}
+
+// Lock every matched inventory row before comparing requested quantities so a
+// concurrent issue or adjustment between page load and click cannot overdraw
+// stock. Repeated request lines that map to the same item are validated
+// cumulatively, not one by one against the full balance.
+async function revalidateRoutingStock(connection, requisitionId, departmentId) {
+  const requestItems = await loadRoutingStock(connection, requisitionId, departmentId);
+  if (!requestItems.length) throw httpError(409, 'This request has no items to route.');
+  const itemIds = [...new Set(requestItems
+    .map((item) => item.itemId)
+    .filter((itemId) => itemId != null))]
+    .sort((left, right) => left - right);
+  const balances = new Map();
+  for (const itemId of itemIds) {
+    const [[currentStock]] = await connection.execute(
+      'SELECT quantity FROM items WHERE id = ? FOR UPDATE',
+      [itemId]
+    );
+    balances.set(itemId, Number(currentStock?.quantity) || 0);
+  }
+  const remaining = new Map(balances);
+  const verified = [];
+  for (const item of requestItems) {
+    if (item.itemId == null || item.unitMismatch) {
+      throw httpError(409, `Cannot send this request to Stock Keeper. Reason: ${routingLineProblem(item)} Please forward the request to Head of Department.`);
+    }
+    const available = remaining.get(item.itemId) ?? 0;
+    const line = { ...item, availableQuantity: available, stockBalance: balances.get(item.itemId) ?? 0 };
+    if (available < item.quantity) {
+      throw httpError(409, `Cannot send this request to Stock Keeper. Reason: ${routingLineProblem(line)} Please forward the request to Head of Department.`);
+    }
+    remaining.set(item.itemId, available - item.quantity);
+    verified.push({ ...line, status: 'Available' });
+  }
+  return verified;
 }
 
 async function loadRoutingHistory(connection, requisitionId, routingDestination, routingComments, routedBySupervisor, routedAt) {
@@ -1113,7 +1202,8 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
             r.routing_destination AS routingDestination, r.routed_by_supervisor AS routedBySupervisor,
             r.routed_at AS routedAt, r.forwarded_by_supervisor AS forwardedBySupervisor,
             r.forwarded_at AS forwardedAt, r.title, r.justification, r.required_by AS requiredBy,
-            r.submitted_at AS submittedAt, u.name AS requesterName, d.name AS departmentName
+            r.submitted_at AS submittedAt, u.name AS requesterName, d.name AS departmentName,
+            ${REQUISITION_DISPLAY_SQL}
            FROM requisitions r
            JOIN users u ON u.id = r.requester_id
            LEFT JOIN departments d ON d.id = r.department_id
@@ -1146,6 +1236,11 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
       if (destination === 'Head of Department') {
         const hod = await activeHod(connection, department.id);
         if (!hod) throw httpError(409, 'No active Head of Department is assigned to this Department.');
+        const stockVerification = await loadRoutingStock(connection, id, department.id);
+        const stockSummary = routingStockSummary(stockVerification);
+        const stockShortages = stockVerification
+          .filter((line) => line.status !== 'Available')
+          .map(routingLineProblem);
         await connection.execute(
           `UPDATE requisitions
               SET status = ?, supervisor_id = ?, supervisor_decision = NULL,
@@ -1160,10 +1255,22 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         await recordActivity(connection, id, req.user.id, 'forwarded_to_hod', {
           destination, reference: requisition.reference, supervisorId: req.user.id,
           supervisorName: req.user.name, department: requisition.departmentName,
-          hodId: hod.id, hodName: hod.name, comments: comments || null
+          hodId: hod.id, hodName: hod.name, comments: comments || null,
+          stockVerification: stockVerification.map((line) => ({
+            requisitionItemId: line.requisitionItemId,
+            itemId: line.itemId,
+            itemName: line.itemName,
+            quantity: line.quantity,
+            unit: line.unit || line.itemUnit || 'unit',
+            availableQuantity: line.availableQuantity,
+            status: line.status
+          })),
+          stockSummary,
+          stockShortages
         }, { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING_HOD_REVIEW });
         await createNotification(connection, hod.id, 'Request from Supervisor',
-          `${requisition.displayReference} from ${requisition.departmentName} was forwarded by ${req.user.name} for your review.`,
+          `${requisition.displayReference} from ${requisition.departmentName} was forwarded by ${req.user.name} for your review.`
+            + (stockSummary ? ` Stock check — ${stockSummary}.` : ''),
           `#/hod/Requests%20from%20Supervisors?request=${id}`);
         await createNotification(connection, requisition.requesterId, 'Request forwarded to Head of Department',
           `${requisition.displayReference} was forwarded to the Head of Department by ${req.user.name}.`,
@@ -1180,23 +1287,7 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         };
       }
 
-      const requestItems = await loadRoutingStock(connection, id, department.id);
-      if (!requestItems.length) throw httpError(409, 'This request has no items to route.');
-      for (const item of requestItems) {
-        if (item.itemId == null) {
-          throw httpError(409, `${item.itemName} is not matched to an inventory item. Route this request to the Head of Department.`);
-        }
-        const [[currentStock]] = await connection.execute(
-          'SELECT quantity FROM items WHERE id = ? FOR UPDATE',
-          [item.itemId]
-        );
-        item.availableQuantity = Number(currentStock?.quantity) || 0;
-        item.status = item.availableQuantity === 0 ? 'Unavailable'
-          : item.availableQuantity < item.quantity ? 'Insufficient' : 'Available';
-        if (item.availableQuantity < item.quantity) {
-          throw httpError(409, `Insufficient stock for ${item.itemName}: ${item.availableQuantity} available, ${item.quantity} requested. Route this request to the Head of Department.`);
-        }
-      }
+      const requestItems = await revalidateRoutingStock(connection, id, department.id);
 
       const stockkeepers = await eligibleStockkeepers(connection, department.id);
       if (!stockkeepers.length) {
@@ -1277,7 +1368,7 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
           statusLabel: statusLabel(nextStatus),
           routedBySupervisor: req.user.id,
           routedAt: new Date().toISOString(),
-          message: 'Request forwarded to the Stock Keeper.'
+          message: `Request ${requisition.displayReference} was successfully forwarded to Stock Keeper.`
         }
       };
     }, res, next);
