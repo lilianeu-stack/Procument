@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import SharedHeader from './SharedHeader.jsx';
 import {
-  canAccessPage, defaultPageForPortal, PROFILE_PAGE
+  canAccessPage, defaultPageForPortal, PROFILE_PAGE, rolesForUser
 } from '../../utils/access.js';
 import { formatDate } from '../../utils/format.js';
 
@@ -13,7 +13,11 @@ export default function PortalLayout({
   notificationBusy, onOpenMenu, onCloseMenu, onLogout, children
 }) {
   const [collapsed, setCollapsed] = useState(false);
-  const portalHomePage = defaultPageForPortal(portal);
+  // A multi-role account can switch portals without signing in again. Its
+  // breadcrumb must not point at a dashboard that belongs to another portal.
+  const portalHomePage = rolesForUser(user).length > 1
+    ? canAccessPage(user, 'Dashboard') ? 'Dashboard' : PROFILE_PAGE
+    : defaultPageForPortal(portal);
 
   return <div className="min-h-screen bg-canvas">
     <Sidebar

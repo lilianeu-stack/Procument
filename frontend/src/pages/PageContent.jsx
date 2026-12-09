@@ -236,6 +236,7 @@ export default function PageContent({
       onBulkImport={actions.onBulkImport}
       onUserActivity={actions.onUserActivity}
       onReportFilters={setLocalParams}
+      onGetAssignableRoles={actions.onGetAssignableRoles}
     />;
   }
 

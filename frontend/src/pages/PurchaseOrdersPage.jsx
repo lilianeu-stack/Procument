@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Mail, Pencil, Send } from 'lucide-react';
+import { Eye, Mail, Pencil, Plus, Send } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
@@ -9,7 +9,7 @@ import SupplierPricingAwardSummary from '../components/documents/SupplierPricing
 import SendForApprovalModal from '../components/portals/SendForApprovalModal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import SignatureUpload from '../components/ui/SignatureUpload.jsx';
-import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../utils/format.js';
 import { toDateInputValue } from '../utils/dates.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import { canAccessPermission, rolesForUser } from '../utils/access.js';
@@ -194,7 +194,7 @@ function ItemTable({ lines }) {
     <div className="overflow-x-auto rounded-lg border border-brand">
       <table className="w-full min-w-[760px] text-left text-xs">
         <thead className="bg-white text-[10px] uppercase text-black">
-          <tr>{['Item No.', 'Quantity', 'Unit', 'Description', 'Supplier unit price', 'Total price'].map((heading) =>
+          <tr>{['Item No.', 'Quantity', 'Unit', 'Description'].map((heading) =>
             <th key={heading} className="whitespace-nowrap px-3 py-3 font-bold">{heading}</th>)}</tr>
         </thead>
         <tbody className="divide-y">
@@ -206,8 +206,6 @@ function ItemTable({ lines }) {
               <span className="font-bold">{line.itemName}</span>
               {line.description && <span className="mt-1 block text-black">{line.description}</span>}
             </td>
-            <td className="whitespace-nowrap px-3 py-4">{formatRwf(line.unitPrice)}</td>
-            <td className="whitespace-nowrap px-3 py-4 font-bold">{formatRwf((Number(line.quantity) || 0) * (Number(line.unitPrice) || 0))}</td>
           </tr>)}
         </tbody>
       </table>
@@ -955,15 +953,14 @@ export default function PurchaseOrdersPage({
             <col style={{ width: '18%' }} />
             <col style={{ width: '9%' }} />
             <col style={{ width: '7%' }} />
-            <col style={{ width: '14%' }} />
-            <col style={{ width: '10%' }} />
+            <col style={{ width: '20%' }} />
             <col style={{ width: '9%' }} />
             <col style={{ width: '12%' }} />
             <col style={{ width: '12%' }} />
           </colgroup>
           <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
             <tr className="border-b border-subtle">
-              {['PO', 'Supplier / registered contact', 'Requisition', 'Type', 'Items', 'Total', 'Delivery', 'Status', 'Actions']
+              {['PO', 'Supplier / registered contact', 'Requisition', 'Type', 'Items', 'Delivery', 'Status', 'Actions']
                 .map((cell) => <th key={cell} scope="col" className="whitespace-nowrap px-3 py-3.5 font-extrabold">{cell}</th>)}
             </tr>
           </thead>
@@ -983,7 +980,6 @@ export default function PurchaseOrdersPage({
                 </span>
               </td>
               <td className="whitespace-pre-line break-words px-3 py-4 text-[11px] leading-5 text-black">{order.items || '—'}</td>
-              <td className="whitespace-nowrap px-3 py-4 text-right font-extrabold tabular-nums text-black">{currency(order.total)}</td>
               <td className="whitespace-nowrap px-3 py-4 tabular-nums text-black">{dateLabel(order.deliveryDate) || '—'}</td>
               <td className="px-3 py-4">
                 <StatusBadge value={order.status} className="max-w-full whitespace-normal text-[10px] leading-tight" />

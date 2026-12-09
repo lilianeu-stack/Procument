@@ -3,20 +3,20 @@ import { Activity, ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Package, Pl
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
-import { currency, dateLabel } from '../utils/format.js';
+import { dateLabel } from '../utils/format.js';
 import { canAccessPermission } from '../utils/access.js';
 
 const addItemButtonClass = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-brand bg-white px-4 py-2.5 text-xs font-semibold text-black transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2';
 const MOVEMENT_ICONS = { Receipt: ArrowDownToLine, Issue: ArrowUpFromLine, Adjustment: ArrowLeftRight };
 
 function InventoryItemForm({ onClose, onSubmit }) {
-  const [form, setForm] = useState({ sku: '', name: '', category: '', unit: 'unit', reorderLevel: '10', unitCost: '0' });
+  const [form, setForm] = useState({ sku: '', name: '', category: '', unit: 'unit', reorderLevel: '10' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event) {
     event.preventDefault();
     setBusy(true); setError('');
-    try { await onSubmit({ ...form, reorderLevel: Number(form.reorderLevel), unitCost: Number(form.unitCost) }); onClose(); }
+    try { await onSubmit({ ...form, reorderLevel: Number(form.reorderLevel) }); onClose(); }
     catch (exception) { setError(exception.message); }
     finally { setBusy(false); }
   }
@@ -27,7 +27,6 @@ function InventoryItemForm({ onClose, onSubmit }) {
       <label className="text-xs font-bold">Category<input required value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} className="field" /></label>
       <label className="text-xs font-bold">Unit<input required value={form.unit} onChange={(event) => setForm({ ...form, unit: event.target.value })} className="field" /></label>
       <label className="text-xs font-bold">Reorder level<input required min="0" type="number" value={form.reorderLevel} onChange={(event) => setForm({ ...form, reorderLevel: event.target.value })} className="field" /></label>
-      <label className="text-xs font-bold">Unit cost<input required min="0" step="0.01" type="number" value={form.unitCost} onChange={(event) => setForm({ ...form, unitCost: event.target.value })} className="field" /></label>
     </div>
     <ErrorMessage>{error}</ErrorMessage><FormActions busy={busy} close={onClose} label="Add item" />
   </form></Modal>;
@@ -129,7 +128,7 @@ export default function InventoryPage({ page, items, movements, user, search, qu
             <col style={{ width: '12%' }} />
           </colgroup>
           <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
-            <tr>{['Item', 'Category', 'On hand', 'Reorder at', 'Unit cost', 'Status'].map((cell) =>
+            <tr>{['Item', 'Category', 'On hand', 'Reorder at', 'Status'].map((cell) =>
               <th key={cell} className="whitespace-nowrap px-5 py-3.5 font-bold">{cell}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-subtle">
@@ -148,7 +147,6 @@ export default function InventoryPage({ page, items, movements, user, search, qu
               <td className="break-words px-5 py-4 align-middle">{item.category}</td>
               <td className="whitespace-nowrap px-5 py-4 align-middle font-bold tabular-nums">{item.quantity} {item.unit}</td>
               <td className="whitespace-nowrap px-5 py-4 align-middle tabular-nums">{item.reorderLevel} {item.unit}</td>
-              <td className="whitespace-nowrap px-5 py-4 align-middle font-semibold tabular-nums">{currency(item.unitCost)}</td>
               <td className="px-5 py-4 align-middle"><StatusBadge value={item.quantity <= item.reorderLevel ? 'Low stock' : 'Approved'} /></td>
             </tr>)}
           </tbody>

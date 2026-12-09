@@ -1,8 +1,5 @@
 import { createPortal } from 'react-dom';
 import { dateLabel } from '../../utils/format.js';
-import {
-  amountInWords, calculatePurchaseTotals, formatRwf, roundMoney
-} from '../../utils/purchaseCalculations.js';
 
 // The second copy is rendered into the document body for printing only.
 function OfficialSheet({ children, label }) {
@@ -38,12 +35,6 @@ function SignatureLine({ label, name, date, signature }) {
 
 export default function PurchaseOrderDocument({ order = {} }) {
   const items = Array.isArray(order.items) ? order.items : [];
-  const computed = calculatePurchaseTotals(items, order.vatRate ?? 0);
-  const subtotal = roundMoney(order.subtotal ?? computed.subtotal);
-  const vatRate = Number(order.vatRate ?? 0) || 0;
-  const vatAmount = roundMoney(order.vatAmount ?? computed.vatAmount);
-  const total = roundMoney(order.total ?? computed.total);
-  const words = order.amountInWords || amountInWords(total);
   const approved = Boolean(order.approvedAt)
     || ['Approved', 'Partially received', 'Received', 'Completed'].includes(order.status);
 
@@ -70,7 +61,6 @@ export default function PurchaseOrderDocument({ order = {} }) {
       <Field label="Address:" value={order.supplierAddress || '—'} />
       <Field label="Date:" value={dateLabel(order.createdAt || order.date) || '—'} />
       <Field label="Date of Delivery:" value={dateLabel(order.deliveryDate) || '—'} />
-      <Field label="Payment Modalities:" value={order.paymentTerms || '100%'} />
     </div>
 
     <section className="official-po-notice">
@@ -80,12 +70,10 @@ export default function PurchaseOrderDocument({ order = {} }) {
 
     <table className="official-table official-po-table">
       <colgroup>
-        <col style={{ width: '9%' }} />
-        <col style={{ width: '11%' }} />
         <col style={{ width: '10%' }} />
-        <col style={{ width: '40%' }} />
-        <col style={{ width: '14%' }} />
-        <col style={{ width: '16%' }} />
+        <col style={{ width: '13%' }} />
+        <col style={{ width: '12%' }} />
+        <col style={{ width: '65%' }} />
       </colgroup>
       <thead>
         <tr>
@@ -93,8 +81,6 @@ export default function PurchaseOrderDocument({ order = {} }) {
           <th>Quantity</th>
           <th>Unit</th>
           <th>Description</th>
-          <th>Unit Price</th>
-          <th>Total Price</th>
         </tr>
       </thead>
       <tbody>
@@ -108,21 +94,9 @@ export default function PurchaseOrderDocument({ order = {} }) {
               {item.description && <span className="official-subtext">{item.description}</span>}
             </> : null}
           </td>
-          <td className="official-right">{item ? formatRwf(item.unitPrice) : ''}</td>
-          <td className="official-right">{item ? formatRwf(item.lineTotal ?? (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0)) : ''}</td>
         </tr>)}
       </tbody>
     </table>
-
-    <div className="official-po-totals">
-      <div><span className="official-label">Subtotal:</span><span className="official-value">{formatRwf(subtotal)}</span></div>
-      <div><span className="official-label">VAT ({vatRate}%):</span><span className="official-value">{formatRwf(vatAmount)}</span></div>
-      <div><span className="official-label">Total Amount:</span><span className="official-value official-strong">{formatRwf(total)}</span></div>
-      <div className="official-po-words">
-        <span className="official-label">Total Amount in Words: Rwandan Francs</span>
-        <span className="official-value">{words}</span>
-      </div>
-    </div>
 
     <p className="official-po-terms">
       In case of failure to make the full delivery within the time specified and specification above.

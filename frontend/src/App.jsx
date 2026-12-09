@@ -44,7 +44,7 @@ import {
 } from './services/sidebarCounts.js';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
-  defaultPageForUser, portalForPage, portalForRole, portalsForUser, roleLabelForUser,
+  defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser, roleLabelForUser,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
@@ -577,12 +577,12 @@ export default function App() {
       const identity = await api('/auth/me');
       setUser(identity.user);
       if (result?.message) {
-        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+        notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
       }
       return result;
     }
     if (result?.message) {
-      notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+      notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
     }
     await loadData();
     return result;
@@ -594,7 +594,7 @@ export default function App() {
     const post = async (path, body) => {
       const result = await api(path, { method: 'POST', body: JSON.stringify(body || {}) });
       if (result?.message) {
-        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+        notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
       }
       await loadData();
       return result;
@@ -602,7 +602,7 @@ export default function App() {
     const patch = async (path, body) => {
       const result = await api(path, { method: 'PATCH', body: JSON.stringify(body || {}) });
       if (result?.message) {
-        notify({ type: 'success', title: 'Operation completed', message: result.message, module: pageLabelForPath(path) });
+        notify({ type: 'success', title: 'Success', message: result.message, module: pageLabelForPath(path) });
       }
       await loadData();
       return result;
@@ -628,7 +628,6 @@ export default function App() {
       decideHodRequest: (id, payload) => post(`/portal/hod/requisitions/${id}/decision`, payload),
       getHodPaymentRequests: (params = {}) => api(`/payments/hod/requests${toQuery(params)}`),
       getHodPaymentRequest: (id) => api(`/payments/hod/requests/${id}`),
-      resubmitHodPaymentRequest: (id, payload) => post(`/payments/hod/requests/${id}/resubmit`, payload),
       getFinancePaymentRequests: (params = {}) => api(`/payments/finance/requests${toQuery(params)}`),
       getFinancePaymentRequest: (id) => api(`/payments/finance/requests/${id}`),
       decideFinancePaymentRequest: (id, payload) => post(`/payments/finance/requests/${id}/decision`, payload),
@@ -654,6 +653,10 @@ export default function App() {
       downloadRequisitionAttachment: (requisitionId, attachmentId) =>
         apiBlob(`/portal/requisitions/${requisitionId}/attachments/${attachmentId}`),
       routeRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/route`, payload),
+      respondToStockVerification: (id, verificationId, payload) =>
+        post(`/portal/supervisor/requisitions/${id}/stock-verification/${verificationId}/respond`, payload),
+      forwardStockShortfall: (id, payload) =>
+        post(`/portal/supervisor/requisitions/${id}/forward-shortfall`, payload),
       getRequesters: async () => api('/portal/supervisor/requesters'),
       getDepartmentUsers: async () => api('/portal/supervisor/department-users'),
       getDepartments: async () => api('/procurement/departments'),
@@ -721,6 +724,7 @@ export default function App() {
       getRoutedRequests: () => api('/portal/stockkeeper/routed-requests'),
       getRoutedRequest: (id) => api(`/portal/stockkeeper/routed-requests/${id}`),
       reportStockShortage: (id, payload) => post(`/portal/stockkeeper/routed-requests/${id}/return-shortage`, payload),
+      submitStockVerification: (id, payload) => post(`/portal/stockkeeper/routed-requests/${id}/verification`, payload),
       decideStockRequest: (id, payload) => post(`/portal/stockkeeper/requests/${id}/decision`, payload),
       issueStock: (payload) => post('/portal/stockkeeper/transactions/stock-out', payload),
       issueRequest: (id, payload) => post(`/portal/stockkeeper/requests/${id}/issue`, payload),
@@ -890,13 +894,17 @@ export default function App() {
   if (!user) return <LoginPage onLogin={login} />;
 
   if (!portal || routeUnauthorized) {
+    // Role changes take effect from the database on refresh. If the current
+    // portal is no longer assigned, send the user to a portal their current
+    // roles still own instead of repeating the denied route.
+    const recovery = recoveryTargetForUser(user, portal);
     return <AccessDenied
-      invalidRole={!portal}
+      invalidRole={!recovery.portal}
       attemptedPortal={route.portal}
       attemptedPage={route.page}
-      correctPortal={portal}
-      correctPage={portal ? defaultPageForUser(user) : null}
-      onContinue={() => go(portal, defaultPageForUser(user))}
+      correctPortal={recovery.portal}
+      correctPage={recovery.page}
+      onContinue={() => go(recovery.portal, recovery.page)}
       onLogout={logout}
     />;
   }
@@ -983,6 +991,7 @@ export default function App() {
     onBulkImport: (users) => mutate('/admin/users/bulk', { users }),
     onUserActivity: (id) => api(`/admin/users/${id}/activity`),
     onGetRbacRoles: () => api('/admin/rbac/roles'),
+    onGetAssignableRoles: () => api('/admin/users/assignable-roles'),
     onGetRbacPermissions: () => api('/admin/rbac/permissions'),
     onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
     onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),

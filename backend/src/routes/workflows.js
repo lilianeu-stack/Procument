@@ -84,10 +84,6 @@ function reference(prefix) {
   return `${prefix}-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
-function rwf(value) {
-  return `RWF ${Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
 function text(value, max = 500) {
   return String(value ?? '').trim().slice(0, max);
 }
@@ -369,7 +365,17 @@ export async function expireApprovalIfNeeded(executor, approval) {
 }
 
 export async function approvalView(executor, approval) {
-  const purchaseOrder = await loadPurchaseOrder(executor, approval.purchaseOrderId);
+  const loadedOrder = await loadPurchaseOrder(executor, approval.purchaseOrderId);
+  const purchaseOrder = { ...loadedOrder };
+  for (const field of ['subtotal', 'vatRate', 'vatAmount', 'total', 'amountInWords']) {
+    delete purchaseOrder[field];
+  }
+  purchaseOrder.items = loadedOrder.items.map((item) => {
+    const visibleItem = { ...item };
+    delete visibleItem.unitPrice;
+    delete visibleItem.lineTotal;
+    return visibleItem;
+  });
   const [users] = await executor.execute(
     'SELECT id, name, email, role, active FROM users WHERE id IN (?, ?)',
     [approval.senderUserId || 0, approval.recipientUserId || 0]
@@ -1495,7 +1501,6 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
           recipientEmail: recipient.email,
           reference: order.reference,
           supplier: order.supplier,
-          totalAmount: rwf(order.total),
           deliveryDate: emailDate(order.deliveryDate),
           message,
           rawToken

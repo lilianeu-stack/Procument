@@ -117,6 +117,17 @@ async function createUser(name, email, role, departmentId, active = true) {
   return { id: Number(result.insertId), name, email, role, departmentId, active };
 }
 
+async function addRole(user, role) {
+  const [[roleRow]] = await pool.execute('SELECT id FROM roles WHERE slug = ? LIMIT 1', [role]);
+  await pool.execute('INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)', [user.id, roleRow.id]);
+}
+
+async function createMultiRoleUser(name, email, roles, departmentId) {
+  const user = await createUser(name, email, roles[0], departmentId);
+  for (const role of roles.slice(1)) await addRole(user, role);
+  return user;
+}
+
 async function submitRequest(user, suffix, extra = {}) {
   const response = await request('/portal/requester/requisitions', {
     method: 'POST',
@@ -512,16 +523,22 @@ test('password change verifies the current password and keeps credentials out of
   assert.equal(login.status, 200);
 });
 
-test('legacy Stock Keeper role cannot be newly assigned to an account', async () => {
-  const email = `qa.stockkeeper.unassigned.${Date.now()}@example.org`;
+test('Stock Keeper accounts require a department and can be created', async () => {
+  const email = `qa.stockkeeper.${Date.now()}@example.org`;
   const payload = {
     name: 'QA New Stock Keeper', email, password: PASSWORD, role: 'storekeeper'
   };
-  for (const body of [payload, { ...payload, departmentId: departments.a.id }]) {
-    const result = await request('/admin/users', { method: 'POST', user: admin, body });
-    assert.equal(result.response.status, 400);
-    assert.match(result.data.message, /valid role/i);
-  }
+  const missingDepartment = await request('/admin/users', { method: 'POST', user: admin, body: payload });
+  assert.equal(missingDepartment.response.status, 400);
+  assert.match(missingDepartment.data.message, /Stock Keeper.*Department/i);
+
+  const created = await request('/admin/users', {
+    method: 'POST', user: admin, body: { ...payload, departmentId: departments.a.id }
+  });
+  assert.equal(created.response.status, 201, created.data.message);
+  createdUserIds.push(created.data.id);
+  assert.equal(created.data.role, 'storekeeper');
+  assert.ok(created.data.roleSlugs.includes('storekeeper'));
 });
 
 test('Auditor accounts require a department and can only read audit logs', async () => {
@@ -920,6 +937,96 @@ test('creating a multi-role account combines its assigned role permissions witho
   }
 });
 
+test('each multi-role combination can only call its assigned portal APIs', async () => {
+  const stamp = Date.now();
+  const definitions = [
+    { key: 'supervisor', roles: ['supervisor'], departmentId: departments.a.id },
+    { key: 'approver', roles: ['approver'], departmentId: departments.a.id },
+    { key: 'supervisorApprover', roles: ['supervisor', 'approver'], departmentId: departments.a.id },
+    { key: 'requesterSupervisor', roles: ['requestor', 'supervisor'], departmentId: departments.a.id },
+    {
+      key: 'requesterSupervisorApprover',
+      roles: ['requestor', 'supervisor', 'approver'],
+      departmentId: departments.a.id
+    },
+    { key: 'financePettyCash', roles: ['finance', 'petty_cash'], departmentId: null }
+  ];
+  const accounts = {};
+  for (const definition of definitions) {
+    accounts[definition.key] = await createMultiRoleUser(
+      `QA ${definition.key} portal`,
+      `qa.${definition.key}.${stamp}@example.org`,
+      definition.roles,
+      definition.departmentId
+    );
+    const identity = await request('/auth/me', { user: accounts[definition.key] });
+    assert.equal(identity.response.status, 200, identity.data.message);
+    assert.deepEqual([...identity.data.user.roles].sort(), [...definition.roles].sort());
+  }
+
+  const portalApis = {
+    supervisor: '/portal/supervisor/summary',
+    approver: '/portal/hod/summary',
+    requestor: '/portal/requester/summary',
+    storekeeper: '/portal/stockkeeper/summary',
+    finance: '/payments/finance/summary',
+    petty_cash: '/payments/petty-cash/summary'
+  };
+  const expectations = {
+    supervisor: ['supervisor'],
+    approver: ['approver'],
+    supervisorApprover: ['supervisor', 'approver'],
+    requesterSupervisor: ['requestor', 'supervisor'],
+    requesterSupervisorApprover: ['requestor', 'supervisor', 'approver'],
+    financePettyCash: ['finance', 'petty_cash']
+  };
+
+  for (const [account, allowedRoles] of Object.entries(expectations)) {
+    for (const [role, path] of Object.entries(portalApis)) {
+      const result = await request(path, { user: accounts[account] });
+      const expected = allowedRoles.includes(role) ? 200 : 403;
+      assert.equal(
+        result.response.status,
+        expected,
+        `${account} calling ${path}: ${result.data.message || result.response.statusText}`
+      );
+    }
+    // Combining ordinary roles must never synthesize Administrator access.
+    assert.equal(
+      (await request('/admin/users', { user: accounts[account] })).response.status,
+      403,
+      `${account} must not gain Administrator account management`
+    );
+  }
+});
+
+test('adding or removing a role updates access on the next request with the same token', async () => {
+  const stamp = Date.now();
+  const user = await createMultiRoleUser(
+    'QA Role Update',
+    `qa.role.update.${stamp}@example.org`,
+    ['supervisor', 'approver'],
+    departments.a.id
+  );
+  const [[approverRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'approver' LIMIT 1");
+
+  assert.equal((await request('/portal/supervisor/summary', { user })).response.status, 200);
+  assert.equal((await request('/portal/hod/summary', { user })).response.status, 200);
+
+  await pool.execute('DELETE FROM user_roles WHERE user_id = ? AND role_id = ?', [user.id, approverRole.id]);
+  const withoutApprover = await request('/auth/me', { user });
+  assert.equal(withoutApprover.response.status, 200);
+  assert.deepEqual(withoutApprover.data.user.roles, ['supervisor']);
+  assert.equal((await request('/portal/hod/summary', { user })).response.status, 403);
+  assert.equal((await request('/portal/supervisor/summary', { user })).response.status, 200);
+
+  await addRole(user, 'approver');
+  const withApprover = await request('/auth/me', { user });
+  assert.equal(withApprover.response.status, 200);
+  assert.deepEqual([...withApprover.data.user.roles].sort(), ['approver', 'supervisor']);
+  assert.equal((await request('/portal/hod/summary', { user })).response.status, 200);
+});
+
 test('Approver is the only department approval role and cannot be used for PO approvals', async () => {
   const [rows] = await pool.execute(
     `SELECT r.slug, r.name, p.action_slug AS actionSlug, rp.granted_by AS grantedBy
@@ -1083,6 +1190,52 @@ test('administrator can manage roles and permissions which apply on the next req
     }
     if (createdRole) await pool.execute('DELETE FROM roles WHERE slug = ?', [testRoleSlug]);
   }
+});
+
+test('assignable roles returns every role and multi-role assignments survive create and edit', async () => {
+  const listed = await request('/admin/users/assignable-roles', { user: admin });
+  assert.equal(listed.response.status, 200, listed.data.message);
+  const slugs = listed.data.roles.map((role) => role.slug);
+  for (const slug of [
+    'requestor', 'supervisor', 'approver', 'finance', 'petty_cash',
+    'procurement', 'storekeeper', 'committee', 'auditor', 'admin'
+  ]) {
+    assert.ok(slugs.includes(slug), `assignable roles must include ${slug}`);
+  }
+  const [[roleCount]] = await pool.execute('SELECT COUNT(*) AS total FROM roles');
+  assert.equal(listed.data.roles.length, Number(roleCount.total), 'every database role must be returned');
+
+  const email = `qa.multi.role.${Date.now()}@example.org`;
+  const created = await request('/admin/users', {
+    method: 'POST', user: admin,
+    body: {
+      name: 'QA Multi Role', email, password: PASSWORD,
+      departmentId: departments.a.id, roleSlugs: ['requestor', 'storekeeper']
+    }
+  });
+  assert.equal(created.response.status, 201, created.data.message);
+  createdUserIds.push(created.data.id);
+  assert.deepEqual([...created.data.roleSlugs].sort(), ['requestor', 'storekeeper']);
+
+  const edited = await request(`/admin/users/${created.data.id}`, {
+    method: 'PATCH', user: admin,
+    body: { roleSlugs: ['requestor', 'storekeeper', 'committee'] }
+  });
+  assert.equal(edited.response.status, 200, edited.data.message);
+  assert.deepEqual(
+    [...edited.data.roleSlugs].sort(),
+    ['committee', 'requestor', 'storekeeper']
+  );
+
+  const reopened = await request('/admin/users', { user: admin });
+  const saved = reopened.data.users.find((user) => user.id === created.data.id);
+  assert.deepEqual(
+    [...saved.roleSlugs].sort(),
+    ['committee', 'requestor', 'storekeeper']
+  );
+
+  const denied = await request('/admin/users/assignable-roles', { user: users.requesterA });
+  assert.equal(denied.response.status, 403);
 });
 
 test('administrator settings are validated, persisted and restricted', async () => {
@@ -2904,17 +3057,20 @@ test('official requisition and purchase order PDFs render the supplied form temp
   );
   assert.equal(pendingOrderPdf.response.status, 200);
   assert.equal(pendingOrderPdf.buffer.subarray(0, 5).toString(), '%PDF-');
+  const pendingOrderPdfText = pdfText(pendingOrderPdf.buffer);
   assertPdfIncludes(
     pendingOrderPdf.buffer,
     'PURCHASE ORDER', 'Supplier:', 'P.O No:', 'Supplier Contact:', 'Type:',
     'Address:', 'Date:', 'Date of Delivery:',
-    'Item No.', 'Quantity', 'Unit', 'Description', 'Unit Price', 'Total Price',
-    'VAT:', 'Total Amount:', 'Total Amount in Words: Rwandan Francs',
-    'Rwandan Francs (RWF)', 'Prepared By:', 'Approved By:',
+    'Item No.', 'Quantity', 'Unit', 'Description', 'Prepared By:', 'Approved By:',
     context.purchaseOrder.reference, context.supplier.name, context.supplier.address,
-    amountInWords(context.purchaseOrder.total), users.procurement.name
+    users.procurement.name
   );
-  assert.ok(!pdfText(pendingOrderPdf.buffer).includes(admin.name),
+  assert.doesNotMatch(
+    pendingOrderPdfText,
+    /Unit Price|Total Price|VAT:|Total Amount:|Total Amount in Words|Rwandan Francs|\bRWF\b/
+  );
+  assert.ok(!pendingOrderPdfText.includes(admin.name),
     'Approved By must stay blank until the purchase order is approved');
 
   const orderApproval = await request(`/purchase-orders/${purchaseOrderId}/decision`, {
@@ -3365,6 +3521,10 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     assert.equal(relay.messages.length, 1);
     assert.equal(sentApprove.data.approval.status, 'Pending');
     assert.equal(sentApprove.data.approval.purchaseOrder.status, 'Pending approval');
+    assert.equal(sentApprove.data.approval.purchaseOrder.total, undefined);
+    assert.ok(sentApprove.data.approval.purchaseOrder.items.every(
+      (item) => item.unitPrice === undefined && item.lineTotal === undefined
+    ));
     assert.equal(sentApprove.data.approval.message, senderMessage);
     assert.equal(sentApprove.data.approval.sender.email, users.procurement.email);
     assert.equal(sentApprove.data.approval.recipient.email, approver.email);
@@ -3372,12 +3532,12 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     const reviewMessage = normalizedMessage(relay.messages[0]);
     for (const expected of [
       'View Purchase Order', approveReference, beforeApprove.data.purchaseOrder.supplier,
-      `RWF ${Number(beforeApprove.data.purchaseOrder.total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       String(beforeApprove.data.purchaseOrder.deliveryDate).slice(0, 10),
       senderMessage, approver.email
     ]) {
       assert.ok(reviewMessage.includes(expected), `approval email must include ${expected}`);
     }
+    assert.doesNotMatch(reviewMessage, /Total amount:|RWF/);
     const approveToken = reviewTokenFor(approveReference);
     assert.match(approveToken, /^[A-Za-z0-9_-]{43}$/, 'the token must be 256 bits in base64url form');
     const approveLink = purchaseOrderLinksIn(relay.messages[0])[0];
@@ -3415,6 +3575,10 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     const viewed = await request(publicPath, { user: approver });
     assert.equal(viewed.response.status, 200, viewed.data.message);
     assert.equal(viewed.data.approval.purchaseOrder.reference, approveReference);
+    assert.equal(viewed.data.approval.purchaseOrder.total, undefined);
+    assert.ok(viewed.data.approval.purchaseOrder.items.every(
+      (item) => item.unitPrice === undefined && item.lineTotal === undefined
+    ));
     assert.equal(viewed.data.approval.purchaseOrder.preparedBy, users.procurement.name);
     assert.equal(viewed.data.approval.purchaseOrder.rfq, approveOrder.rfq.reference);
     assert.equal(viewed.data.approval.sender.name, users.procurement.name);

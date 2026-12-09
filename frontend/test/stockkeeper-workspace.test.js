@@ -224,9 +224,12 @@ test('Supervisor request register shows every required column and all eight stat
 test('register actions are limited to the state of the routed request', () => {
   assert.match(requests, /group\.decision === 'Pending' && <>/);
   assert.match(requests, /group\.decision === 'Accepted' && group\.lines\.some/);
-  assert.match(requests, /Issue Items \/ Tanga Ibikoresho/);
-  assert.match(requests, /Ndabyemeye \(Accept Request\)/);
-  assert.match(requests, /Confirm Items Issued \/ Emeza ko Ibikoresho Byatanzwe/);
+  assert.match(requests, /<PackageCheck size=\{13\} \/>Issue Items/);
+  assert.doesNotMatch(requests, /Tanga Ibikoresho/);
+  assert.match(requests, /openDecision\(group, 'Accepted'\)[\s\S]*?<CheckCircle2 size=\{13\} \/>Accept Request/);
+  assert.doesNotMatch(requests, /Ndabyemeye/);
+  assert.match(requests, /Confirm Items Issued/);
+  assert.doesNotMatch(requests, /Emeza ko Ibikoresho Byatanzwe/);
   assert.match(requests, /portalApi\.issueRequest\(issue\.requestId/);
   assert.match(requests, /Reason for quantities not issued/);
 });

@@ -74,7 +74,12 @@ function routedStatus(row) {
   if (row.requisitionStatus === REQUISITION_STATUS.COMPLETED) return 'Completed';
   if ((row.requestStatus === 'Issued' || remaining === 0) && issued > 0) return 'Issued';
   if (issued > 0 && remaining > 0) return 'Partially Issued';
+  if (row.verificationOutcome === 'Clarification Requested' && !row.verificationSupervisorResponse) {
+    return 'Clarification Requested';
+  }
   if (decided === 'Accepted') return 'Accepted';
+  if (row.verificationOutcome === 'Not Available') return 'Not Available';
+  if (row.verificationOutcome === 'Clarification Requested') return 'Pending Stock Keeper Review';
   if (decided === 'Pending') return row.isNew ? 'New Request' : 'Pending Stock Keeper Review';
   return decided;
 }
@@ -1611,6 +1616,10 @@ router.get('/routed-requests', async (req, res, next) => {
           r.submitted_at AS submittedAt, r.forwarded_at AS forwardedAt,
           r.routing_comments AS supervisorComments, r.status AS requisitionStatus,
           r.routing_destination AS routingDestination,
+          (SELECT v.outcome FROM stock_verifications v WHERE v.store_request_id = sr.id
+            ORDER BY v.round DESC, v.id DESC LIMIT 1) AS verificationOutcome,
+          (SELECT v.supervisor_response FROM stock_verifications v WHERE v.store_request_id = sr.id
+            ORDER BY v.round DESC, v.id DESC LIMIT 1) AS verificationSupervisorResponse,
           su.name AS supervisorName, d.name AS department,
           u.id AS requesterId, u.name AS requester, u.email AS requesterEmail,
           sri.id AS storeRequestItemId, sri.item_id AS itemId,
@@ -1776,6 +1785,10 @@ router.get('/routed-requests/:id', async (req, res, next) => {
            r.status AS requisitionStatus, r.required_by AS requiredBy,
            r.submitted_at AS submittedAt, r.forwarded_at AS forwardedAt,
            r.routing_comments AS supervisorComments, r.routing_destination AS routingDestination,
+           (SELECT v.outcome FROM stock_verifications v WHERE v.store_request_id = sr.id
+             ORDER BY v.round DESC, v.id DESC LIMIT 1) AS verificationOutcome,
+           (SELECT v.supervisor_response FROM stock_verifications v WHERE v.store_request_id = sr.id
+             ORDER BY v.round DESC, v.id DESC LIMIT 1) AS verificationSupervisorResponse,
            r.supervisor_decision AS supervisorDecision,
            r.supervisor_decision_at AS supervisorDecisionAt,
            r.supervisor_signature AS supervisorSignature,
@@ -1841,6 +1854,36 @@ router.get('/routed-requests/:id', async (req, res, next) => {
         WHERE rr.store_request_id = ? ORDER BY rr.created_at DESC, rr.id DESC`,
       [id]
     );
+    const [verifications] = await pool.execute(
+      `SELECT v.id, v.round, v.outcome, v.comments, v.verified_at AS verifiedAt,
+           v.supervisor_response AS supervisorResponse,
+           v.supervisor_responded_at AS supervisorRespondedAt,
+           verifier.name AS verifiedByName, responder.name AS supervisorRespondedByName
+         FROM stock_verifications v
+         LEFT JOIN users verifier ON verifier.id = v.verified_by
+         LEFT JOIN users responder ON responder.id = v.supervisor_responded_by
+        WHERE v.store_request_id = ? ORDER BY v.round DESC, v.id DESC`,
+      [id]
+    );
+    const verificationIds = verifications.map((entry) => Number(entry.id));
+    let verificationItems = [];
+    if (verificationIds.length) {
+      [verificationItems] = await pool.execute(
+        `SELECT id, verification_id AS verificationId, store_request_item_id AS storeRequestItemId,
+             requisition_item_id AS requisitionItemId, item_id AS itemId, item_name AS itemName,
+             requested_quantity AS requestedQuantity, available_quantity AS availableQuantity,
+             supplied_quantity AS suppliedQuantity, unavailable_quantity AS unavailableQuantity,
+             unit, stock_location AS stockLocation, status, comments
+           FROM stock_verification_items
+          WHERE verification_id IN (${verificationIds.map(() => '?').join(',')})
+          ORDER BY id`,
+        verificationIds
+      );
+    }
+    const verificationHistory = verifications.map((verification) => ({
+      ...verification,
+      items: verificationItems.filter((item) => Number(item.verificationId) === Number(verification.id))
+    }));
     const [attachments] = await pool.execute(
       `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
         FROM requisition_attachments WHERE requisition_id = ? ORDER BY id`,
@@ -1860,6 +1903,7 @@ router.get('/routed-requests/:id', async (req, res, next) => {
       items,
       routing,
       returns,
+      verifications: verificationHistory,
       attachments
     });
   } catch (error) {
@@ -2035,6 +2079,274 @@ router.post('/routed-requests/:id/return-shortage', async (req, res, next) => {
     return res.status(201).json({
       id: returnId,
       message: 'Shortage recorded and returned to the Supervisor. No stock was reduced.'
+    });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally {
+    connection.release();
+  }
+});
+
+// Physical stock verification recorded by the Stock Keeper. Verification is a
+// record of what was seen on the shelf: it never changes inventory. Fully or
+// partially available lines authorise the supplied quantity for the separate
+// issue step; unavailable lines authorise nothing. A clarification answer from
+// the Supervisor opens a new round on the same request.
+router.post('/routed-requests/:id/verification', async (req, res, next) => {
+  const id = parseId(req.params.id);
+  const outcome = text(req.body.outcome, 40);
+  const comments = text(req.body.comments, 4000);
+  const OUTCOMES = ['Fully Available', 'Partially Available', 'Not Available', 'Clarification Requested'];
+  if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
+  if (!OUTCOMES.includes(outcome)) {
+    return res.status(400).json({ message: 'Choose Fully Available, Partially Available, Not Available, or Request Clarification.' });
+  }
+  if (['Not Available', 'Clarification Requested'].includes(outcome) && !comments) {
+    return res.status(400).json({
+      message: outcome === 'Not Available'
+        ? 'Explain why the requested items are not available.'
+        : 'Describe the clarification you need from the Supervisor.'
+    });
+  }
+  if (!Array.isArray(req.body.items) || !req.body.items.length) {
+    return res.status(400).json({ message: 'Record the verification result for every requested item.' });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const scope = await requireActionScope(connection, req.user.id);
+    if (!scope) {
+      await connection.rollback();
+      return res.status(403).json({ message: 'Your Stock Keeper assignment is no longer active.' });
+    }
+    const [requests] = await connection.execute(
+      `SELECT sr.id, sr.reference, sr.requisition_id AS requisitionId,
+          sr.department_id AS departmentId, sr.stockkeeper_decision AS stockkeeperDecision,
+          r.reference AS requisitionReference, r.status AS requisitionStatus,
+          r.supervisor_id AS supervisorId, u.id AS requesterId, u.name AS requesterName
+       FROM store_requests sr
+       JOIN requisitions r ON r.id = sr.requisition_id
+       JOIN users u ON u.id = sr.requester_id
+       LEFT JOIN departments d ON d.id = sr.department_id
+       WHERE sr.id = ? AND r.routing_destination IN ('Stock Keeper','Split')
+         AND r.status <> 'Cancelled' AND ${scope.clause} FOR UPDATE`,
+      [id, ...scope.params]
+    );
+    const request = requests[0];
+    if (!request) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Routed request not found in your inventory scope.' });
+    }
+    const [verificationRows] = await connection.execute(
+      `SELECT id, round, outcome, supervisor_response AS supervisorResponse
+         FROM stock_verifications
+        WHERE store_request_id = ?
+        ORDER BY round DESC, id DESC LIMIT 1 FOR UPDATE`,
+      [id]
+    );
+    const latest = verificationRows[0];
+    if (latest) {
+      if (latest.outcome !== 'Clarification Requested') {
+        await connection.rollback();
+        return res.status(409).json({ message: 'A stock verification has already been submitted for this request.' });
+      }
+      if (!latest.supervisorResponse) {
+        await connection.rollback();
+        return res.status(409).json({ message: 'The Supervisor must answer the clarification request before you can verify this request again.' });
+      }
+    }
+    const [lines] = await connection.execute(
+      `SELECT sri.id, sri.item_id AS itemId, sri.requisition_item_id AS requisitionItemId,
+          sri.quantity AS requestedQuantity, sri.issued_quantity AS issuedQuantity,
+          COALESCE(i.name, sri.requested_item_name, 'Requested item') AS itemName,
+          COALESCE(i.unit, sri.requested_unit, 'unit') AS unit,
+          COALESCE(i.storage_location, '') AS stockLocation
+       FROM store_request_items sri
+       LEFT JOIN items i ON i.id = sri.item_id
+       WHERE sri.store_request_id = ? ORDER BY sri.id FOR UPDATE`,
+      [id]
+    );
+    if (!lines.length) {
+      await connection.rollback();
+      return res.status(409).json({ message: 'This request has no items to verify.' });
+    }
+    const submittedByLine = new Map();
+    for (const raw of req.body.items) {
+      const lineId = parseId(raw.storeRequestItemId);
+      if (!lineId) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Identify the requested item for every verification line.' });
+      }
+      if (submittedByLine.has(lineId)) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'An item was included more than once.' });
+      }
+      submittedByLine.set(lineId, raw);
+    }
+    const lineIds = new Set(lines.map((line) => Number(line.id)));
+    if (submittedByLine.size !== lines.length
+        || [...submittedByLine.keys()].some((lineId) => !lineIds.has(lineId))) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Record a verification result for every requested item exactly once.' });
+    }
+    const records = [];
+    for (const line of lines) {
+      const raw = submittedByLine.get(Number(line.id));
+      const requestedQuantity = Number(line.requestedQuantity);
+      const availableQuantity = Number(raw.availableQuantity);
+      const suppliedQuantity = Number(raw.suppliedQuantity);
+      if (!Number.isInteger(availableQuantity) || availableQuantity < 0) {
+        await connection.rollback();
+        return res.status(400).json({ message: `Enter the physically available quantity for ${line.itemName}.` });
+      }
+      if (!Number.isInteger(suppliedQuantity) || suppliedQuantity < 0) {
+        await connection.rollback();
+        return res.status(400).json({ message: `Enter the quantity to supply for ${line.itemName}.` });
+      }
+      if (suppliedQuantity > requestedQuantity) {
+        await connection.rollback();
+        return res.status(400).json({ message: `${line.itemName} cannot supply more than the ${requestedQuantity} requested.` });
+      }
+      if (suppliedQuantity > availableQuantity) {
+        await connection.rollback();
+        return res.status(400).json({ message: `${line.itemName} cannot supply more than the physically available quantity.` });
+      }
+      const status = suppliedQuantity === requestedQuantity ? 'Fully Available'
+        : suppliedQuantity > 0 ? 'Partially Available' : 'Not Available';
+      records.push({
+        lineId: Number(line.id),
+        itemId: line.itemId == null ? null : Number(line.itemId),
+        requisitionItemId: line.requisitionItemId == null ? null : Number(line.requisitionItemId),
+        itemName: line.itemName,
+        requestedQuantity,
+        availableQuantity,
+        suppliedQuantity,
+        unavailableQuantity: requestedQuantity - suppliedQuantity,
+        unit: text(raw.unit, 30) || line.unit || 'unit',
+        stockLocation: text(raw.stockLocation, 190) || line.stockLocation || null,
+        status,
+        comments: text(raw.comments, 2000) || null
+      });
+    }
+    if (outcome === 'Fully Available' && records.some((record) => record.status !== 'Fully Available')) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Fully Available requires every requested item to be fully supplied.' });
+    }
+    if (outcome === 'Partially Available') {
+      if (records.every((record) => record.status === 'Fully Available')) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Choose Fully Available when every requested item is fully available.' });
+      }
+      if (records.every((record) => record.status === 'Not Available')) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'Choose Not Available when no requested item is available.' });
+      }
+    }
+    if (outcome === 'Not Available' && records.some((record) => record.suppliedQuantity > 0)) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Not Available requires a zero supplied quantity for every item.' });
+    }
+    const round = latest ? Number(latest.round) + 1 : 1;
+    const [insert] = await connection.execute(
+      `INSERT INTO stock_verifications
+         (requisition_id, store_request_id, round, outcome, comments, verified_by, verified_at)
+       VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+      [request.requisitionId, id, round, outcome, comments || null, req.user.id]
+    );
+    const verificationId = Number(insert.insertId);
+    for (const record of records) {
+      await connection.execute(
+        `INSERT INTO stock_verification_items
+           (verification_id, store_request_item_id, requisition_item_id, item_id, item_name,
+            requested_quantity, available_quantity, supplied_quantity, unavailable_quantity,
+            unit, stock_location, status, comments)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [verificationId, record.lineId, record.requisitionItemId, record.itemId, record.itemName,
+          record.requestedQuantity, record.availableQuantity, record.suppliedQuantity,
+          record.unavailableQuantity, record.unit, record.stockLocation, record.status, record.comments]
+      );
+    }
+    const accepted = ['Fully Available', 'Partially Available'].includes(outcome);
+    for (const record of records) {
+      if (accepted) {
+        await connection.execute(
+          'UPDATE store_request_items SET accepted_quantity = ? WHERE id = ?',
+          [record.suppliedQuantity, record.lineId]
+        );
+      } else if (outcome === 'Not Available') {
+        await connection.execute(
+          'UPDATE store_request_items SET accepted_quantity = 0 WHERE id = ?',
+          [record.lineId]
+        );
+      }
+    }
+    if (accepted) {
+      await connection.execute(
+        `UPDATE store_requests
+            SET stockkeeper_decision = 'Accepted', stockkeeper_decision_by = ?,
+                stockkeeper_decision_at = UTC_TIMESTAMP(), stockkeeper_comments = ?,
+                rejection_reason = NULL
+          WHERE id = ?`,
+        [req.user.id, comments || null, id]
+      );
+    }
+    const nextStatus = outcome === 'Fully Available' ? REQUISITION_STATUS.STOCK_FULLY_AVAILABLE
+      : outcome === 'Partially Available' ? REQUISITION_STATUS.STOCK_PARTIALLY_AVAILABLE
+        : outcome === 'Not Available' ? REQUISITION_STATUS.STOCK_NOT_AVAILABLE
+          : REQUISITION_STATUS.CLARIFICATION_REQUESTED;
+    await connection.execute(
+      'UPDATE requisitions SET status = ? WHERE id = ?',
+      [nextStatus, request.requisitionId]
+    );
+    const itemSummary = records.map((record) =>
+      `${record.itemName}: requested ${record.requestedQuantity} ${record.unit}, available ${record.availableQuantity}, supplied ${record.suppliedQuantity}, unavailable ${record.unavailableQuantity}`).join('; ');
+    const action = outcome === 'Clarification Requested'
+      ? 'stock_verification_clarification_requested' : 'stock_verified';
+    await connection.execute(
+      `INSERT INTO requisition_activity (requisition_id, user_id, action, details, previous_status, new_status)
+       VALUES (?, ?, ?, JSON_OBJECT('storeRequestId', ?, 'verificationId', ?, 'round', ?, 'outcome', ?,
+         'comments', ?, 'verifiedBy', ?, 'items', ?), ?, ?)`,
+      [request.requisitionId, req.user.id, action, id, verificationId, round, outcome,
+        comments || null, req.user.name,
+        JSON.stringify(records.map((record) => ({
+          itemName: record.itemName, requestedQuantity: record.requestedQuantity,
+          availableQuantity: record.availableQuantity, suppliedQuantity: record.suppliedQuantity,
+          unavailableQuantity: record.unavailableQuantity, unit: record.unit,
+          stockLocation: record.stockLocation, status: record.status, comments: record.comments
+        }))),
+        request.requisitionStatus, nextStatus]
+    );
+    await writeAudit(connection, req.user.id, action, 'store_request', id, {
+      verificationId, round, outcome, comments: comments || null, items: records
+    });
+    const title = outcome === 'Clarification Requested' ? 'Stock verification clarification'
+      : `Stock verification: ${outcome}`;
+    const body = outcome === 'Clarification Requested'
+      ? `${req.user.name} needs clarification for ${request.requisitionReference}: ${comments}`
+      : `${req.user.name} verified ${request.requisitionReference} as ${outcome}. ${itemSummary}${comments ? ` Comments: ${comments}` : ''}`;
+    await notifySupervisor(connection, request, title, body,
+      `#/supervisor/Approvals?request=${request.requisitionId}`, 'stock_verification');
+    await notifyUsers(connection, [request.requesterId], title, body,
+      `#/requester/My%20Procurement%20Requests?request=${request.requisitionId}`, 'stock_verification');
+    await notifyUsers(connection, [req.user.id], title, body,
+      `#/stockkeeper/Requests%20from%20Supervisors?request=${id}`, 'stock_verification');
+    await connection.commit();
+    return res.json({
+      id,
+      verificationId,
+      round,
+      outcome,
+      status: nextStatus,
+      statusLabel: statusLabel(nextStatus),
+      items: records,
+      message: outcome === 'Fully Available'
+        ? `Stock verification submitted for ${request.requisitionReference}: all requested items are fully available.`
+        : outcome === 'Partially Available'
+          ? `Stock verification submitted for ${request.requisitionReference}: some requested items are partially available. The Supervisor can review and escalate any shortfall.`
+          : outcome === 'Not Available'
+            ? `Stock verification submitted for ${request.requisitionReference}: no requested stock is available. The Supervisor can review and escalate the shortfall.`
+            : `Clarification request sent to the Supervisor for ${request.requisitionReference}.`
     });
   } catch (error) {
     await connection.rollback();

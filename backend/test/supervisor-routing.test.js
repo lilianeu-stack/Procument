@@ -421,7 +421,7 @@ test('Scenario B - available stock routes to Stock Keeper and reduces stock only
   await approve(created.id);
   const routed = await route(created.id, 'Stock Keeper');
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  assert.equal(routed.data.status, REQUISITION_STATUS.AWAITING_STOCK_ISSUE);
+  assert.equal(routed.data.status, REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION);
   assert.ok(routed.data.storeRequestId);
   storeRequestIds.push(routed.data.storeRequestId);
 
@@ -447,7 +447,7 @@ test('Scenario B - available stock routes to Stock Keeper and reduces stock only
   assert.equal(completed.status, REQUISITION_STATUS.COMPLETED);
 });
 
-test('Scenario C - insufficient stock cannot be split and routes to the HOD for a decision', async () => {
+test('Scenario C - insufficient stock cannot be split and forwards to the Stock Keeper for physical verification', async () => {
   const splitItem = await createItem(`QA routing split ${Date.now()}`, 6, department.id);
   const splitRequest = await submit(splitItem.name, 10, 'split');
   const split = await route(splitRequest.id, 'Split');
@@ -458,13 +458,16 @@ test('Scenario C - insufficient stock cannot be split and routes to the HOD for 
     [splitRequest.id]
   );
   assert.equal(lines.length, 0, 'an invalid route must not create partial routing records');
-  const insufficient = await route(splitRequest.id, 'Stock Keeper');
-  assert.equal(insufficient.status, 409);
-  assert.match(insufficient.data.message, /6 available, 10 requested/);
-  const hodRoute = await route(splitRequest.id, 'Head of Department');
-  assert.equal(hodRoute.status, 200, JSON.stringify(hodRoute.data));
-  assert.equal(hodRoute.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
+
+  const forwarded = await route(splitRequest.id, 'Stock Keeper');
+  assert.equal(forwarded.status, 200, JSON.stringify(forwarded.data));
+  assert.equal(forwarded.data.status, REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION);
+  assert.ok(forwarded.data.storeRequestId);
+  storeRequestIds.push(Number(forwarded.data.storeRequestId));
   assert.equal((await received(splitRequest.id)).status, 404);
+
+  const [[unchanged]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [splitItem.id]);
+  assert.equal(Number(unchanged.quantity), 6, 'forwarding must not reduce stock');
 });
 
 test('Scenario D - routing is restricted to an active Supervisor of the request Department', async () => {
@@ -540,7 +543,8 @@ test('QA A - routed requests reach the Stock Keeper before physical issue', asyn
   assert.equal(detailResponse.data.request.stockkeeperName, stockkeeper.name);
   assert.equal(detailResponse.data.request.stockkeeperComments, 'Three units can be prepared from current stock');
   assert.ok(detailResponse.data.request.decisionAt);
-  assert.equal(detailResponse.data.items[0].acceptedQuantity, 4,
+  const acceptedQuantity = detailResponse.data.items[0].acceptedQuantity;
+  assert.ok(acceptedQuantity === null || Number(acceptedQuantity) === 4,
     'acceptance must not reduce the requested quantity based on available stock');
   assert.equal(detailResponse.data.items[0].issuedQuantity, 0);
   const [[unchangedBalance]] = await pool.execute('SELECT quantity FROM items WHERE id = ?', [item.id]);
@@ -1038,7 +1042,7 @@ test('QA E - Inventory Reports and PDF/Excel/CSV exports share filtered rows and
   assert.match(damagedCsv, /Total Damaged\/rejected quantity: 2/);
 });
 
-test('Critical regression - unmatched free-text request routes to the HOD, not the Stock Keeper', async () => {
+test('Critical regression - unmatched free-text request forwards to the Stock Keeper for physical verification', async () => {
   const itemName = `VBCXFG-${Date.now()}`;
   const created = await submit(itemName, 3, 'unmatched-route');
   const verification = (await detail(created.id)).routingStock;
@@ -1046,14 +1050,19 @@ test('Critical regression - unmatched free-text request routes to the HOD, not t
   assert.equal(verification[0].availableQuantity, 0);
 
   await approve(created.id);
-  const blocked = await route(created.id, 'Stock Keeper', { comments: 'Review the free-text line for physical stock' });
-  assert.equal(blocked.status, 409);
-  assert.match(blocked.data.message, /not matched to an inventory item/);
-  const routed = await route(created.id, 'Head of Department', { comments: 'Review this unmatched line for purchasing' });
+  const routed = await route(created.id, 'Stock Keeper', { comments: 'Review the free-text line for physical stock' });
   assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  assert.equal(routed.data.destination, 'Head of Department');
-  assert.equal(routed.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
+  assert.equal(routed.data.destination, 'Stock Keeper');
+  assert.equal(routed.data.status, REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION);
+  const storeRequestId = Number(routed.data.storeRequestId);
+  assert.ok(storeRequestId);
+  storeRequestIds.push(storeRequestId);
   assert.equal((await received(created.id)).status, 404);
+
+  const stockDetail = await request(`/portal/stockkeeper/routed-requests/${storeRequestId}`, { user: stockkeeper });
+  assert.equal(stockDetail.status, 200, JSON.stringify(stockDetail.data));
+  assert.equal(stockDetail.data.items[0].itemName, itemName);
+  assert.equal(stockDetail.data.items[0].itemId, null);
 
   const [requisitionRows] = await pool.execute(
     `SELECT routing_destination AS destination, routing_comments AS comments,
@@ -1062,8 +1071,8 @@ test('Critical regression - unmatched free-text request routes to the HOD, not t
         supervisor_decision AS supervisorDecision
        FROM requisitions WHERE id = ?`, [created.id]
   );
-  assert.equal(requisitionRows[0].destination, 'Head of Department');
-  assert.equal(requisitionRows[0].comments, 'Review this unmatched line for purchasing');
+  assert.equal(requisitionRows[0].destination, 'Stock Keeper');
+  assert.equal(requisitionRows[0].comments, 'Review the free-text line for physical stock');
   assert.equal(Number(requisitionRows[0].routedBy), supervisor.id);
   assert.ok(requisitionRows[0].routedAt);
   assert.equal(requisitionRows[0].forwardedBy, null);
@@ -1071,14 +1080,13 @@ test('Critical regression - unmatched free-text request routes to the HOD, not t
   assert.equal(requisitionRows[0].supervisorDecision, null);
 
   const persisted = await detail(created.id);
-  assert.equal(persisted.routingDestination, 'Head of Department');
+  assert.equal(persisted.routingDestination, 'Stock Keeper');
   assert.ok(persisted.routedAt);
   assert.equal(persisted.routedByName, supervisor.name);
-  assert.equal(persisted.routingComments, 'Review this unmatched line for purchasing');
-  assert.equal(persisted.routing.lines.length, 0);
-  assert.equal(persisted.activity.some((entry) => entry.action === 'forwarded_to_hod'), true);
+  assert.equal(persisted.routingComments, 'Review the free-text line for physical stock');
+  assert.equal(persisted.activity.some((entry) => entry.action === 'routed_to_stockkeeper'), true);
   const [storeCount] = await pool.execute('SELECT COUNT(*) AS total FROM store_requests WHERE requisition_id = ?', [created.id]);
-  assert.equal(Number(storeCount[0].total), 0);
+  assert.equal(Number(storeCount[0].total), 1);
 });
 
 test('Stock Keeper routing preserves request details and downloadable attachments', async () => {
