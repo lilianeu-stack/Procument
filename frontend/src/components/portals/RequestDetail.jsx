@@ -10,7 +10,7 @@ import {
   AttachmentPicker, KeyValue,
   PageHeader, PortalBadge, TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
-import { currency, dateTimeLabel } from '../../utils/format.js';
+import { dateTimeLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { filesToAttachments } from '../../utils/attachments.js';
 import {
@@ -61,9 +61,6 @@ export default function RequestDetail({
     && !latestVerification?.supervisorResponse;
   const canForwardShortfall = ['Partially Available', 'Not Available'].includes(latestVerification?.outcome)
     && status !== 'Pending HOD Review';
-  const total = items.length
-    ? items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.estimatedUnitCost), 0)
-    : Number(requisition.total) || 0;
   const stockkeeperResponses = (requisition.activity || [])
     .filter((entry) => ['stock_request_accepted', 'stock_request_rejected'].includes(entry.action));
   const stockIssuances = (requisition.activity || [])
@@ -202,9 +199,6 @@ export default function RequestDetail({
             </tbody>
           </table>
         </TableScroll> : <p className="text-xs text-black">No items recorded.</p>}
-        <div className="mt-3 flex justify-end border-t border-subtle pt-3 text-xs font-bold">
-          Total <span className="ml-3 text-black">{currency(total)}</span>
-        </div>
         {isSupervisor && requisition.routingStock?.length > 0 && <div className="mt-4 border-t border-subtle pt-4">
           <h3 className="mb-2 text-xs font-bold">Live stock availability</h3>
           <TableScroll minWidth={440}>

@@ -628,7 +628,6 @@ export default function App() {
       decideHodRequest: (id, payload) => post(`/portal/hod/requisitions/${id}/decision`, payload),
       getHodPaymentRequests: (params = {}) => api(`/payments/hod/requests${toQuery(params)}`),
       getHodPaymentRequest: (id) => api(`/payments/hod/requests/${id}`),
-      resubmitHodPaymentRequest: (id, payload) => post(`/payments/hod/requests/${id}/resubmit`, payload),
       getFinancePaymentRequests: (params = {}) => api(`/payments/finance/requests${toQuery(params)}`),
       getFinancePaymentRequest: (id) => api(`/payments/finance/requests/${id}`),
       decideFinancePaymentRequest: (id, payload) => post(`/payments/finance/requests/${id}/decision`, payload),

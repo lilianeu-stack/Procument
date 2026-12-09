@@ -238,18 +238,6 @@ async function hodDepartments(userId, primaryDepartmentId) {
   return rows;
 }
 
-async function notifyFinance(connection, title, body, link) {
-  const [users] = await connection.execute(
-    `SELECT DISTINCT u.id FROM users u
-       JOIN user_roles ur ON ur.user_id = u.id
-       JOIN roles r ON r.id = ur.role_id
-      WHERE u.active = TRUE AND r.slug = 'finance'`
-  );
-  for (const user of users) {
-    await createNotification(connection, user.id, title, body, link, 'finance_request');
-  }
-}
-
 async function notifyRoles(connection, roles, title, body, link) {
   if (!roles.length) return;
   const placeholders = roles.map(() => '?').join(',');
@@ -1727,7 +1715,7 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
     return res.status(400).json({ message: 'Choose Approve, Reject, or Return for Clarification.' });
   }
   if (decision === 'Approve' && !['Procurement', 'Finance'].includes(destination)) {
-    return res.status(400).json({ message: 'Select Procurement or Finance as the destination before approving.' });
+    return res.status(400).json({ message: 'HOD approvals must be sent to Procurement or Finance.' });
   }
   if (decision !== 'Approve' && !reason) {
     return res.status(400).json({ message: 'A reason is required when rejecting or returning a request.' });
@@ -1739,7 +1727,7 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
            r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
            r.forwarded_to_hod_by AS forwardedToHodBy, r.forwarded_to_hod_at AS forwardedToHodAt,
            r.hod_id AS hodId, r.required_by AS requiredBy, u.name AS requesterName, su.name AS supervisorName,
-           d.name AS departmentName, ${REQUISITION_DISPLAY_SQL}
+           d.name AS departmentName, r.justification AS justification, ${REQUISITION_DISPLAY_SQL}
          FROM requisitions r
          JOIN users u ON u.id = r.requester_id
          LEFT JOIN users su ON su.id = r.supervisor_id
@@ -1765,12 +1753,10 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
 
       const requesterLink = `#/requester/My%20Procurement%20Requests?request=${id}`;
       const supervisorLink = `#/supervisor/Procurement%20Requests?request=${id}`;
-      let paymentRequestId = null;
       let status;
       if (decision === 'Approve') {
-        status = destination === 'Procurement'
-          ? REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT : REQUISITION_STATUS.HOD_APPROVED_FINANCE;
         if (destination === 'Procurement') {
+          status = REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT;
           await connection.execute(
             `UPDATE requisitions
                 SET status = ?, hod_id = ?, hod_decision = 'Approved', hod_decision_at = NOW(),
@@ -1782,55 +1768,46 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
             [status, req.user.id, reason || null, id]
           );
         } else {
-          const [[estimate]] = await connection.execute(
-            `SELECT COALESCE(SUM(quantity * estimated_unit_cost), 0) AS amount
+          status = REQUISITION_STATUS.HOD_APPROVED_FINANCE;
+          await connection.execute(
+            `UPDATE requisitions
+                SET status = ?, hod_id = ?, hod_decision = 'Approved', hod_decision_at = NOW(),
+                    hod_comments = ?, hod_rejection_reason = NULL, hod_destination = 'Finance',
+                    finance_forwarded_by = ?, finance_forwarded_at = NOW(),
+                    finance_review_status = 'Pending', finance_reviewed_by = NULL,
+                    finance_reviewed_at = NULL, finance_notes = NULL,
+                    forwarded_by_supervisor = NULL,
+                    forwarded_at = NOW()
+              WHERE id = ?`,
+            [status, req.user.id, reason || null, req.user.id, id]
+          );
+
+          const [[itemTotal]] = await connection.execute(
+            `SELECT COALESCE(SUM(quantity * COALESCE(estimated_unit_cost, 0)), 0) AS total
                FROM requisition_items WHERE requisition_id = ?`,
             [id]
           );
-          const amountInput = req.body.amount === undefined || req.body.amount === ''
-            ? Number(estimate?.amount) || 0 : Number(req.body.amount);
-          if (!Number.isFinite(amountInput) || amountInput <= 0 || amountInput > 999999999999.99) {
-            throw httpError(400, 'Enter a valid payment amount greater than zero before sending this request to Finance.');
+          let amount = String(req.body.amount ?? '').trim();
+          if (!amount) amount = Number(itemTotal?.total || 0).toFixed(2);
+          if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
+            throw httpError(400, 'A positive payment amount is required before sending this request to Finance.');
           }
-          const currency = text(req.body.currency || 'RWF', 10).toUpperCase();
-          if (!/^[A-Z]{3,10}$/.test(currency)) throw httpError(400, 'Enter a valid payment currency.');
-          const recipientName = text(req.body.recipientName || requisition.requesterName, 190);
-          const purpose = text(req.body.purpose || requisition.title, 5000);
-          if (!recipientName || !purpose) {
-            throw httpError(400, 'A payment recipient and purpose are required before sending this request to Finance.');
-          }
-          const originalDocumentRef = requisition.displayReference;
-          const paymentReference = `PAY-${String(requisition.reference).slice(0, 35)}`;
-          const [paymentRows] = await connection.execute(
+          const currency = text(req.body.currency || 'RWF', 10) || 'RWF';
+          const recipientName = text(req.body.recipientName || req.body.recipient, 190) || requisition.requesterName;
+          const purpose = text(req.body.purpose, 3000) || requisition.justification || requisition.title;
+          const paymentReference = `PAY-${randomBytes(8).toString('hex').toUpperCase()}`;
+          await connection.execute(
             `INSERT INTO payment_requests
               (reference, requisition_id, original_document_ref, department_id, requester_id,
                supervisor_id, hod_id, title, purpose, amount, currency, required_payment_date,
                recipient_name, status)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Finance Review')`,
             [
-              paymentReference, id, originalDocumentRef, requisition.departmentId,
+              paymentReference, id, requisition.reference, requisition.departmentId,
               requisition.requesterId, requisition.supervisorId, req.user.id,
-              requisition.title, purpose, amountInput.toFixed(2), currency,
-              req.body.requiredPaymentDate || requisition.requiredBy || null, recipientName
+              requisition.title, purpose, amount, currency, requisition.requiredBy,
+              recipientName
             ]
-          );
-          paymentRequestId = Number(paymentRows.insertId);
-          await connection.execute(
-            `INSERT INTO payment_activity
-              (payment_request_id, user_id, user_role, action, comments, previous_status, new_status, destination)
-             VALUES (?, ?, ?, 'HOD forwarded payment request', ?, NULL, 'Pending Finance Review', 'Finance')`,
-            [paymentRequestId, req.user.id, req.user.role, reason || null]
-          );
-          await connection.execute(
-            `UPDATE requisitions
-                SET status = ?, hod_id = ?, hod_decision = 'Approved', hod_decision_at = NOW(),
-                    hod_comments = ?, hod_rejection_reason = NULL, hod_destination = 'Finance',
-                    forwarded_by_supervisor = NULL, forwarded_at = NULL,
-                    finance_forwarded_by = ?, finance_forwarded_at = NOW(),
-                    finance_review_status = 'Pending', finance_reviewed_by = NULL,
-                    finance_reviewed_at = NULL, finance_notes = NULL
-              WHERE id = ?`,
-            [status, req.user.id, reason || null, req.user.id, id]
           );
         }
         await recordActivity(connection, id, req.user.id, 'hod_approved', {
@@ -1838,15 +1815,14 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
           department: requisition.departmentName, requesterName: requisition.requesterName,
           supervisorName: requisition.supervisorName
         }, { previousStatus: requisition.status, newStatus: status });
-        if (destination === 'Procurement') {
-          await notifyRoles(connection, ['admin', 'procurement'], 'HOD approved request for Procurement',
-            `${requisition.displayReference} from ${requisition.departmentName} was approved by ${req.user.name} and sent to Procurement.`,
-            `#/admin/Requests%20Received%20from%20Departments?request=${id}`);
-        } else {
-          await notifyFinance(connection, 'HOD approved request for Finance',
-            `${requisition.displayReference} from ${requisition.departmentName} was approved by ${req.user.name} and sent to Finance.`,
-            `#/finance/Payment%20Requests?request=${paymentRequestId}`);
-        }
+        await notifyRoles(connection, destination === 'Finance' ? ['admin', 'finance'] : ['admin', 'procurement'],
+          destination === 'Finance' ? 'HOD approved request for Finance' : 'HOD approved request for Procurement',
+          destination === 'Finance'
+            ? `${requisition.displayReference} from ${requisition.departmentName} was approved by ${req.user.name} and sent to Finance.`
+            : `${requisition.displayReference} from ${requisition.departmentName} was approved by ${req.user.name} and sent to Procurement.`,
+          destination === 'Finance'
+            ? `#/finance/Payment%20Requests?request=${id}`
+            : `#/admin/Requests%20Received%20from%20Departments?request=${id}`);
         await createNotification(connection, requisition.requesterId, 'Request approved by Head of Department',
           `${requisition.displayReference} was approved by ${req.user.name} and sent to ${destination}.`, requesterLink);
         if (requisition.supervisorId) {
@@ -1887,7 +1863,6 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
           reference: requisition.reference,
           decision,
           destination: decision === 'Approve' ? destination : null,
-          paymentRequestId,
           status,
           statusLabel: statusLabel(status),
           message: decision === 'Approve'

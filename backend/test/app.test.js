@@ -3057,17 +3057,20 @@ test('official requisition and purchase order PDFs render the supplied form temp
   );
   assert.equal(pendingOrderPdf.response.status, 200);
   assert.equal(pendingOrderPdf.buffer.subarray(0, 5).toString(), '%PDF-');
+  const pendingOrderPdfText = pdfText(pendingOrderPdf.buffer);
   assertPdfIncludes(
     pendingOrderPdf.buffer,
     'PURCHASE ORDER', 'Supplier:', 'P.O No:', 'Supplier Contact:', 'Type:',
     'Address:', 'Date:', 'Date of Delivery:',
-    'Item No.', 'Quantity', 'Unit', 'Description', 'Unit Price', 'Total Price',
-    'VAT:', 'Total Amount:', 'Total Amount in Words: Rwandan Francs',
-    'Rwandan Francs (RWF)', 'Prepared By:', 'Approved By:',
+    'Item No.', 'Quantity', 'Unit', 'Description', 'Prepared By:', 'Approved By:',
     context.purchaseOrder.reference, context.supplier.name, context.supplier.address,
-    amountInWords(context.purchaseOrder.total), users.procurement.name
+    users.procurement.name
   );
-  assert.ok(!pdfText(pendingOrderPdf.buffer).includes(admin.name),
+  assert.doesNotMatch(
+    pendingOrderPdfText,
+    /Unit Price|Total Price|VAT:|Total Amount:|Total Amount in Words|Rwandan Francs|\bRWF\b/
+  );
+  assert.ok(!pendingOrderPdfText.includes(admin.name),
     'Approved By must stay blank until the purchase order is approved');
 
   const orderApproval = await request(`/purchase-orders/${purchaseOrderId}/decision`, {
@@ -3518,6 +3521,10 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     assert.equal(relay.messages.length, 1);
     assert.equal(sentApprove.data.approval.status, 'Pending');
     assert.equal(sentApprove.data.approval.purchaseOrder.status, 'Pending approval');
+    assert.equal(sentApprove.data.approval.purchaseOrder.total, undefined);
+    assert.ok(sentApprove.data.approval.purchaseOrder.items.every(
+      (item) => item.unitPrice === undefined && item.lineTotal === undefined
+    ));
     assert.equal(sentApprove.data.approval.message, senderMessage);
     assert.equal(sentApprove.data.approval.sender.email, users.procurement.email);
     assert.equal(sentApprove.data.approval.recipient.email, approver.email);
@@ -3525,12 +3532,12 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     const reviewMessage = normalizedMessage(relay.messages[0]);
     for (const expected of [
       'View Purchase Order', approveReference, beforeApprove.data.purchaseOrder.supplier,
-      `RWF ${Number(beforeApprove.data.purchaseOrder.total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       String(beforeApprove.data.purchaseOrder.deliveryDate).slice(0, 10),
       senderMessage, approver.email
     ]) {
       assert.ok(reviewMessage.includes(expected), `approval email must include ${expected}`);
     }
+    assert.doesNotMatch(reviewMessage, /Total amount:|RWF/);
     const approveToken = reviewTokenFor(approveReference);
     assert.match(approveToken, /^[A-Za-z0-9_-]{43}$/, 'the token must be 256 bits in base64url form');
     const approveLink = purchaseOrderLinksIn(relay.messages[0])[0];
@@ -3568,6 +3575,10 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     const viewed = await request(publicPath, { user: approver });
     assert.equal(viewed.response.status, 200, viewed.data.message);
     assert.equal(viewed.data.approval.purchaseOrder.reference, approveReference);
+    assert.equal(viewed.data.approval.purchaseOrder.total, undefined);
+    assert.ok(viewed.data.approval.purchaseOrder.items.every(
+      (item) => item.unitPrice === undefined && item.lineTotal === undefined
+    ));
     assert.equal(viewed.data.approval.purchaseOrder.preparedBy, users.procurement.name);
     assert.equal(viewed.data.approval.purchaseOrder.rfq, approveOrder.rfq.reference);
     assert.equal(viewed.data.approval.sender.name, users.procurement.name);

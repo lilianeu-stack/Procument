@@ -6,7 +6,7 @@ import {
   EmptyState, ErrorState, FilterBar, FilterField, KeyValue, LoadingState,
   PortalBadge, SearchField, TableScroll
 } from './PortalUi.jsx';
-import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
 
 const REPORT = {
@@ -115,7 +115,7 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
         <TableScroll minWidth={900}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['SKU', 'Item', 'Category', 'Unit', 'On hand', 'Reserved', 'Issued', 'Reorder level', 'Unit cost', 'Status', ''].map((heading) =>
+              <tr>{['SKU', 'Item', 'Category', 'Unit', 'On hand', 'Reserved', 'Issued', 'Reorder level', 'Status', ''].map((heading) =>
                 <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-subtle">
@@ -128,7 +128,6 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
                 <td className="whitespace-nowrap px-4 py-3">{item.reservedQuantity ?? 0}</td>
                 <td className="whitespace-nowrap px-4 py-3">{item.issuedQuantity ?? 0}</td>
                 <td className="whitespace-nowrap px-4 py-3">{item.reorderLevel}</td>
-                <td className="whitespace-nowrap px-4 py-3">{currency(item.unitCost)}</td>
                 <td className="whitespace-nowrap px-4 py-3"><PortalBadge tone={stockTone(item.stockStatus)}>{item.stockStatus}</PortalBadge></td>
                 <td className="whitespace-nowrap px-4 py-3">
                   <button type="button" onClick={() => loadDetail(item.id)} className="text-xs font-bold text-black hover:underline">Details</button>
@@ -162,7 +161,6 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
             <KeyValue label="Status"><PortalBadge tone={stockTone(detail.item.stockStatus)}>{detail.item.stockStatus}</PortalBadge></KeyValue>
             <KeyValue label="On hand">{detail.item.quantity} {detail.item.unit}</KeyValue>
             <KeyValue label="Reorder level">{detail.item.reorderLevel}</KeyValue>
-            <KeyValue label="Unit cost">{currency(detail.item.unitCost)}</KeyValue>
             <KeyValue label="Issued to date">{detail.item.issuedQuantity ?? 0}</KeyValue>
             <KeyValue label="Department">{detail.item.department || 'Shared / all departments'}</KeyValue>
             <KeyValue label="Updated">{dateLabel(detail.item.updatedAt)}</KeyValue>

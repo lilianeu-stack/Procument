@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, PackageCheck, XCircle } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
-import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import {
   EmptyState, ErrorState, FilterBar, FilterField, LoadingState,
   Pagination, PortalBadge, SearchField, TableScroll, primaryButtonClass, secondaryButtonClass
@@ -144,7 +144,7 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
                 <th className="px-4 py-3">Purchase order</th>
                 <th className="px-4 py-3">Stock receipt</th>
                 <th className="px-4 py-3">Item</th>
-                <th className="px-4 py-3">Quantity / Unit price</th>
+                <th className="px-4 py-3">Quantity</th>
                 <th className="px-4 py-3">Supplier &amp; department</th>
                 <th className="px-4 py-3">Delivery date</th>
                 <th className="px-4 py-3">Decision</th>
@@ -170,7 +170,6 @@ export default function StockKeeperDisplayBeforeDelivery({ portalApi }) {
                 </td>
                 <td className="px-4 py-3">
                   <div className="font-bold">{Number(row.quantity).toLocaleString('en-US')} {row.unit}</div>
-                  <div className="mt-0.5 text-[10px] text-black">{currency(row.unitPrice)} each</div>
                 </td>
                 <td className="px-4 py-3">
                   <div className="font-bold">{row.supplierName}</div>

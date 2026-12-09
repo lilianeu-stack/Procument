@@ -19,8 +19,7 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.match(workflow, /Requested items/);
   assert.match(workflow, /Description/);
   assert.match(workflow, /Quantity/);
-  assert.match(workflow, /Unit cost/);
-  assert.match(workflow, /Total/);
+  assert.doesNotMatch(workflow, /Unit cost|Total amount/);
 });
 
 test('Purchase orders surfaces Procurement-recommended suppliers with clickable details', () => {
@@ -41,6 +40,7 @@ test('Purchase orders surfaces Procurement-recommended suppliers with clickable 
   assert.match(purchaseOrders, /View purchase order \{entry\.purchaseOrderReference/);
   assert.match(purchaseOrders, /Create purchase order/);
   assert.match(purchaseOrders, /supplierId: Number\(selectedRfq\.__supplierId\)/);
+  assert.match(purchaseOrders, /import\s*\{[^}]*\bPlus\b[^}]*\}\s*from 'lucide-react'/);
 });
 
 test('official purchase order follows the supplied template and requires image signatures', () => {
@@ -51,10 +51,10 @@ test('official purchase order follows the supplied template and requires image s
   const pageContent = source('../src/pages/PageContent.jsx');
 
   assert.match(documentSource, /Supplier Contact:/);
-  assert.match(documentSource, /Payment Modalities:/);
+  assert.doesNotMatch(documentSource, /Payment Modalities:/);
   assert.match(documentSource, /Please furnish this office the following articles/);
   assert.match(documentSource, /Item No\./);
-  assert.match(documentSource, /Total Amount in Words: Rwandan Francs/);
+  assert.doesNotMatch(documentSource, /Unit Price|Total Price|Total Amount|Rwandan Francs/);
   assert.match(documentSource, /failure to make the full delivery/);
   assert.match(documentSource, /Sincerely Yours,/);
   assert.match(documentSource, /SignatureLine/);
@@ -724,18 +724,31 @@ test('completed requests disable procurement processing and sending to another u
   assert.equal(documentView.split("title={requestCompleted ? 'This request is completed.' : undefined}").length - 1, 2);
 });
 
-test('requested items show unit cost and total without duplicate action buttons below them', () => {
+test('procurement request details do not expose monetary values', () => {
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
 
-  assert.match(documentView, /'Item #', 'Item description', 'Quantity', 'Unit of measure', 'Unit cost', 'Total', 'Remarks'/);
-  assert.match(documentView, /currency\(item\.estimatedUnitCost\)/);
-  assert.match(documentView, /currency\(item\.lineTotal \?\? \(Number\(item\.quantity\) \|\| 0\) \* \(Number\(item\.estimatedUnitCost\) \|\| 0\)\)/);
-  assert.match(documentView, /Grand total/);
-  assert.match(documentView, /currency\(sendTotal\)/);
+  assert.doesNotMatch(documentView, /Unit cost|Grand total|estimatedUnitCost|sendTotal|currency\(/);
+  assert.match(documentView, /Requested items/);
+  assert.match(documentView, /Quantity/);
 
   const occurrences = (label) => documentView.split(label).length - 1;
   assert.equal(occurrences('Back to Received Requests'), 2, 'only the error and header links should remain');
   assert.equal(occurrences('Continue Procurement Processing'), 1, 'only the header button should remain');
+});
+
+test('inventory forms and exports do not expose unit costs', () => {
+  const inventoryPage = source('../src/pages/InventoryPage.jsx');
+  const exports = source('../../backend/src/services/exports.js');
+
+  assert.doesNotMatch(inventoryPage, /unitCost|unit cost/i);
+  assert.doesNotMatch(exports, /i\.unit_cost AS 'Unit cost'/);
+});
+
+test('payment details hide payment reference and required payment date', () => {
+  const paymentWorkspace = source('../src/components/portals/PaymentWorkspace.jsx');
+
+  assert.doesNotMatch(paymentWorkspace, /\{ label: 'Payment reference'|\{ label: 'Required payment date'/);
+  assert.match(paymentWorkspace, /<label className="text-xs font-bold">Payment reference/);
 });
 
 test('page containers fill the available width and stay left aligned everywhere', () => {
@@ -763,14 +776,25 @@ test('page containers fill the available width and stay left aligned everywhere'
   }
 });
 
-test('signature replacement stays inside the upload box and sits under the image', () => {
+test('all signature uploads require removal before a replacement', () => {
   const upload = source('../src/components/ui/SignatureUpload.jsx');
+  const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
+  const receipts = source('../src/components/ui/SupplierGRNForm.jsx');
+  const rfqs = source('../src/pages/RfqsPage.jsx');
+  const procurementRequest = source('../src/components/portals/ProcurementDocumentView.jsx');
+  const publicApproval = source('../src/components/portals/PurchaseOrderApprovalPage.jsx');
 
+  assert.match(upload, /!value && <button/);
+  assert.match(upload, /onClick=\{\(\) => onChange\(null\)\}/);
+  assert.doesNotMatch(upload, /Replace image|requireRemovalBeforeReplace/);
   assert.match(upload, /className="flex min-h-\[64px\] min-w-0 items-center"/);
   assert.match(upload, /className="max-h-16 max-w-full object-contain"/);
   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
   assert.doesNotMatch(upload, /ml-auto/);
+  for (const [name, source] of Object.entries({ purchaseOrders, receipts, rfqs, procurementRequest, publicApproval })) {
+    assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
+  }
 });
 
 test('date range filter can show only From and To inputs', () => {

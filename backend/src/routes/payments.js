@@ -95,23 +95,6 @@ async function transaction(res, next, work) {
   }
 }
 
-async function notifyRole(connection, role, title, body, link, key) {
-  const [recipients] = await connection.execute(
-    `SELECT DISTINCT u.id FROM users u
-       JOIN user_roles ur ON ur.user_id = u.id
-       JOIN roles r ON r.id = ur.role_id
-      WHERE u.active = TRUE AND r.slug = ?`,
-    [role]
-  );
-  for (const recipient of recipients) {
-    await createNotification(connection, recipient.id, title, body, link, 'payment', {
-      module: 'Payments',
-      relatedRecordId: String(key),
-      dedupeKey: `payment:${key}:${role}:${recipient.id}:${title}`.slice(0, 191)
-    });
-  }
-}
-
 async function notifyUser(connection, userId, title, body, link, key) {
   if (!userId) return;
   await createNotification(connection, userId, title, body, link, 'payment', {
@@ -258,47 +241,8 @@ async function assertHodRequest(connection, requestId, user) {
   return requestById(connection, requestId);
 }
 
-router.post('/hod/requests/:id/resubmit', allowRoles('approver'), async (req, res, next) => {
-  const requestId = id(req.params.id);
-  if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
-  const amount = text(req.body.amount, 30);
-  const recipientName = text(req.body.recipientName, 190);
-  const purpose = text(req.body.purpose, 5000);
-  const currencyCode = text(req.body.currency || 'RWF', 10).toUpperCase();
-  const comments = text(req.body.comments, 2000);
-  if (!recipientName || !purpose || !/^[A-Z]{3,10}$/.test(currencyCode)) {
-    return res.status(400).json({ message: 'Enter a recipient, purpose, and valid currency before resubmitting.' });
-  }
-  try { moneyCents(amount); } catch (error) { return res.status(400).json({ message: error.message }); }
-  return transaction(res, next, async (connection) => {
-    const row = await assertHodRequest(connection, requestId, req.user);
-    await connection.execute('SELECT id FROM payment_requests WHERE id = ? FOR UPDATE', [requestId]);
-    if (row.status !== 'Returned for Clarification') throw httpError(409, 'Only a payment request returned for clarification can be resubmitted.');
-    await connection.execute(
-      `UPDATE payment_requests SET amount = ?, currency = ?, recipient_name = ?, purpose = ?,
-          status = 'Pending Finance Review', finance_decision = NULL, finance_decision_at = NULL,
-          finance_decided_by = NULL, finance_reason = NULL, finance_comments = NULL
-        WHERE id = ?`,
-      [amount, currencyCode, recipientName, purpose, requestId]
-    );
-    if (row.requisitionId) {
-      await connection.execute(
-        `UPDATE requisitions SET status = 'HOD Approved - Sent to Finance', finance_review_status = 'Pending',
-            finance_reviewed_by = NULL, finance_reviewed_at = NULL, finance_notes = ?
-          WHERE id = ?`,
-        [comments || null, row.requisitionId]
-      );
-    }
-    await activity(connection, requestId, null, null, req.user, 'HOD resubmitted payment request',
-      comments, row.status, 'Pending Finance Review', 'Finance');
-    await writeAudit(connection, req.user.id, 'hod_payment_request_resubmitted', 'payment_request', requestId,
-      { reference: row.reference, comments }, { previousStatus: row.status, newStatus: 'Pending Finance Review' });
-    await notifyRole(connection, 'finance', 'Payment request resubmitted for review',
-      `${row.reference} was updated and resubmitted by ${req.user.name}.${comments ? ` ${comments}` : ''}`,
-      `#/finance/Payment%20Requests?request=${requestId}`, requestId);
-    return { requestId, status: 'Pending Finance Review', message: 'Payment request resubmitted to Finance.' };
-  });
-});
+router.post('/hod/requests/:id/resubmit', allowRoles('approver'), (_req, res) =>
+  res.status(410).json({ message: 'HOD payment request resubmission is no longer available.' }));
 
 router.get('/hod/requests', allowRoles('approver'), async (req, res, next) => {
   try {
@@ -1022,7 +966,7 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         remaining: amountFromCents(totalCents - newPaid)
       }, { previousStatus: row.paymentStatus, newStatus: status });
     const title = isComplete ? 'Petty Cash payment completed' : 'Partial Petty Cash payment recorded';
-    const body = `${row.instructionReference}: ${amountFromCents(amountCents)} ${row.currency} paid to ${recipientName || row.recipientName || 'the recipient'}; ${amountFromCents(totalCents - newPaid)} ${row.currency} remains.`;
+    const body = `${row.instructionReference}: a payment was recorded for ${recipientName || row.recipientName || 'the recipient'}.`;
     await notifyUser(connection, row.financeId, title, body, `#/finance/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
     await notifyUser(connection, row.hodId, title, body, `#/hod/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
     return {

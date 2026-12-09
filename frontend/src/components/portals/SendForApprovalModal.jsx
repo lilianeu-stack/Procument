@@ -4,7 +4,6 @@ import Modal from '../ui/Modal.jsx';
 import { ErrorMessage } from '../ui/PageCard.jsx';
 import { roleLabel } from '../../utils/access.js';
 import { dateLabel } from '../../utils/format.js';
-import { formatRwf } from '../../utils/purchaseCalculations.js';
 
 export default function SendForApprovalModal({ order, loadApprovers, onSend, onClose, onSent }) {
   const [users, setUsers] = useState([]);
@@ -65,8 +64,6 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
             <p className="mt-1 text-xs text-black">{order.supplier || 'Supplier not recorded'} · {order.type || 'Standard'}</p>
           </div>
           <div className="text-right text-xs">
-            <div className="text-black">Total amount</div>
-            <div className="mt-1 font-extrabold text-black">{formatRwf(order.total)}</div>
             <div className="mt-1 text-[10px] text-black">Delivery {dateLabel(order.deliveryDate)}</div>
           </div>
         </div>
@@ -146,7 +143,6 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
             <div><dt className="text-[10px] text-black">Role</dt><dd className="font-bold">{recipient?.roleLabel || roleLabel(recipient?.role)}</dd></div>
             <div className="sm:col-span-2"><dt className="text-[10px] text-black">Registered email</dt><dd className="font-bold break-all">{recipient?.email}</dd></div>
             <div><dt className="text-[10px] text-black">Purchase order</dt><dd className="font-bold">{order.reference || 'Assigned when saved'}</dd></div>
-            <div><dt className="text-[10px] text-black">Total amount</dt><dd className="font-bold">{formatRwf(order.total)}</dd></div>
             {message.trim() && <div className="sm:col-span-2"><dt className="text-[10px] text-black">Message</dt><dd className="mt-1 italic">“{message.trim()}”</dd></div>}
           </dl>
         </section>

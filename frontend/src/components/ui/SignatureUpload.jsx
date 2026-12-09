@@ -51,10 +51,10 @@ export default function SignatureUpload({ label, value, onChange, disabled = fal
           ? <img src={value} alt={`${label} signature`} className="max-h-16 max-w-full object-contain" />
           : <span className="text-[10px] text-black">No signature uploaded yet.</span>}
       </div>
-      <button type="button" disabled={disabled || busy} onClick={() => inputRef.current?.click()}
+      {!value && <button type="button" disabled={disabled || busy} onClick={() => inputRef.current?.click()}
         className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-brand px-2.5 py-1.5 text-[10px] font-bold text-black disabled:opacity-50">
-        <ImagePlus size={13} />{busy ? 'Reading…' : value ? 'Replace image' : 'Upload image'}
-      </button>
+        <ImagePlus size={13} />{busy ? 'Reading…' : 'Upload image'}
+      </button>}
       <input ref={inputRef} type="file" accept={ACCEPTED.join(',')} onChange={choose} className="hidden" aria-label={`Upload ${label} signature`} />
     </div>
     {error && <p className="mt-1 text-[10px] font-semibold text-black">{error}</p>}

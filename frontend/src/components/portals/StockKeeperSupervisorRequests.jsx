@@ -389,12 +389,12 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
                           <ClipboardCheck size={13} />Verify Stock
                         </button>}
                       {group.decision === 'Pending' && <>
-                        <button type="button" onClick={() => openDecision(group, 'Accepted')} className={primaryButtonClass()}><CheckCircle2 size={13} />Ndabyemeye (Accept Request)</button>
+                        <button type="button" onClick={() => openDecision(group, 'Accepted')} className={primaryButtonClass()}><CheckCircle2 size={13} />Accept Request</button>
                         <button type="button" onClick={() => openDecision(group, 'Rejected')} className={secondaryButtonClass()}><XCircle size={13} />Reject</button>
                       </>}
                       {group.decision === 'Accepted' && group.lines.some((line) => Number(line.remainingQuantity) > 0) &&
                         <button type="button" onClick={() => openIssue(group)} className={primaryButtonClass()}>
-                          <PackageCheck size={13} />Issue Items / Tanga Ibikoresho
+                          <PackageCheck size={13} />Issue Items
                         </button>}
                       {group.decision === 'Accepted' && group.lines
                         .filter((line) => Number(line.remainingQuantity) > 0)
@@ -519,7 +519,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setDecision(null)} className={secondaryButtonClass()}>Cancel</button>
           <button type="submit" disabled={busy} className={primaryButtonClass()}>
-            <ClipboardCheck size={14} />{busy ? 'Saving…' : decision.decision === 'Accepted' ? 'Confirm Ndabyemeye' : 'Confirm rejection'}
+            <ClipboardCheck size={14} />{busy ? 'Saving…' : decision.decision === 'Accepted' ? 'Confirm acceptance' : 'Confirm rejection'}
           </button>
         </div>
       </form>
@@ -569,7 +569,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
         </div>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setIssue(null)} className={secondaryButtonClass()}>Cancel</button>
-          <button type="submit" disabled={busy} className={primaryButtonClass()}><PackageCheck size={14} />{busy ? 'Recording…' : 'Confirm Items Issued / Emeza ko Ibikoresho Byatanzwe'}</button>
+          <button type="submit" disabled={busy} className={primaryButtonClass()}><PackageCheck size={14} />{busy ? 'Recording…' : 'Confirm Items Issued'}</button>
         </div>
       </form>
     </Modal>}
