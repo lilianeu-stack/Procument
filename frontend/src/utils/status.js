@@ -192,6 +192,10 @@ export function isInformationRequired(status) {
   return status === 'Information Required';
 }
 
+export function isReturnedByHod(status) {
+  return status === 'Returned by HOD for Clarification';
+}
+
 export function isCompletedRequest(status) {
   return ['Completed', 'Procurement Approved', 'Procurement Rejected', 'Cancelled'].includes(status);
 }

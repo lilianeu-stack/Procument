@@ -1,24 +1,27 @@
 import {
-  Bell, Boxes, Building2, ClipboardCheck, ClipboardList, LayoutDashboard,
-  MessageSquare, UserRound
+  Bell, Boxes, ClipboardList, History, LayoutDashboard, UserRound
 } from 'lucide-react';
 import PortalSidebarFrame from './PortalSidebarFrame.jsx';
-import { SUPERVISOR_PAGES } from '../../utils/access.js';
+import { PROFILE_PAGE } from '../../utils/access.js';
 
+// Explicit page names keep the sidebar stable when the Supervisor page set
+// changes (for example when the Requester pages were merged in).
+//
+// The Reviewer navigation is intentionally trimmed: Department management,
+// the request review queues and department messaging stay reachable from the
+// dashboard and notification links, but are no longer sidebar entries.
 const groups = [
   { section: 'SUPERVISOR WORKSPACE', links: [
-    { name: SUPERVISOR_PAGES[0], icon: LayoutDashboard },
-    { name: SUPERVISOR_PAGES[2], icon: Building2 },
-    { name: SUPERVISOR_PAGES[4], label: 'Requests', icon: ClipboardList },
-    { name: SUPERVISOR_PAGES[5], label: 'Review Requests', icon: ClipboardCheck },
-    { name: SUPERVISOR_PAGES[6], icon: Boxes }
+    { name: 'Supervisor Dashboard', icon: LayoutDashboard },
+    { name: 'My Procurement Requests', label: 'My Requests', icon: ClipboardList },
+    { name: 'My Request History', icon: History },
+    { name: 'Stock Overview', icon: Boxes }
   ] },
   { section: 'COMMUNICATION', links: [
-    { name: SUPERVISOR_PAGES[7], icon: MessageSquare },
-    { name: SUPERVISOR_PAGES[8], icon: Bell }
+    { name: 'Notifications', icon: Bell }
   ] },
   { section: 'ACCOUNT', links: [
-    { name: SUPERVISOR_PAGES[9], icon: UserRound }
+    { name: PROFILE_PAGE, icon: UserRound }
   ] }
 ];
 

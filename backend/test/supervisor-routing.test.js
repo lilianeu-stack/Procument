@@ -36,6 +36,7 @@ const goodsReceiptIds = [];
 let approver;
 let reportItem;
 let issueItem;
+let createdLegacyRequestorRole = false;
 
 async function freePort() {
   return new Promise((resolve, reject) => {
@@ -266,6 +267,29 @@ async function adjustStock(itemId, quantity, direction, suffix) {
 
 before(async () => {
   await applySchemaMigrations();
+  // The Requester role was merged into Supervisor and is no longer seeded, but
+  // the legacy role is still accepted by the API. These routing fixtures create
+  // legacy Requestor accounts to ensure existing requestor-owned behaviour keeps
+  // working, so make sure the role row exists in the test database.
+  const [[existingRequestorRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'requestor' LIMIT 1");
+  let requestorRoleId = existingRequestorRole?.id;
+  if (!requestorRoleId) {
+    const [inserted] = await pool.execute(
+      "INSERT INTO roles (slug, name, description) VALUES ('requestor', 'Requester', 'Legacy requester role used by routing QA fixtures.')"
+    );
+    requestorRoleId = Number(inserted.insertId);
+    createdLegacyRequestorRole = true;
+  }
+  // Give the legacy fixture role the same permissions as a Supervisor so the
+  // legacy requestor-owned endpoints keep working in the test environment.
+  await pool.execute(
+    `INSERT IGNORE INTO role_permissions (role_id, permission_id, granted_by)
+     SELECT ?, rp.permission_id, rp.granted_by
+       FROM role_permissions rp
+       JOIN roles supervisor ON supervisor.id = rp.role_id
+      WHERE supervisor.slug = 'supervisor'`,
+    [requestorRoleId]
+  );
   server = app.listen(await freePort());
   await new Promise((resolve) => server.once('listening', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}/api`;
@@ -351,6 +375,12 @@ after(async () => {
   }
   if (departmentIds.length) {
     await pool.execute(`DELETE FROM departments WHERE id IN (${departmentIds.map(() => '?').join(',')})`, departmentIds);
+  }
+  if (createdLegacyRequestorRole) {
+    await pool.execute(
+      "DELETE rp FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.slug = 'requestor'"
+    );
+    await pool.execute("DELETE FROM roles WHERE slug = 'requestor'");
   }
   } finally {
     await pool.end();
@@ -495,6 +525,58 @@ test('Scenario D - routing is restricted to an active Supervisor of the request 
   assert.equal(unchanged.status, REQUISITION_STATUS.PENDING);
   assert.equal(unchanged.routedAt, null);
   assert.equal(unchanged.routing.lines.length, 0);
+});
+
+test('Scenario E - a Supervisor creates a request, forwards it to the HOD, and the HOD can open it', async () => {
+  const item = await createItem(`QA supervisor self request ${Date.now()}`, 12, department.id);
+  const created = await request('/portal/requester/requisitions', {
+    method: 'POST',
+    user: supervisor,
+    body: {
+      action: 'submit',
+      title: 'Supervisor self-service request',
+      location: 'QA store',
+      justification: 'The Reviewer creates and forwards their own request.',
+      budgetCode: 'RT-self',
+      items: [{ itemName: item.name, description: 'Self-service line', quantity: 2, unit: 'unit', estimatedUnitCost: 10 }]
+    }
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  requisitionIds.push(created.data.id);
+  assert.equal(created.data.status, REQUISITION_STATUS.PENDING);
+
+  const [assigned] = await pool.execute(
+    'SELECT supervisor_id FROM requisitions WHERE id = ?',
+    [created.data.id]
+  );
+  assert.equal(Number(assigned[0].supervisor_id), Number(supervisor.id),
+    'the Supervisor who created the request must be its reviewer');
+
+  // The requester detail endpoint must include routing stock for Supervisor
+  // callers so the same My Requests view can render the forwarding controls.
+  const requesterDetail = await request(`/portal/requester/requisitions/${created.data.id}`, { user: supervisor });
+  assert.equal(requesterDetail.status, 200, JSON.stringify(requesterDetail.data));
+  assert.equal(requesterDetail.data.requisition.routingStock.length, 1);
+
+  const routed = await route(created.data.id, 'Head of Department');
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  assert.equal(routed.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
+
+  const [forwarded] = await pool.execute(
+    'SELECT forwarded_to_hod_at, hod_id FROM requisitions WHERE id = ?',
+    [created.data.id]
+  );
+  assert.ok(forwarded[0].forwarded_to_hod_at, 'forwarding to the HOD must be timestamped');
+  assert.equal(Number(forwarded[0].hod_id), Number(hod.id));
+
+  const hodList = await request(`/portal/hod/requisitions?search=${encodeURIComponent(created.data.reference)}`, { user: hod });
+  assert.equal(hodList.status, 200, JSON.stringify(hodList.data));
+  const listed = hodList.data.requisitions.find((row) => Number(row.id) === Number(created.data.id));
+  assert.ok(listed, 'the HOD must see the request forwarded by the Supervisor');
+
+  const hodDetail = await request(`/portal/hod/requisitions/${created.data.id}`, { user: hod });
+  assert.equal(hodDetail.status, 200, JSON.stringify(hodDetail.data));
+  assert.equal(Number(hodDetail.data.requisition.requesterId), Number(supervisor.id));
 });
 
 test('QA A - routed requests reach the Stock Keeper before physical issue', async () => {

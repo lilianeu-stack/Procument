@@ -74,18 +74,15 @@ export default function Sidebar({ user, page, counts = {}, open, collapsed, onNa
       .map((name) => ({ name, icon: pageIcons[name] || LayoutDashboard }))
   })).filter((group) => group.links.length);
   const isMultiRole = rolesForUser(user).length > 1;
+  // A user with several roles gets the same combined, permission-filtered menu
+  // in every portal shell: one Dashboard entry, one copy of each shared page,
+  // and the same order whichever layout is active.
+  const knownIcons = new Map(groups.flatMap((group) => group.links.map((link) => [link.name, link.icon])));
   const navigationGroups = isMultiRole
-    ? [{
-        section: 'WORKSPACE',
-        links: [...groups.flatMap((group) => group.links), ...additionalGroups.flatMap((group) => group.links)]
-          .filter(({ name }, index, links) =>
-            name !== 'Overview'
-            && !['Supervisor Dashboard', 'Requester Dashboard', 'Finance Dashboard', 'HOD Dashboard', 'Petty Cash Dashboard'].includes(name)
-            && canAccessPage(user, name)
-            && links.findIndex((link) => link.name === name) === index
-          )
-          .concat(canAccessPage(user, 'Dashboard') ? [{ name: 'Dashboard', icon: LayoutDashboard }] : [])
-      }]
+    ? workspacePageGroupsForUser(user).map((group) => ({
+        section: group.section,
+        links: group.pages.map((name) => ({ name, icon: knownIcons.get(name) || pageIcons[name] || LayoutDashboard }))
+      }))
     : [...groups, ...additionalGroups];
 
   return <>

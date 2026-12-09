@@ -370,7 +370,7 @@ const EXPORT_DEFINITIONS = {
       ORDER BY cm.last_name, cm.first_name`
   },
   supervisorRequesters: {
-    label: 'Department Requesters',
+    label: 'Department Users',
     role: 'supervisor',
     dateFields: { created: 'u.created_at' },
     defaultField: 'created',
@@ -383,12 +383,12 @@ const EXPORT_DEFINITIONS = {
     ],
     sortable: { name: 'u.name', email: 'u.email', status: 'u.active' },
     sql: `
-      SELECT u.name AS Requester, u.email AS Email, COALESCE(u.phone, '—') AS Phone,
+      SELECT u.name AS User, u.email AS Email, COALESCE(u.phone, '—') AS Phone,
         IF(u.active, 'Active', 'Inactive') AS Status,
         (SELECT COUNT(*) FROM requisitions r WHERE r.requester_id = u.id) AS Requests,
         u.created_at AS 'Created at'
       FROM users u
-      WHERE u.role = 'requestor' AND u.active = TRUE {{dateFilter}}
+      WHERE u.active = TRUE {{dateFilter}}
       ORDER BY u.name`
   },
   supervisorStock: {
@@ -445,7 +445,7 @@ const EXPORT_DEFINITIONS = {
         SELECT requester_id, COUNT(*) AS stockIssues FROM inventory_movements
         WHERE movement_type = 'Issue' AND direction = 'Out' GROUP BY requester_id
       ) issueSummary ON issueSummary.requester_id = u.id
-      WHERE u.role = 'requestor' {{dateFilter}}
+      WHERE u.role IN ('supervisor', 'requestor') {{dateFilter}}
       ORDER BY u.name`
   },
   stockkeeperItems: {
@@ -1116,7 +1116,10 @@ export async function fetchRecord(type, id, user) {
     throw error;
   }
   if (type === 'requisition' && !roles.has('admin')) {
-    let allowed = roles.has('requestor') && Number(row.requesterId) === Number(user.id);
+    // A Supervisor now creates their own requests, so their own record is always
+    // in scope in addition to their Department's records.
+    let allowed = ['requestor', 'supervisor'].some((role) => roles.has(role))
+      && Number(row.requesterId) === Number(user.id);
     if (roles.has('supervisor')) {
       const allowedDepartment = row.supervisorDepartmentId ?? row.requesterDepartmentId;
       allowed ||= Number(user.departmentId) === Number(allowedDepartment);
@@ -1970,8 +1973,8 @@ export async function fetchPortalRequisitions(query, user) {
       error.status = 403;
       throw error;
     }
-    scopes.push('r.department_id = ?');
-    params.push(account.department_id);
+    scopes.push('(r.department_id = ? OR r.requester_id = ?)');
+    params.push(account.department_id, user.id);
   }
   where.push(`(${scopes.join(' OR ')})`);
 

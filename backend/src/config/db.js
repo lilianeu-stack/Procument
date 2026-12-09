@@ -623,7 +623,7 @@ export async function applySchemaMigrations() {
   }
 
   const enumUpdates = [
-    { table: 'users', column: 'role', values: USER_ROLES, required: "'storekeeper'", definition: `ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'requestor'` },
+    { table: 'users', column: 'role', values: USER_ROLES, required: "'storekeeper'", definition: `ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'supervisor'` },
     { table: 'requisitions', column: 'status', values: REQUISITION_STATUSES, required: "'Awaiting Stock Issue'", definition: `ENUM(${REQUISITION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
     { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }

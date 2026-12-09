@@ -182,7 +182,6 @@ test('one notification page is reachable and actionable in every authenticated p
   const countProps = app.match(/counts=\{sidebarCounts\}/g) || [];
   assert.ok(countProps.length >= 3, 'admin, supervisor, requester and stock keeper must pass counts');
   assert.ok(app.includes('portal="stockkeeper"'));
-  assert.ok(app.includes('portal="requester"'));
   assert.ok(app.includes('portal="supervisor"'));
 });
 

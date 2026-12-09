@@ -110,6 +110,8 @@ export default function PageContent({
       onGetRoles={actions.onGetRbacRoles}
       onGetPermissions={actions.onGetRbacPermissions}
       onUpdateUserRoles={actions.onUpdateUserRoles}
+      onUpdateUserPermissions={actions.onUpdateUserPermissions}
+      onRefresh={actions.onRefresh}
       onUpdateRolePermissions={actions.onUpdateRolePermissions}
       onCreateRole={actions.onCreateRbacRole}
       onUpdateRole={actions.onUpdateRbacRole}

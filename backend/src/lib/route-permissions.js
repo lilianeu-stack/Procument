@@ -46,10 +46,13 @@ export function permissionsForApiRequest(method, requestPath) {
     return [actionForMethod(verb, has('Message', 'own'), permission('create', 'Message', 'own'))];
   }
   if (isPath(path, '/notifications')) {
-    if (/\/read(?:\/|$)/.test(path) || path.includes('read-module') || path.includes('read-all')) {
-      return [has('Notification', 'own')];
-    }
-    return [actionForMethod(verb, has('Notification', 'own'), manage('Notification'))];
+    // Every notification route is scoped to the signed-in user's own rows (or a
+    // broadcast they may see): listing, recording a client-side failure, marking
+    // read, and dismissing all address the caller's own account. They therefore
+    // share the same self-service grant instead of requiring Notification
+    // management, which only administrators/petty cash held and caused 403s for
+    // every other role.
+    return [has('Notification', 'own')];
   }
 
   if (isPath(path, '/portal/requester')) {

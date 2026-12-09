@@ -127,6 +127,9 @@ export function NotificationProvider({ children }) {
           });
         } catch (error) {
           if (error.status === 401) break;
+          // A role without notification access can never persist this notice.
+          // Dropping it avoids an endless 403 retry loop on every successful call.
+          if (error.status === 403) continue;
           remaining.push(item);
         }
       }
@@ -145,7 +148,7 @@ export function NotificationProvider({ children }) {
         suppressGlobalError: true
       });
     } catch (error) {
-      if (error.status === 401) return;
+      if (error.status === 401 || error.status === 403) return;
       const queue = readQueue();
       const duplicate = queue.some((item) => item.dedupeKey && item.dedupeKey === payload.dedupeKey);
       if (!duplicate) queue.push(payload);

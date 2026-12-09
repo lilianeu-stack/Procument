@@ -14,7 +14,7 @@ import { currency, dateTimeLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { filesToAttachments } from '../../utils/attachments.js';
 import {
-  isDraft, isInformationRequired, isPendingApproval
+  isDraft, isInformationRequired, isPendingApproval, isReturnedByHod
 } from '../../utils/status.js';
 
 function DetailSection({ title, children }) {
@@ -25,7 +25,7 @@ function DetailSection({ title, children }) {
 }
 
 export default function RequestDetail({
-  requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit
+  requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit, user = null
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -46,9 +46,13 @@ export default function RequestDetail({
   if (!requisition) return null;
   const isSupervisor = portal === 'supervisor';
   const status = requisition.status;
+  const needsResponse = isInformationRequired(status) || isReturnedByHod(status);
   const requestedAt = requisition.submittedAt || requisition.createdAt;
   const displayReference = requisitionDisplayReference(requisition);
   const otherUserId = isSupervisor ? requisition.requesterId : requisition.supervisorId;
+  // A Supervisor may be the requester of their own request (the Requester role
+  // was merged into Supervisor), so never offer to message yourself.
+  const canMessageOther = otherUserId != null && Number(otherUserId) !== Number(user?.id);
   const items = requisition.items || [];
   const total = items.length
     ? items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.estimatedUnitCost), 0)
@@ -145,7 +149,7 @@ export default function RequestDetail({
         {requisition.informationResponse && <p className="mt-2 rounded-lg bg-white p-3 text-xs leading-5 text-black">
           <strong>Your response:</strong> {requisition.informationResponse}
         </p>}
-        {otherUserId && onMessage && <button type="button" onClick={() => onMessage(otherUserId, requisition.id)}
+        {canMessageOther && onMessage && <button type="button" onClick={() => onMessage(otherUserId, requisition.id)}
           className={`${secondaryButtonClass('mt-4')}`}>
           <MessageSquare size={14} />Message {isSupervisor ? 'Requester' : 'Supervisor'}
         </button>}
@@ -190,21 +194,21 @@ export default function RequestDetail({
       </DetailSection>
     </div>
 
-    {!isSupervisor && (isDraft(status) || isInformationRequired(status)) && <DetailSection title={isDraft(status) ? 'Submit this request' : 'Respond and resubmit'}>
+    {!isSupervisor && (isDraft(status) || needsResponse) && <DetailSection title={isDraft(status) ? 'Submit this request' : 'Respond and resubmit'}>
       <div className="space-y-4">
-        {isInformationRequired(status) && <label className="block text-xs font-bold">
-          Response to your Supervisor
+        {needsResponse && <label className="block text-xs font-bold">
+          {isReturnedByHod(status) ? 'Response to the Head of Department' : 'Response to your Supervisor'}
           <textarea rows="3" required value={response} onChange={(event) => setResponse(event.target.value)}
             placeholder="Explain how you addressed the requested information…" className="field h-auto py-2" />
         </label>}
         <AttachmentPicker files={files} onChange={setFiles} error={error && error.includes('attachment') ? error : ''} />
-        <button type="button" disabled={busy || (isInformationRequired(status) && !response.trim())}
+        <button type="button" disabled={busy || (needsResponse && !response.trim())}
           onClick={() => run(async () => {
             const attachments = files.length ? await filesToAttachments(files) : undefined;
             return isDraft(status)
               ? portalApi.submitRequesterRequest(requisition.id, { attachments })
               : portalApi.resubmitRequesterRequest(requisition.id, { response: response.trim(), attachments });
-          }, 'Request submitted to your Supervisor.')} className={primaryButtonClass()}>
+          }, isDraft(status) ? 'Request submitted to your Supervisor.' : 'Request resubmitted.')} className={primaryButtonClass()}>
           <Send size={14} />{busy ? 'Submitting…' : isDraft(status) ? 'Submit to Supervisor' : 'Resubmit request'}
         </button>
         <p className="text-[10px] text-black">Attachments selected above are included when you submit or resubmit.</p>

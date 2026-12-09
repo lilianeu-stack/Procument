@@ -1,7 +1,6 @@
 export const roles = [
   ['admin', 'Administrator', 'Full access to system administration and configuration.'],
-  ['supervisor', 'Reviewer (Supervisor)', 'Reviews requests for an assigned department.'],
-  ['requestor', 'Requester', 'Creates and tracks requests for their own department.'],
+  ['supervisor', 'Reviewer (Supervisor)', 'Creates and reviews requests for an assigned department.'],
   ['approver', 'Approver', 'Reviews and approves department requisitions.'],
   ['procurement', 'Procurement', 'Manages procurement workflows and supplier quotations.'],
   ['storekeeper', 'Storekeeper', 'Manages inventory, goods receipts, and stock issues.'],

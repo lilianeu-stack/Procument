@@ -234,7 +234,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           </label>
           <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black sm:col-span-1">
             <Info size={14} className="mb-1 text-black" />
-            Drafts stay with you until submitted. Once submitted, your Department Supervisor receives the request for approval.
+            Drafts stay with you until submitted. Once submitted, the request moves to your review queue so you can forward it to the Head of Department (Approver) or the Stock Keeper.
           </div>
         </div>
       </PageCard>
@@ -337,7 +337,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
             <Save size={14} />{busy === 'draft' ? 'Saving…' : editingId ? 'Save changes' : 'Save draft'}
           </button>
           <button type="button" disabled={Boolean(busy)} onClick={() => save('submit')} className={primaryButtonClass()}>
-            <Send size={14} />{busy === 'submit' ? 'Submitting…' : 'Submit for approval'}
+            <Send size={14} />{busy === 'submit' ? 'Submitting…' : 'Submit request'}
           </button>
         </div>
       </div>

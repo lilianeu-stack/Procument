@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, Wallet, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
+import { canAccessPage } from '../../utils/access.js';
 import { EmptyState, ErrorState, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
 
 const PORTAL_LABELS = {
@@ -347,6 +348,9 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           ['Partially paid', stats.partiallyPaid, 'Instructions with remaining balances', 'Instructions'],
           ['Completed', stats.completed, 'Payments with saved proof', 'Payment Records']
         ];
+    // Cards and quick actions only lead to pages the user's permissions open.
+    const visibleCards = cards.filter(([, , , target]) => canAccessPage(user, target));
+    const workQueuePage = finance ? 'Payment Requests' : hod ? 'Requests from Supervisors' : 'Instructions';
     return <div className="space-y-6">
       <section className="rounded-2xl border border-brand bg-white p-6 text-black">
         <div className="flex items-start gap-4">
@@ -360,18 +364,18 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                   'Accept authorized payment instructions, record actual disbursements, and retain payment proof.'}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <button type="button" onClick={() => navigate(finance ? 'Payment Requests' : hod ? 'Requests from Supervisors' : 'Instructions')} className={primaryButtonClass()}>
+              {canAccessPage(user, workQueuePage) && <button type="button" onClick={() => navigate(workQueuePage)} className={primaryButtonClass()}>
                 Open work queue <ArrowRight size={14} />
-              </button>
-              <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
+              </button>}
+              {canAccessPage(user, 'Messages') && <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
                 <MessageSquare size={14} /> Messages
-              </button>
+              </button>}
             </div>
           </div>
         </div>
       </section>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(([label, value, note, target]) => <Stat key={label} label={label} value={value} note={note} onClick={() => navigate(target)} />)}
+        {visibleCards.map(([label, value, note, target]) => <Stat key={label} label={label} value={value} note={note} onClick={() => navigate(target)} />)}
       </div>
       {error && <ErrorState message={error} />}
     </div>;

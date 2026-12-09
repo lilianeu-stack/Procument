@@ -7,30 +7,36 @@ export default function PortalSidebarFrame({
   accent, groups, user, page, counts = {}, open, collapsed,
   onNavigate, onClose, onToggleCollapse
 }) {
+  // A single-role portal shows exactly the links its sidebar lists, filtered by
+  // the user's effective permissions. Pages the sidebar leaves out on purpose
+  // (review queues, department administration) stay reachable from dashboard
+  // cards and notification links, but are never appended to the menu.
   const permittedGroups = groups.map((group) => ({
     ...group,
     links: group.links.filter((link) => canAccessPage(user, link.name))
-  }));
-  const existingPages = new Set(permittedGroups.flatMap((group) => group.links.map((link) => link.name)));
-  const additionalGroups = workspacePageGroupsForUser(user).map((group) => ({
-    section: group.section,
-    links: group.pages
-      .filter((name) => !existingPages.has(name))
-      .map((name) => ({ name, icon: LayoutDashboard }))
   })).filter((group) => group.links.length);
   const isMultiRole = rolesForUser(user).length > 1;
+  // A user with several roles gets one combined, permission-filtered menu. The
+  // page list is already unique, ordered and contains a single Dashboard, so we
+  // do not merge the individual portal menus on top of it (that caused the
+  // Dashboard to appear twice and the order to change between portals).
+  const knownLinks = new Map();
+  for (const group of groups) {
+    for (const link of group.links) {
+      if (!knownLinks.has(link.name)) knownLinks.set(link.name, link);
+    }
+  }
   const navigationGroups = isMultiRole
-    ? [{
-        section: 'WORKSPACE',
-        links: [...permittedGroups.flatMap((group) => group.links), ...additionalGroups.flatMap((group) => group.links)]
-          .filter(({ name }, index, links) =>
-            !['Supervisor Dashboard', 'Requester Dashboard', 'Finance Dashboard', 'HOD Dashboard', 'Petty Cash Dashboard'].includes(name)
-            && canAccessPage(user, name)
-            && links.findIndex((link) => link.name === name) === index
-          )
-          .concat(canAccessPage(user, 'Dashboard') ? [{ name: 'Dashboard', icon: LayoutDashboard }] : [])
-      }]
-    : [...permittedGroups, ...additionalGroups];
+    ? workspacePageGroupsForUser(user).map((group) => ({
+        section: group.section,
+        links: group.pages
+          .filter((name) => canAccessPage(user, name))
+          .map((name) => {
+            const known = knownLinks.get(name);
+            return { name, icon: known?.icon || LayoutDashboard, label: known?.label };
+          })
+      }))
+    : permittedGroups;
 
   return <>
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-brand pb-4 pt-5 shadow-dashboard transition-transform ${accent.aside} ${collapsed ? 'px-4 lg:w-20 lg:px-2' : 'px-4'} lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>

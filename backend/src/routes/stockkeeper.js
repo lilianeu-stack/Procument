@@ -200,7 +200,7 @@ async function notifyStockIssueCompletion(connection, request, lines, {
   ].filter(Boolean).join('\n');
   const supervisorLink = `#/supervisor/Approvals?request=${request.requisitionId}&issuance=${encodeURIComponent(referenceNo)}`;
   const procurementLink = `#/admin/Stock%20movements?reference=${encodeURIComponent(referenceNo)}`;
-  const requestorLink = `#/requester/My%20Procurement%20Requests?request=${request.requisitionId}&issuance=${encodeURIComponent(referenceNo)}`;
+  const requestorLink = `#/supervisor/My%20Procurement%20Requests?request=${request.requisitionId}&issuance=${encodeURIComponent(referenceNo)}`;
   const [recipients] = await connection.execute(
     `SELECT id, role FROM users
       WHERE active = TRUE AND (
@@ -671,7 +671,7 @@ router.get('/summary', async (req, res, next) => {
       `SELECT d.id, d.name, d.description,
           (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id) AS userCount,
           (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id
-            AND u.role = 'requestor' AND u.active = TRUE) AS requesterCount
+            AND u.active = TRUE) AS requesterCount
        FROM departments d WHERE d.id = ?`,
       [req.user.departmentId]
     ) : [[null]];
@@ -2541,7 +2541,7 @@ router.get('/requesters', async (req, res, next) => {
     return res.status(400).json({ message: 'Account status must be active or inactive.' });
   }
 
-  const filters = ["u.role = 'requestor'"];
+  const filters = ["u.role IN ('supervisor', 'requestor')"];
   const parameters = [];
   if (search) {
     filters.push('(u.name LIKE ? OR u.email LIKE ? OR u.phone LIKE ? OR d.name LIKE ?)');
@@ -2562,7 +2562,7 @@ router.get('/requesters', async (req, res, next) => {
           COALESCE(SUM(u.active = FALSE), 0) AS inactiveRequesters,
           COUNT(DISTINCT CASE WHEN d.id IS NOT NULL THEN d.id END) AS departments
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
-       WHERE u.role = 'requestor'`
+       WHERE u.role IN ('supervisor', 'requestor')`
     );
     const [[countRow]] = await pool.execute(
       `SELECT COUNT(*) AS total
@@ -2594,7 +2594,7 @@ router.get('/requesters', async (req, res, next) => {
     const [departments] = await pool.execute(
       `SELECT d.id, d.name FROM departments d
        WHERE EXISTS (
-         SELECT 1 FROM users u WHERE u.role = 'requestor' AND u.department_id = d.id
+         SELECT 1 FROM users u WHERE u.role IN ('supervisor', 'requestor') AND u.department_id = d.id
        )
        ORDER BY d.name`
     );
@@ -2629,7 +2629,7 @@ router.get('/requesters/:id', async (req, res, next) => {
            AND candidate.department_id = u.department_id
          ORDER BY candidate.id LIMIT 1
        )
-       WHERE u.id = ? AND u.role = 'requestor'
+       WHERE u.id = ? AND u.role IN ('supervisor', 'requestor')
        LIMIT 1`,
       [requesterId]
     );
@@ -2686,7 +2686,7 @@ router.get('/requesters/:id/history', async (req, res, next) => {
       `SELECT u.id, u.name, u.email, u.phone, u.active,
           u.department_id AS departmentId, d.name AS department
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
-       WHERE u.id = ? AND u.role = 'requestor' LIMIT 1`,
+       WHERE u.id = ? AND u.role IN ('supervisor', 'requestor') LIMIT 1`,
       [requesterId]
     );
     if (!requester) return res.status(404).json({ message: 'Requester not found.' });

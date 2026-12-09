@@ -8,7 +8,7 @@ import {
   EmptyState, ErrorState, LoadingState, TableScroll, TextLink, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel } from '../../utils/format.js';
-import { roleLabel } from '../../utils/access.js';
+import { canAccessPage, roleLabel } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
 function WorkspaceStatCard({ label, value, note, icon: Icon, page, onClick, accent = 'emerald' }) {
@@ -72,7 +72,7 @@ function Hero({ portal, user, departmentName }) {
         </h2>
         <p className="mt-2 max-w-xl text-sm leading-6 text-black">
           {isSupervisor
-            ? 'Review Department requests, guide your Requesters and keep an eye on stock — all from one workspace.'
+            ? 'Review Department requests, work with your Department and keep an eye on stock — all from one workspace.'
             : 'Create purchase requests, follow their progress and stay connected with your Department Supervisor.'}
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] font-semibold text-black">
@@ -102,7 +102,7 @@ export default function RoleBasedDashboard({
   const messagesPage = isSupervisor ? 'Department Messages' : 'Messages';
 
   const cards = isSupervisor ? [
-    { label: 'Requesters', value: stats.requesters ?? department.requesterCount ?? '—', note: 'Active in your Department', icon: UsersRound, tone: 'emerald', page: 'Requesters' },
+    { label: 'Department users', value: stats.requesters ?? department.requesterCount ?? '—', note: 'Active in your Department', icon: UsersRound, tone: 'emerald', page: 'Department Users' },
     { label: 'Submitted', value: stats.submitted ?? '—', note: 'Requests submitted', icon: ClipboardList, tone: 'blue', page: requestsPage },
     { label: 'Pending review', value: stats.pending ?? '—', note: 'Awaiting your routing action', icon: ClipboardCheck, tone: 'amber', page: 'Approvals' },
     { label: 'HOD approved', value: stats.approved ?? '—', note: 'Approved by the Head of Department', icon: CheckCircle2, tone: 'indigo', page: requestsPage },
@@ -121,10 +121,14 @@ export default function RoleBasedDashboard({
     { label: 'Unread notices', value: unreadNotifications, note: 'Notifications', icon: Bell, tone: 'emerald', page: 'Notifications' }
   ];
 
+  // A card is only offered when the user's effective permissions open the page
+  // it leads to; otherwise it would navigate straight to an access-denied view.
+  const visibleCards = cards.filter((card) => canAccessPage(user, card.page));
+
   // Supervisor overview is intentionally cards-only: no hero, tables, notice
   // list or footer beneath the metrics.
   if (isSupervisor) return <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-    {cards.map((card) => <WorkspaceStatCard
+    {visibleCards.map((card) => <WorkspaceStatCard
       key={card.label}
       {...card}
       accent={card.tone}
@@ -148,7 +152,7 @@ export default function RoleBasedDashboard({
         <span className="text-[10px] font-semibold uppercase tracking-wide text-black">Select a card to view details</span>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map((card) => <WorkspaceStatCard
+        {visibleCards.map((card) => <WorkspaceStatCard
           key={card.label}
           {...card}
           accent={card.tone}
@@ -163,15 +167,15 @@ export default function RoleBasedDashboard({
         <div className="mt-0.5 text-[11px] text-black">Create and manage your purchasing activity.</div>
       </div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={() => onNavigate('Create Purchase Request')} className={primaryButtonClass()}>
+        {canAccessPage(user, 'Create Purchase Request') && <button type="button" onClick={() => onNavigate('Create Purchase Request')} className={primaryButtonClass()}>
           <Plus size={14} />Create purchase request
-        </button>
-        <button type="button" onClick={() => onNavigate('My Request History')} className={secondaryButtonClass()}>
+        </button>}
+        {canAccessPage(user, 'My Request History') && <button type="button" onClick={() => onNavigate('My Request History')} className={secondaryButtonClass()}>
           <History size={14} />View history
-        </button>
-        <button type="button" onClick={() => onNavigate(messagesPage)} className={secondaryButtonClass()}>
+        </button>}
+        {canAccessPage(user, messagesPage) && <button type="button" onClick={() => onNavigate(messagesPage)} className={secondaryButtonClass()}>
           <MessageSquare size={14} />Messages{unreadMessages > 0 ? ` (${unreadMessages})` : ''}
-        </button>
+        </button>}
       </div>
     </section>}
 

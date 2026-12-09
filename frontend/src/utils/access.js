@@ -45,15 +45,35 @@ export const SUPERVISOR_PAGES = [
   'Supervisor Dashboard',
   'Department Overview',
   'My Department',
-  'Requesters',
+  'Department Users',
   'Procurement Requests',
   'Approvals',
+  // The Requester role was merged into Supervisor: Supervisors now create and
+  // track their own procurement requests on the same portal.
+  'My Procurement Requests',
+  'Create Purchase Request',
+  'My Request History',
   'Stock Overview',
   'Department Messages',
   'Notifications',
   PROFILE_PAGE
 ];
 
+// The Reviewer sidebar deliberately shows a reduced set of pages. The other
+// Supervisor pages remain authorized (they are still reachable from dashboard
+// cards, request links and notifications) but are not navigation entries.
+export const SUPERVISOR_NAV_PAGES = [
+  'Supervisor Dashboard',
+  'My Procurement Requests',
+  'My Request History',
+  'Stock Overview',
+  'Notifications',
+  PROFILE_PAGE
+];
+
+// Legacy Requester page names. The portal is gone (its role is merged into
+// Supervisor), but these names stay so old bookmarks and notification links can
+// still be recognised and redirected.
 export const REQUESTER_PAGES = [
   'Requester Dashboard',
   'My Procurement Requests',
@@ -122,6 +142,16 @@ const ADMIN_HIDDEN_PAGES = new Set([
 // kept as the canonical page so existing links and notifications keep working.
 export const SUPERVISOR_INCOMING_PAGE = 'Incoming Requests';
 
+// Pages that are reachable from inside a portal (a dashboard card, a document
+// view, a notification link) but are never listed in a navigation menu. The
+// portal sidebars list their pages explicitly; the workspace groups below must
+// not add these back for any role.
+export const NAVIGATION_HIDDEN_PAGES = new Set([
+  PROCUREMENT_PROCESSING_PAGE,
+  'Department Overview',
+  'Department Users'
+]);
+
 export const PROCUREMENT_PAGES = [
   'Overview',
   RECEIVED_REQUESTS_PAGE,
@@ -151,6 +181,10 @@ const PAGE_ALIASES = {
   'Requests to Issue': 'Requests from Supervisors',
   'List of Requesters': 'Requests from Supervisors',
   'Notification': 'Notifications',
+  // The Requester role was merged into Supervisor. Old Requester dashboards and
+  // page names now resolve to the equivalent Supervisor page.
+  'Requester Dashboard': 'Supervisor Dashboard',
+  Requesters: 'Department Users',
   // Existing bookmarks/links continue to open the unified Profile page.
   'My Profile': PROFILE_PAGE
 };
@@ -191,8 +225,9 @@ export function portalForRole(role) {
     return PORTALS.ADMIN;
   }
   if (role === 'supervisor') return PORTALS.SUPERVISOR;
-  // The database still stores the established `requestor` value.
-  if (role === 'requestor') return PORTALS.REQUESTER;
+  // The Requester role was merged into Supervisor; legacy `requestor` accounts
+  // therefore open the Supervisor portal.
+  if (role === 'requestor') return PORTALS.SUPERVISOR;
   if (role === 'storekeeper') return PORTALS.STOCKKEEPER;
   if (role === 'finance') return PORTALS.FINANCE;
   if (role === 'approver') return PORTALS.HOD;
@@ -233,6 +268,14 @@ export function defaultPageForRole(role) {
 // The public pricing link is authorized by its token, never by a staff role.
 const SUPPLIER_PRICING_PAGE_NAMES = new Set(SUPPLIER_PRICING_PAGES.flatMap((page) => [page, page.toLowerCase()]));
 
+// Pages below belong to another role's portal. The Administrator shell may
+// still own shared pages such as Messages and Notifications, which are also
+// listed by the department portals.
+const OTHER_PORTAL_PAGES = new Set([
+  ...SUPERVISOR_PAGES, ...REQUESTER_PAGES, ...STOCKKEEPER_PAGES,
+  ...FINANCE_PAGES, ...HOD_PAGES, ...PETTY_CASH_PAGES
+]);
+
 const PAGE_PERMISSIONS = {
   Overview: [
     ['manage', 'PurchaseOrder'], ['manage', 'Supplier'], ['manage', 'Inventory']
@@ -264,6 +307,7 @@ const PAGE_PERMISSIONS = {
   'Supervisor Dashboard': [['review', 'Requisition']],
   'Department Overview': [['read', 'DepartmentUser']],
   'My Department': [['read', 'DepartmentUser'], ['read', 'Requisition']],
+  'Department Users': [['read', 'DepartmentUser']],
   Requesters: [['read', 'DepartmentUser']],
   'Procurement Requests': [['review', 'Requisition']],
   'Stock Overview': [['read', 'Inventory']],
@@ -286,7 +330,7 @@ const PAGE_PERMISSIONS = {
   Invoices: [['read', 'Invoice']]
 };
 
-const ROLE_DASHBOARD_PAGES = [
+export const ROLE_DASHBOARD_PAGES = [
   'Overview',
   'Supervisor Dashboard',
   'Requester Dashboard',
@@ -306,8 +350,7 @@ const WORKSPACE_PAGE_GROUPS = [
   },
   { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Store requests'] },
   { section: 'ADMINISTRATION', pages: ['Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE] },
-  { section: 'SUPERVISOR', pages: SUPERVISOR_PAGES },
-  { section: 'REQUESTER', pages: REQUESTER_PAGES },
+  { section: 'SUPERVISOR', pages: SUPERVISOR_NAV_PAGES },
   { section: 'STOCK KEEPER', pages: STOCKKEEPER_PAGES },
   { section: 'FINANCE', pages: FINANCE_PAGES },
   { section: 'APPROVER', pages: HOD_PAGES },
@@ -333,7 +376,6 @@ export function portalForPage(user, page, currentPortal = null) {
   }
   const pageGroups = [
     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
-    [PORTALS.REQUESTER, REQUESTER_PAGES],
     [PORTALS.STOCKKEEPER, STOCKKEEPER_PAGES],
     [PORTALS.FINANCE, FINANCE_PAGES],
     [PORTALS.HOD, HOD_PAGES],
@@ -361,7 +403,7 @@ function actionIsAllowed(granted, requested) {
 }
 
 function hasPagePermission(user, requirements) {
-  if (!Array.isArray(user.permissions)) return false;
+  if (!Array.isArray(user?.permissions)) return false;
   return requirements.some(([action, subject, scope = 'all']) =>
     canAccessPermission(user, action, subject, scope)
   );
@@ -376,6 +418,8 @@ export function canAccessPermission(user, action, subject, scope = 'all') {
 }
 
 export function canAccessPage(roleOrUser, page) {
+  // Before /auth/me resolves there is no session, so no staff page may open.
+  if (!roleOrUser) return false;
   const user = roleOrUser && typeof roleOrUser === 'object' ? roleOrUser : null;
   const role = user ? user.role : roleOrUser;
   const target = canonicalPage(page);
@@ -391,16 +435,16 @@ export function canAccessPage(roleOrUser, page) {
     if (SUPPLIER_PRICING_PAGE_NAMES.has(target)
       || target === 'Response' || target === 'Review' || target === 'Quote'
       || target === 'Approval') return false;
-    const permissionRequirements = PAGE_PERMISSIONS[target];
-    const permissionGranted = permissionRequirements
-      ? hasPagePermission(user, permissionRequirements)
-      : false;
+    // A page belongs to the workspace of the roles assigned to this user. The
+    // effective permissions then decide whether the page's feature is usable.
+    // Permissions never add pages from an unrelated portal: for example,
+    // "Read Inventory" lets a Reviewer open the Stock Overview page their role
+    // owns, but it must not surface Stock Keeper or Procurement inventory pages.
     const roleGranted = assignedRoles.some((assignedRole) => {
       const portal = portalForRole(assignedRole);
       if (assignedRole === 'admin') {
         return !ADMIN_HIDDEN_PAGES.has(target)
-          && ![...SUPERVISOR_PAGES, ...REQUESTER_PAGES, ...STOCKKEEPER_PAGES,
-            ...FINANCE_PAGES, ...HOD_PAGES, ...PETTY_CASH_PAGES].includes(target);
+          && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
       if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications'].includes(target);
@@ -413,8 +457,9 @@ export function canAccessPage(roleOrUser, page) {
       if (portal === PORTALS.PETTY_CASH) return PETTY_CASH_PAGES.includes(target);
       return false;
     });
-    if (permissionRequirements && !permissionGranted) return false;
-    return roleGranted || permissionGranted;
+    if (!roleGranted) return false;
+    const permissionRequirements = PAGE_PERMISSIONS[target];
+    return !permissionRequirements || hasPagePermission(user, permissionRequirements);
   }
   // The response form is public and token-gated; it has no staff role.
   if (role === PORTALS.RESPONSE) return RESPONSE_PAGES.includes(target);
@@ -476,6 +521,27 @@ export function canAccessPage(roleOrUser, page) {
   return !allowedRoles || allowedRoles.includes(role);
 }
 
+// A user with several roles has exactly one dashboard: the combined Dashboard.
+// Any older link to a single role's dashboard resolves to that one page.
+export function resolvePageForUser(user, page) {
+  let target = canonicalPage(page);
+  const roles = rolesForUser(user);
+  // Legacy Requester bookmarks pointed at `#/requester/Messages`. The Requester
+  // portal is now the Supervisor portal, where messaging is the
+  // "Department Messages" page. Only redirect when the user has no other role
+  // that owns the shared "Messages" page (Administrator side).
+  if (target === 'Messages' && roles.includes('supervisor')
+    && !roles.some((role) => ['admin', 'procurement', 'committee'].includes(role))
+    && SUPERVISOR_PAGES.includes('Department Messages')) {
+    target = 'Department Messages';
+  }
+  if (rolesForUser(user).length > 1 && ROLE_DASHBOARD_PAGES.includes(target)
+    && canAccessPage(user, 'Dashboard')) {
+    return 'Dashboard';
+  }
+  return target;
+}
+
 export function defaultPageForUser(user) {
   const roles = rolesForUser(user);
   if (!roles.length) return null;
@@ -507,7 +573,7 @@ export function workspacePageGroupsForUser(user) {
     const pages = ['Dashboard'];
     for (const group of WORKSPACE_PAGE_GROUPS) {
       for (const page of group.pages) {
-        if (seen.has(page) || !canAccessPage(user, page)) continue;
+        if (seen.has(page) || NAVIGATION_HIDDEN_PAGES.has(page) || !canAccessPage(user, page)) continue;
         seen.add(page);
         pages.push(page);
       }
@@ -518,7 +584,7 @@ export function workspacePageGroupsForUser(user) {
   return WORKSPACE_PAGE_GROUPS.map((group) => ({
     section: group.section,
     pages: group.pages.filter((page) => {
-      if (seen.has(page) || !canAccessPage(user, page)) return false;
+      if (seen.has(page) || NAVIGATION_HIDDEN_PAGES.has(page) || !canAccessPage(user, page)) return false;
       seen.add(page);
       return true;
     })

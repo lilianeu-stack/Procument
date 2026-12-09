@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES,
   defaultPageForPortal, defaultPageForRole, defaultPageForUser, portalForRole, PORTALS,
-  portalForPage, workspacePageGroupsForUser,
+  portalForPage, portalsForUser, resolvePageForUser, workspacePageGroupsForUser,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
   PURCHASE_ORDERS_PAGE, SETTINGS_PAGE, STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES,
   SUPERVISOR_INCOMING_PAGE, SUPERVISOR_PAGES, PROFILE_PAGE
@@ -54,8 +54,22 @@ test('Procurement request pages require the dedicated Procurement permission', (
   assert.equal(canAccessPage(departmentReviewOnly, RECEIVED_REQUESTS_PAGE), false);
 });
 
-test('own-record grants do not expose global workspace pages', () => {
-  const requesterOnly = {
+test('own-record grants stay inside the role portal', () => {
+  const requester = {
+    role: 'requestor',
+    roles: ['requestor'],
+    permissions: [
+      { action: 'read', subject: 'Requisition', ownUserOnly: true },
+      { action: 'read', subject: 'Message' },
+      { action: 'read', subject: 'Notification', ownUserOnly: true }
+    ]
+  };
+  assert.equal(canAccessPage(requester, 'My Procurement Requests'), true);
+  assert.equal(canAccessPage(requester, RECEIVED_REQUESTS_PAGE), false);
+
+  // A procurement account with a direct own-record grant still cannot open a
+  // page that belongs to another role's portal.
+  const procurement = {
     role: 'procurement',
     roles: ['procurement'],
     permissions: [
@@ -63,8 +77,72 @@ test('own-record grants do not expose global workspace pages', () => {
       { action: 'read', subject: 'Requisition', ownUserOnly: true }
     ]
   };
-  assert.equal(canAccessPage(requesterOnly, RECEIVED_REQUESTS_PAGE), false);
-  assert.equal(canAccessPage(requesterOnly, 'My Procurement Requests'), true);
+  assert.equal(canAccessPage(procurement, RECEIVED_REQUESTS_PAGE), false);
+  assert.equal(canAccessPage(procurement, 'My Procurement Requests'), false);
+});
+
+test('Read Inventory does not leak another portal’s inventory pages', () => {
+  // Reported case: a Requester + Reviewer account whose Reviewer role has only
+  // three permissions, one of them Read Inventory. It may open the Reviewer
+  // Stock Overview page, but not the Stock Keeper or Procurement inventory navs.
+  const reviewer = {
+    role: 'supervisor',
+    roles: ['supervisor', 'requestor'],
+    permissions: [
+      { action: 'read', subject: 'Inventory' },
+      { action: 'read', subject: 'Message' },
+      { action: 'read', subject: 'Notification', ownUserOnly: true }
+    ]
+  };
+  assert.equal(canAccessPage(reviewer, 'Stock Overview'), true);
+  assert.equal(canAccessPage(reviewer, 'Department Messages'), true);
+  assert.equal(canAccessPage(reviewer, 'Notifications'), true);
+  assert.equal(canAccessPage(reviewer, 'Dashboard'), false);
+  for (const page of [
+    'Stock In', 'Stock Out', 'Bin Card', 'Inventory Reports',
+    'Display before delivery', 'Stock overview', 'Stock movements',
+    'Store requests', 'Goods receipts', 'RFQs', 'Purchase orders', 'Users'
+  ]) {
+    assert.equal(canAccessPage(reviewer, page), false, `${page} must not leak from Read Inventory`);
+  }
+});
+
+test('Administrator keeps its shared pages while other portals stay isolated', () => {
+  const admin = {
+    role: 'admin',
+    roles: ['admin'],
+    permissions: [
+      { action: 'manage', subject: 'PurchaseOrder' },
+      { action: 'manage', subject: 'Supplier' },
+      { action: 'manage', subject: 'RFQ' },
+      { action: 'review', subject: 'Quotation' },
+      { action: 'manage', subject: 'Inventory' },
+      { action: 'manage', subject: 'Users' },
+      { action: 'manage', subject: 'Roles' },
+      { action: 'manage', subject: 'Permissions' },
+      { action: 'read', subject: 'Message' },
+      { action: 'read', subject: 'Notification', ownUserOnly: true },
+      { action: 'review', subject: 'ProcurementRequest' },
+      { action: 'manage', subject: 'Invoice' }
+    ]
+  };
+  // Messages and Notifications are shared with the department portals, but the
+  // Administrator's own copy must remain visible.
+  for (const page of [
+    'Overview', 'RFQs', 'Email Inbox', 'Messages', 'Notifications',
+    PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Invoices', 'Suppliers',
+    'Stock overview', 'Users', ACCESS_CONTROL_PAGE
+  ]) {
+    assert.equal(canAccessPage(admin, page), true, `Administrator should keep ${page}`);
+  }
+  for (const page of [
+    'Supervisor Dashboard', 'Requester Dashboard', 'Dashboard',
+    'Stock Overview', 'Stock In', 'Payment Requests'
+  ]) {
+    assert.equal(canAccessPage(admin, page), false, `Administrator must not inherit ${page}`);
+  }
+  // Audit logs are intentionally hidden from the Administrator shell.
+  assert.equal(canAccessPage(admin, 'Audit logs'), false);
 });
 
 test('multiple assigned roles expose the union of their permitted workspaces', () => {
@@ -89,8 +167,8 @@ test('multiple assigned roles expose the union of their permitted workspaces', (
 
 test('multi-role users land on one shared dashboard and one unified navigation group', () => {
   const user = {
-    role: 'requestor',
-    roles: ['requestor', 'finance'],
+    role: 'supervisor',
+    roles: ['supervisor', 'finance'],
     permissions: [
       { action: 'read', subject: 'Requisition', ownUserOnly: true },
       { action: 'read', subject: 'Payment' }
@@ -98,13 +176,21 @@ test('multi-role users land on one shared dashboard and one unified navigation g
   };
   assert.equal(defaultPageForUser(user), 'Dashboard');
   assert.equal(canAccessPage(user, 'Dashboard'), true);
-  assert.equal(portalForPage(user, 'Dashboard', 'requester'), 'requester');
+  assert.equal(portalForPage(user, 'Dashboard', 'requester'), 'supervisor');
   const groups = workspacePageGroupsForUser(user);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].section, 'WORKSPACE');
-  assert.equal(groups[0].pages.filter((page) => page === 'Dashboard').length, 1);
-  assert.equal(groups[0].pages.includes('Requester Dashboard'), false);
-  assert.equal(groups[0].pages.includes('Finance Dashboard'), false);
+  const pages = groups[0].pages;
+  assert.equal(pages.filter((page) => page === 'Dashboard').length, 1);
+  // The combined menu must not repeat any page, including shared pages that
+  // both roles list (Messages, Notifications, Profile).
+  assert.equal(new Set(pages).size, pages.length, 'combined navigation must not duplicate links');
+  assert.equal(pages.includes('Requester Dashboard'), false);
+  assert.equal(pages.includes('Finance Dashboard'), false);
+  // A saved link to a single role's dashboard resolves to the one combined one.
+  assert.equal(resolvePageForUser(user, 'Requester Dashboard'), 'Dashboard');
+  assert.equal(resolvePageForUser(user, 'Finance Dashboard'), 'Dashboard');
+  assert.equal(resolvePageForUser({ role: 'requestor', roles: ['requestor'], permissions: [] }, 'Requester Dashboard'), 'Supervisor Dashboard');
   assert.equal(canAccessPage({ ...user, permissions: [] }, 'Dashboard'), false);
 });
 
@@ -177,14 +263,14 @@ test('Procurement Committee is restricted to administrators and procurement staf
 });
 
 test('portal roles can only open pages in their own portal', () => {
-  for (const page of REQUESTER_PAGES) assert.equal(canAccessPage('requestor', page), true, `requestor should see ${page}`);
+  for (const page of SUPERVISOR_PAGES) assert.equal(canAccessPage('requestor', page), true, `legacy requestor should see ${page}`);
   for (const page of SUPERVISOR_PAGES) assert.equal(canAccessPage('supervisor', page), true, `supervisor should see ${page}`);
 
   assert.equal(canAccessPage('requestor', 'Overview'), false);
   assert.equal(canAccessPage('requestor', 'Users'), false);
-  assert.equal(canAccessPage('requestor', 'Approvals'), false);
+  assert.equal(canAccessPage('requestor', 'Approvals'), true);
   assert.equal(canAccessPage('supervisor', 'Users'), false);
-  assert.equal(canAccessPage('supervisor', 'My Procurement Requests'), false);
+  assert.equal(canAccessPage('supervisor', 'My Procurement Requests'), true);
   assert.equal(canAccessPage('supervisor', 'Department Stock Overview'), true);
 });
 
@@ -281,7 +367,19 @@ test('supervisor incoming requests label resolves to the existing review queue',
   assert.equal(canonicalPage(SUPERVISOR_INCOMING_PAGE), 'Approvals');
   assert.equal(canonicalPage('Supervisor Incoming Requests'), 'Approvals');
   assert.equal(canAccessPage('supervisor', SUPERVISOR_INCOMING_PAGE), true);
-  assert.equal(canAccessPage('requestor', SUPERVISOR_INCOMING_PAGE), false);
+  assert.equal(canAccessPage('requestor', SUPERVISOR_INCOMING_PAGE), true);
+});
+
+test('legacy requester links open the Supervisor create, view, and review workspace', () => {
+  const route = parseRoute('#/requester/My%20Procurement%20Requests?request=42');
+  assert.equal(route.portal, 'supervisor');
+  assert.equal(route.page, 'My Procurement Requests');
+  assert.equal(route.query.request, '42');
+
+  for (const page of ['My Procurement Requests', 'Create Purchase Request', 'Approvals']) {
+    assert.equal(SUPERVISOR_PAGES.includes(page), true);
+    assert.equal(canAccessPage('supervisor', page), true);
+  }
 });
 
 test('procurement opens the administrator shell but only its permitted pages', () => {
@@ -326,6 +424,16 @@ test('Approver is the department approval role and cannot access procurement app
   assert.equal(canAccessPage('committee', 'Approvals'), false);
 });
 
+test('navigation helpers tolerate a missing user during startup', () => {
+  // The app computes the active route before /auth/me resolves, so a reload on
+  // a saved page route must not throw when the session user is still null.
+  assert.equal(canAccessPage(null, 'Overview'), false);
+  assert.equal(portalForPage(null, 'Dashboard'), null);
+  assert.deepEqual(portalsForUser(null), []);
+  assert.equal(defaultPageForUser(null), null);
+  assert.equal(workspacePageGroupsForUser(null).length, 0);
+});
+
 test('each portal sidebar has one Profile link and Administrator has no Settings link', () => {
   const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
   const admin = read('../src/components/layout/Sidebar.jsx');
@@ -340,7 +448,17 @@ test('each portal sidebar has one Profile link and Administrator has no Settings
   const pettyCash = read('../src/components/portals/PettyCashSidebar.jsx');
   assert.match(requester, /PROFILE_PAGE/);
   assert.match(stockkeeper, /Profile: UserRound/);
-  assert.match(supervisor, /SUPERVISOR_PAGES\[9\]/);
+  assert.match(supervisor, /PROFILE_PAGE/);
+  assert.match(supervisor, /name: 'My Procurement Requests'/);
+  // The Reviewer sidebar is intentionally reduced; these pages remain
+  // authorized through dashboard/notification links but are not navigation items.
+  for (const page of [
+    'My Department', 'Procurement Requests', 'Approvals',
+    'Department Messages', 'Department Overview', 'Department Users',
+    'Create Purchase Request'
+  ]) {
+    assert.doesNotMatch(supervisor, new RegExp(`name: '${page}'`), `${page} must not be in the Reviewer sidebar`);
+  }
   assert.match(finance, /FINANCE_PAGES/);
   assert.match(hod, /HOD_PAGES/);
   assert.match(pettyCash, /PETTY_CASH_PAGES/);

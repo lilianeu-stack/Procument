@@ -15,6 +15,29 @@ async function queryAuthorization(database, userId) {
   return rows;
 }
 
+async function queryDirectPermissions(database, userId) {
+  const [rows] = await database.execute(
+    `SELECT DISTINCT p.action_slug AS actionSlug, p.action, p.subject,
+        p.own_user_only AS ownUserOnly
+       FROM user_permissions up
+       JOIN permissions p ON p.id = up.permission_id
+      WHERE up.user_id = ?
+      ORDER BY p.action_slug`,
+    [userId]
+  );
+  return rows;
+}
+
+function addPermission(permissionMap, row) {
+  if (!row.actionSlug) return;
+  permissionMap.set(row.actionSlug, {
+    actionSlug: row.actionSlug,
+    action: row.action,
+    subject: row.subject,
+    ownUserOnly: Boolean(row.ownUserOnly)
+  });
+}
+
 export async function loadAuthorization(database, userId, legacyRole) {
   let rows = await queryAuthorization(database, userId);
   if (!rows.length && legacyRole) {
@@ -25,22 +48,27 @@ export async function loadAuthorization(database, userId, legacyRole) {
     );
     rows = await queryAuthorization(database, userId);
   }
+  const directRows = await queryDirectPermissions(database, userId);
+
   const roleSet = new Set();
   const permissionMap = new Map();
   for (const row of rows) {
-    roleSet.add(row.role);
-    if (row.actionSlug) {
-      permissionMap.set(row.actionSlug, {
-        actionSlug: row.actionSlug,
-        action: row.action,
-        subject: row.subject,
-        ownUserOnly: Boolean(row.ownUserOnly)
-      });
-    }
+    if (row.role) roleSet.add(row.role);
+    addPermission(permissionMap, row);
   }
+
+  // Direct grants are additive: they extend what the user's roles already
+  // provide and never replace a role-derived permission.
+  const directPermissionSlugs = new Set();
+  for (const row of directRows) {
+    directPermissionSlugs.add(row.actionSlug);
+    addPermission(permissionMap, row);
+  }
+
   return {
     roles: [...roleSet],
-    permissions: [...permissionMap.values()]
+    permissions: [...permissionMap.values()],
+    directPermissionSlugs: [...directPermissionSlugs].sort()
   };
 }
 

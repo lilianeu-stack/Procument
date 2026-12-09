@@ -47,7 +47,7 @@ export default function SharedHeader({
     <div className="flex items-center gap-3">
       <div className={`hidden items-center gap-2 rounded-lg bg-white px-3 py-2 text-[10px] font-semibold text-black xl:flex`}>
         <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-        {roleLabel(user?.role)} · {user?.department || 'No department'}
+        {user?.roleLabel || roleLabel(user?.role)} · {user?.department || 'No department'}
       </div>
       <NotificationCenter
         open={open}

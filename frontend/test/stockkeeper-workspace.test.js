@@ -235,9 +235,11 @@ test('Supervisor routes only to Stock Keeper or HOD without approving the reques
   assert.match(detail, /portalApi\.routeRequest\(requisition\.id, \{ destination, comments: routingComments\.trim\(\) \}\)/);
 });
 
-test('Supervisor sidebar exposes the review queue and notification links use canonical pages', () => {
-  assert.ok(supervisorSidebar.includes('SUPERVISOR_PAGES[5]'), 'Approvals must be reachable from the Supervisor sidebar');
-  assert.ok(supervisorSidebar.includes('ClipboardCheck'));
+test('Supervisor sidebar uses the reduced reviewer navigation and canonical page routes', () => {
+  // The Reviewer sidebar no longer exposes the review queue or department
+  // administration; those pages stay reachable from dashboard cards and links.
+  assert.doesNotMatch(supervisorSidebar, /name: 'Approvals'/, 'the review queue is not a sidebar link');
+  assert.match(supervisorSidebar, /name: 'My Procurement Requests'/);
   assert.match(app, /const routedDestination = canonicalPage\(parsed\.page\) \|\| defaultPageForUser\(user\)/);
   assert.match(app, /canAccessPage\(user, routedDestination\)/);
   assert.doesNotMatch(app, /canAccessPage\(user, parsed\.page \|\| defaultPageForPortal\(parsed\.portal\)\)/);

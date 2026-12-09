@@ -15,7 +15,7 @@ test('supervisor overview renders cards only', () => {
 
   const supervisorBranch = dashboard.slice(supervisorStart, requesterStart);
   assert.match(supervisorBranch, /<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">/);
-  assert.match(supervisorBranch, /cards\.map\(\(card\) => <WorkspaceStatCard/);
+  assert.match(supervisorBranch, /visibleCards\.map\(\(card\) => <WorkspaceStatCard/);
   for (const removed of ['<Hero', 'Recent Department requests', 'Unread notifications', 'Need help?']) {
     assert.doesNotMatch(supervisorBranch, new RegExp(removed.replace(/[?*+()]/g, '\\$&')), `${removed} must not appear in the supervisor branch`);
   }

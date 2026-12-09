@@ -8,7 +8,8 @@ export const PORTALS = {
   PETTY_CASH: 'petty-cash'
 };
 
-// `requestor` is the existing database value; the UI calls this role Requester.
+// `requestor` is retained only for the legacy database ENUM and existing rows;
+// the Requester role has been merged into Supervisor, so it is never assignable.
 export const USER_ROLES = [
   'admin',
   'supervisor',
@@ -22,12 +23,16 @@ export const USER_ROLES = [
   'auditor'
 ];
 
+// Roles an administrator can assign or seed. `requestor` is deliberately
+// excluded because Supervisors now create and track their own requests.
+export const ASSIGNABLE_ROLES = USER_ROLES.filter((role) => role !== 'requestor');
+
 export const PORTAL_ROLES = new Set([
   PORTALS.ADMIN, PORTALS.SUPERVISOR, PORTALS.REQUESTER, PORTALS.STOCKKEEPER,
   PORTALS.HOD, PORTALS.FINANCE, PORTALS.PETTY_CASH
 ]);
 export const DEPARTMENT_ROLES = new Set([
-  'supervisor', 'requestor', 'storekeeper', 'approver'
+  'supervisor', 'storekeeper', 'approver'
 ]);
 
 const PORTAL_BY_ROLE = {
@@ -37,7 +42,8 @@ const PORTAL_BY_ROLE = {
   finance: PORTALS.FINANCE,
   committee: PORTALS.ADMIN,
   supervisor: PORTALS.SUPERVISOR,
-  requestor: PORTALS.REQUESTER,
+  // Legacy Requester accounts now open the Supervisor portal (the role merged).
+  requestor: PORTALS.SUPERVISOR,
   storekeeper: PORTALS.STOCKKEEPER,
   petty_cash: PORTALS.PETTY_CASH,
   auditor: PORTALS.ADMIN

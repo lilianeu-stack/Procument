@@ -196,6 +196,7 @@ export default function SupervisorApprovals({ portalApi, query = {}, navigate, i
       portal="supervisor"
       issuanceReference={query.issuance || ''}
       portalApi={portalApi}
+      user={user}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Department Messages', { userId, request })}
       onChanged={async () => { await loadDetail(); await load(); await portalApi.reload(); }}

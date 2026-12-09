@@ -378,17 +378,23 @@ test('My Department hides the heading above department cards', () => {
 
   assert.match(app, /portal === 'supervisor' && \([\s\S]*?activePage === 'My Department'[\s\S]*?activePage === 'Procurement Requests'/);
   assert.doesNotMatch(overview, /eyebrow="Department"|title="My Department"|Details of your assigned Department/);
-  assert.match(overview, /View all Requesters/);
+  assert.match(overview, /View all Department users/);
 });
 
-test('Supervisor sidebar hides Requesters and the Procurement section title', () => {
+test('Supervisor sidebar is reduced to the reviewer navigation', () => {
   const sidebar = source('../src/components/portals/SupervisorSidebar.jsx');
 
-  assert.doesNotMatch(sidebar, /SUPERVISOR_PAGES\[3\]/);
-  assert.match(sidebar, /name: SUPERVISOR_PAGES\[4\], label: 'Requests'/);
   assert.doesNotMatch(sidebar, /section: 'PROCUREMENT'/);
-  const workspace = sidebar.slice(sidebar.indexOf("section: 'SUPERVISOR WORKSPACE'"), sidebar.indexOf("section: 'COMMUNICATION'"));
-  assert.match(workspace, /name: SUPERVISOR_PAGES\[2\][\s\S]*name: SUPERVISOR_PAGES\[4\]/);
+  // Department management, review queues, messaging and the request builder are
+  // no longer navigation entries (they stay reachable from dashboard cards).
+  for (const page of [
+    'My Department', 'Procurement Requests', 'Approvals', 'Department Messages',
+    'Department Overview', 'Department Users', 'Create Purchase Request'
+  ]) {
+    assert.doesNotMatch(sidebar, new RegExp(`name: '${page}'`), `${page} must not be a sidebar link`);
+  }
+  assert.match(sidebar, /name: 'Supervisor Dashboard'/);
+  assert.match(sidebar, /name: 'My Procurement Requests'/);
 });
 
 test('Supervisor Stock Overview hides headings and reduces date filters to From and To', () => {

@@ -10,6 +10,7 @@ import {
   TableScroll, TextLink, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel } from '../../utils/format.js';
+import { canAccessPage } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
 function useDepartmentExtras(portalApi, includeRequests = true) {
@@ -25,7 +26,7 @@ function useDepartmentExtras(portalApi, includeRequests = true) {
       setState({
         requests: requests.requisitions || [],
         stock: stock.items || [],
-        requesters: requesters.requesters || [],
+        requesters: requesters.users || requesters.requesters || [],
         loading: false, error: ''
       });
     }).catch((exception) => {
@@ -37,24 +38,27 @@ function useDepartmentExtras(portalApi, includeRequests = true) {
   return state;
 }
 
-export default function SupervisorOverview({ mode = 'overview', summary, portalApi, navigate }) {
+export default function SupervisorOverview({ mode = 'overview', summary, portalApi, navigate, user = null }) {
   const department = summary?.department || {};
   const stats = summary?.stats || {};
   const extras = useDepartmentExtras(portalApi, mode === 'overview');
+  // Links are offered only when the user's effective permissions open the
+  // destination page. Without a session user every link is shown.
+  const mayOpen = (page) => !user || canAccessPage(user, page);
 
   const cards = [
-    { label: 'Active Requesters', value: stats.requesters ?? department.requesterCount ?? '—', note: 'In your Department', icon: UsersRound, tone: 'emerald', page: 'Requesters' },
+    { label: 'Department users', value: stats.requesters ?? department.requesterCount ?? '—', note: 'Active in your Department', icon: UsersRound, tone: 'emerald', page: 'Department Users' },
     { label: 'Pending review', value: stats.pending ?? '—', note: 'Awaiting your routing action', icon: ClipboardCheck, tone: 'amber', page: 'Approvals' },
     { label: 'Routed requests', value: stats.forwarded ?? '—', note: 'Sent to Stock Keeper or HOD', icon: ClipboardList, tone: 'indigo', page: 'Procurement Requests' },
     { label: 'Stock items', value: stats.stockItems ?? '—', note: `${stats.lowStock ?? 0} low · ${stats.outOfStock ?? 0} out`, icon: Boxes, tone: 'blue', page: 'Stock Overview' }
-  ];
+  ].filter((card) => mayOpen(card.page));
 
   if (mode === 'department') return <>
-    <div className="mb-5 flex justify-end">
-      <button type="button" onClick={() => navigate('Requesters')} className={secondaryButtonClass()}>
-        <UsersRound size={14} />View all Requesters
+    {mayOpen('Department Users') && <div className="mb-5 flex justify-end">
+      <button type="button" onClick={() => navigate('Department Users')} className={secondaryButtonClass()}>
+        <UsersRound size={14} />View all Department users
       </button>
-    </div>
+    </div>}
     <div className="grid gap-5 lg:grid-cols-[340px_1fr]">
       <PageCard title="Department details">
         <dl className="space-y-4 p-5 text-xs">
@@ -62,15 +66,15 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
             ['Name', department.name], ['ID', department.id ?? '—'],
             ['Description', department.description || 'No description supplied.'],
             ['Total users', department.userCount ?? '—'],
-            ['Active Requesters', department.requesterCount ?? '—']
+            ['Active users', department.requesterCount ?? '—']
           ].map(([label, value]) => <div key={label} className="flex flex-wrap justify-between gap-2 border-b border-subtle pb-3 last:border-0 last:pb-0">
             <dt className="font-semibold text-black">{label}</dt><dd className="max-w-[65%] text-right font-bold">{value}</dd>
           </div>)}
         </dl>
       </PageCard>
-      <PageCard title="Requesters in this Department" description="Message a Requester directly from the list.">
-        {extras.loading ? <LoadingState label="Loading Requesters…" /> : extras.error ? <ErrorState message={extras.error} /> :
-          !extras.requesters.length ? <EmptyState title="No Requesters assigned" description="Ask an Administrator to assign Requesters to this Department." /> :
+      <PageCard title="Department members" description="Message a colleague directly from the list.">
+        {extras.loading ? <LoadingState label="Loading Department users…" /> : extras.error ? <ErrorState message={extras.error} /> :
+          !extras.requesters.length ? <EmptyState title="No Department users" description="Ask an Administrator to add members to this Department." /> :
             <div className="divide-y">
               {extras.requesters.map((requester) => <div key={requester.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div>
@@ -94,9 +98,9 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
       eyebrow="Department overview"
       title={department.name || 'Your Department'}
       description="A live snapshot of request activity, routing workload and stock in your Department."
-      actions={<button type="button" onClick={() => navigate('Procurement Requests')} className={secondaryButtonClass()}>
+      actions={mayOpen('Procurement Requests') ? <button type="button" onClick={() => navigate('Procurement Requests')} className={secondaryButtonClass()}>
         All requests <ArrowRight size={14} />
-      </button>}
+      </button> : null}
     />
 
     <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -114,8 +118,8 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
     </div>
 
     <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-      <PageCard title="Recent Department requests" description="Latest submissions from your Requesters."
-        action={<TextLink onClick={() => navigate('Procurement Requests')}>View all</TextLink>}>
+      <PageCard title="Recent Department requests" description="Latest submissions from your Department."
+        action={mayOpen('Procurement Requests') ? <TextLink onClick={() => navigate('Procurement Requests')}>View all</TextLink> : null}>
         {extras.loading ? <LoadingState label="Loading requests…" /> : extras.error ? <ErrorState message={extras.error} /> :
           !extras.requests.length ? <EmptyState title="No requests yet" description="Department requests will appear here." /> :
             <TableScroll minWidth={620}>
@@ -164,11 +168,13 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
         <PageCard title="Quick links" description="Jump straight to the work you need to do.">
           <div className="grid gap-2 p-5 sm:grid-cols-2">
             {[
+              { label: 'New request', icon: ClipboardList, page: 'Create Purchase Request' },
+              { label: 'My requests', icon: ClipboardList, page: 'My Procurement Requests' },
               { label: 'Review Requests', icon: ClipboardCheck, page: 'Approvals' },
               { label: 'Department requests', icon: ClipboardList, page: 'Procurement Requests' },
               { label: 'My Department', icon: Building2, page: 'My Department' },
               { label: 'Department messages', icon: MessageSquare, page: 'Department Messages' }
-            ].map(({ label, icon: Icon, page }) => <button key={page} type="button" onClick={() => navigate(page)}
+            ].filter(({ page }) => mayOpen(page)).map(({ label, icon: Icon, page }) => <button key={page} type="button" onClick={() => navigate(page)}
               className="flex items-center gap-2 rounded-lg border border-brand px-3 py-3 text-left text-xs font-bold hover:border-brand hover:text-black">
               <Icon size={15} />{label}
             </button>)}

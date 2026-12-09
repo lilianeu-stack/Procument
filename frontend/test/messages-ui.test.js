@@ -64,7 +64,6 @@ test('every applicable portal routes to the shared Messages page', () => {
   assert.ok(pageContent.includes('page === \'Messages\''));
   assert.ok(pageContent.includes('portal="admin"'));
   assert.ok(app.includes('portal="stockkeeper"'));
-  assert.ok(app.includes('portal="requester"'));
   assert.ok(app.includes('portal="supervisor"'));
   assert.ok(access.includes("'Messages'"));
   assert.ok(adminSidebar.includes("{ name: 'Messages', icon: MessageSquare }"));
