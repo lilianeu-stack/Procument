@@ -1782,18 +1782,9 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
             [status, req.user.id, reason || null, req.user.id, id]
           );
 
-          const [[itemTotal]] = await connection.execute(
-            `SELECT COALESCE(SUM(quantity * COALESCE(estimated_unit_cost, 0)), 0) AS total
-               FROM requisition_items WHERE requisition_id = ?`,
-            [id]
-          );
-          let amount = String(req.body.amount ?? '').trim();
-          if (!amount) amount = Number(itemTotal?.total || 0).toFixed(2);
-          if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
-            throw httpError(400, 'A positive payment amount is required before sending this request to Finance.');
-          }
-          const currency = text(req.body.currency || 'RWF', 10) || 'RWF';
-          const recipientName = text(req.body.recipientName || req.body.recipient, 190) || requisition.requesterName;
+          const amount = '0.00';
+          const currency = 'RWF';
+          const recipientName = requisition.requesterName;
           const purpose = text(req.body.purpose, 3000) || requisition.justification || requisition.title;
           const paymentReference = `PAY-${randomBytes(8).toString('hex').toUpperCase()}`;
           await connection.execute(

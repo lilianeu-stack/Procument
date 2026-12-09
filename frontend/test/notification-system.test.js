@@ -111,8 +111,14 @@ test('HOD requisition decisions can route to Procurement or Finance', () => {
   assert.ok(paymentWorkspace.includes('Approve to Procurement'));
   assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Procurement'"));
   assert.ok(paymentWorkspace.includes('Send to Finance'));
-  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Finance'"));
-  assert.ok(paymentWorkspace.includes('Payment amount (required for Finance)'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Finance', reason"));
+  assert.doesNotMatch(paymentWorkspace, /Payment amount \(required for Finance\)|financeCurrency/);
+  assert.ok(paymentWorkspace.includes('Payment amount (required for Finance review)'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approved', reason, amount"));
+  assert.doesNotMatch(paymentWorkspace, /hasFinanceEstimate/);
+  assert.ok(paymentWorkspace.includes('Send to Petty Cash'));
+  assert.doesNotMatch(paymentWorkspace, /Forward to Petty Cash/);
+  assert.ok(paymentWorkspace.includes("detail.status !== 'Finance Approved'"));
   assert.ok(paymentWorkspace.includes('Return for clarification'));
   assert.ok(paymentWorkspace.includes('>Reject</button>'));
   assert.doesNotMatch(paymentWorkspace, /label: '(Authorized amount|Paid to date|Remaining)'/);
