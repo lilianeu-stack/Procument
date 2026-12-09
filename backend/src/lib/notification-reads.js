@@ -27,7 +27,7 @@ export const VALID_NOTIFICATION_SQL = `(
     OR n.link NOT LIKE '%request=%'
     OR EXISTS (
       SELECT 1 FROM store_requests sr
-       WHERE CAST(sr.id AS CHAR) = SUBSTRING_INDEX(SUBSTRING_INDEX(n.link, 'request=', -1), '&', 1)
+       WHERE sr.id = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(n.link, 'request=', -1), '&', 1) AS UNSIGNED)
     )
   )
   AND (

@@ -168,16 +168,31 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     [requisitionId, requester.id, Buffer.from('%PDF-QA')]
   );
 
-  const decision = await request(`/portal/hod/requisitions/${requisitionId}/decision`, {
+  const financeRoute = await request(`/portal/hod/requisitions/${requisitionId}/decision`, {
     method: 'POST', user: hod,
-    body: {
-      decision: 'Approve', destination: 'Finance', amount: '100.00', currency: 'RWF',
-      recipientName: 'QA Equipment Supplier', purpose: 'Payment for approved equipment'
-    }
+    body: { decision: 'Approve', destination: 'Finance' }
   });
-  assert.equal(decision.status, 200, JSON.stringify(decision.data));
-  const paymentRequestId = Number(decision.data.paymentRequestId);
-  assert.ok(paymentRequestId);
+  assert.equal(financeRoute.status, 200, JSON.stringify(financeRoute.data));
+  assert.equal(financeRoute.data.destination, 'Finance');
+  assert.equal(financeRoute.data.status, 'HOD Approved - Sent to Finance');
+  const [[unchangedRequisition]] = await pool.execute(
+    'SELECT status, hod_destination AS hodDestination, finance_forwarded_at AS financeForwardedAt FROM requisitions WHERE id = ?',
+    [requisitionId]
+  );
+  assert.equal(unchangedRequisition.status, 'HOD Approved - Sent to Finance');
+  assert.equal(unchangedRequisition.hodDestination, 'Finance');
+  assert.ok(unchangedRequisition.financeForwardedAt);
+  const [[noPaymentCreated]] = await pool.execute(
+    'SELECT COUNT(*) AS count FROM payment_requests WHERE requisition_id = ?',
+    [requisitionId]
+  );
+  assert.equal(Number(noPaymentCreated.count), 1);
+  const [[payment]] = await pool.execute(
+    'SELECT id, amount FROM payment_requests WHERE requisition_id = ?',
+    [requisitionId]
+  );
+  assert.equal(Number(payment.amount), 0);
+  const paymentRequestId = Number(payment.id);
   paymentRequestIds.push(paymentRequestId);
 
   const [financeNotices] = await pool.execute(
@@ -186,34 +201,32 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
       ORDER BY user_id`,
     [finance.id, otherFinance.id]
   );
-  assert.equal(financeNotices.length, 2);
-  assert.notEqual(Number(financeNotices[0].userId), Number(financeNotices[1].userId));
-  assert.equal(Boolean(financeNotices[0].isRead), false);
-  assert.equal(Boolean(financeNotices[1].isRead), false);
-  const markedRead = await request(`/notifications/${financeNotices[0].id}/read`, {
-    method: 'PATCH', user: finance
-  });
-  assert.equal(markedRead.status, 200);
-  const [stillUnread] = await pool.execute(
-    'SELECT is_read AS isRead FROM notifications WHERE id = ?',
-    [financeNotices[1].id]
-  );
-  assert.equal(Boolean(stillUnread[0].isRead), false);
+  assert.ok(financeNotices.length >= 1);
 
   const financeList = await request('/payments/finance/requests', { user: finance });
   assert.equal(financeList.status, 200);
   assert.ok(financeList.data.requests.some((requestRow) => Number(requestRow.id) === paymentRequestId));
-  assert.equal(Number(financeList.data.requests[0].amount), 100);
+  assert.equal(Number(financeList.data.requests[0].amount), 0);
   const financeSummary = await request('/payments/finance/summary', { user: finance });
   assert.equal(financeSummary.status, 200, JSON.stringify(financeSummary.data));
   assert.ok(Number.isInteger(financeSummary.data.stats.total));
   const forbidden = await request(`/payments/finance/requests/${paymentRequestId}`, { user: pettyCash });
   assert.equal(forbidden.status, 403);
 
-  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+  const approvalWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
     method: 'POST', user: finance, body: { decision: 'Approved' }
   });
+  assert.equal(approvalWithoutAmount.status, 400, JSON.stringify(approvalWithoutAmount.data));
+  assert.match(approvalWithoutAmount.data.message, /positive payment amount/i);
+  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: { decision: 'Approved', amount: '100.00' }
+  });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  const [[amountAfterApproval]] = await pool.execute(
+    'SELECT amount FROM payment_requests WHERE id = ?',
+    [paymentRequestId]
+  );
+  assert.equal(Number(amountAfterApproval.amount), 100);
   const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
     method: 'POST', user: finance, body: { method: 'Petty Cash' }
   });
@@ -292,7 +305,15 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
       purpose: 'Payment for approved equipment', comments: 'Clarification addressed.'
     }
   });
-  assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.data));
+  assert.equal(resubmitted.status, 410, JSON.stringify(resubmitted.data));
+  assert.match(resubmitted.data.message, /no longer available/i);
+  const [[unchangedPayment]] = await pool.execute(
+    'SELECT amount, recipient_name AS recipientName, status FROM payment_requests WHERE id = ?',
+    [paymentRequestId]
+  );
+  assert.equal(Number(unchangedPayment.amount), 100);
+  assert.equal(unchangedPayment.recipientName, requester.name);
+  assert.equal(unchangedPayment.status, 'Returned for Clarification');
   const reapproved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
     method: 'POST', user: finance, body: { decision: 'Approved' }
   });

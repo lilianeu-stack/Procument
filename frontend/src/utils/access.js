@@ -80,8 +80,7 @@ export const REQUESTER_PAGES = [
   'Create Purchase Request',
   'My Request History',
   'Messages',
-  'Notifications',
-  PROFILE_PAGE
+  'Notifications'
 ];
 
 export const FINANCE_PAGES = [
@@ -371,10 +370,17 @@ export function portalForPage(user, page, currentPortal = null) {
   const target = canonicalPage(page);
   const roles = rolesForUser(user);
   const availablePortals = portalsForUser(user);
-  if (target === 'Dashboard' && roles.length > 1) {
-    return availablePortals.includes(currentPortal) ? currentPortal : availablePortals[0] || null;
+  if (currentPortal && !availablePortals.includes(currentPortal)) return null;
+  if (target === 'Dashboard') {
+    return availablePortals.includes(PORTALS.STOCKKEEPER) ? PORTALS.STOCKKEEPER : null;
   }
   const pageGroups = [
+    [PORTALS.ADMIN, [
+      'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
+      PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Email Inbox', 'Messages', 'Notifications',
+      PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Invoices', 'Suppliers', 'Stock overview',
+      'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE
+    ]],
     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
     [PORTALS.STOCKKEEPER, STOCKKEEPER_PAGES],
     [PORTALS.FINANCE, FINANCE_PAGES],
@@ -386,13 +392,14 @@ export function portalForPage(user, page, currentPortal = null) {
     .filter(([, pages]) => pages.includes(target))
     .map(([portal]) => portal)
     .filter((portal, index, list) => list.indexOf(portal) === index);
-  if (matchingPortals.includes(currentPortal)) return currentPortal;
+  const assignedMatches = matchingPortals.filter((portal) => availablePortals.includes(portal));
+  if (assignedMatches.includes(currentPortal)) return currentPortal;
   for (const role of roles) {
     const rolePortal = portalForRole(role);
-    if (matchingPortals.includes(rolePortal)) return rolePortal;
+    if (assignedMatches.includes(rolePortal)) return rolePortal;
   }
-  if (matchingPortals.length && hasPagePermission(user, PAGE_PERMISSIONS[target] || [])) {
-    return matchingPortals[0];
+  if (assignedMatches.length && hasPagePermission(user, PAGE_PERMISSIONS[target] || [])) {
+    return assignedMatches[0];
   }
   return availablePortals.includes(currentPortal) ? currentPortal : availablePortals[0] || null;
 }
@@ -427,10 +434,12 @@ export function canAccessPage(roleOrUser, page) {
     const assignedRoles = rolesForUser(user);
     if (!assignedRoles.length) return false;
     if (target === 'Dashboard' && assignedRoles.length > 1) {
-      return ROLE_DASHBOARD_PAGES.some((dashboardPage) => canAccessPage(user, dashboardPage));
+      return assignedRoles.includes('storekeeper')
+        && hasPagePermission(user, PAGE_PERMISSIONS.Dashboard || []);
     }
-    // Staff may always reach their personal profile, regardless of workspace.
-    if (target === PROFILE_PAGE) return true;
+    // Staff may reach their personal profile, except accounts limited to the
+    // Requester role, whose workspace is intentionally restricted.
+    if (target === PROFILE_PAGE) return assignedRoles.some((assignedRole) => assignedRole !== 'requestor');
     // Public supplier links and signed response pages are never staff pages.
     if (SUPPLIER_PRICING_PAGE_NAMES.has(target)
       || target === 'Response' || target === 'Review' || target === 'Quote'
@@ -473,7 +482,7 @@ export function canAccessPage(roleOrUser, page) {
   const portal = portalForRole(role);
   // Every authenticated staff account owns the same personal Profile page,
   // including roles that otherwise share the restricted Administrator shell.
-  if (target === PROFILE_PAGE) return Boolean(portal);
+  if (target === PROFILE_PAGE) return Boolean(portal) && role !== 'requestor';
   if (role === 'auditor') {
     const auditorPageAllowed = target === 'Audit logs';
     const requirements = PAGE_PERMISSIONS[target];
@@ -545,9 +554,12 @@ export function resolvePageForUser(user, page) {
 export function defaultPageForUser(user) {
   const roles = rolesForUser(user);
   if (!roles.length) return null;
-  if (roles.length > 1 && canAccessPage(user, 'Dashboard')) return 'Dashboard';
+  const prioritizedRoles = [
+    ...(roles.includes(user.role) ? [user.role] : []),
+    ...roles.filter((role) => role !== user.role)
+  ];
   const candidates = [];
-  for (const role of roles) {
+  for (const role of prioritizedRoles) {
     const rolePages = role === 'admin'
       ? ['Overview', RECEIVED_REQUESTS_PAGE, 'Users', ACCESS_CONTROL_PAGE, 'Messages', 'Notifications', PROFILE_PAGE]
       : role === 'procurement'
@@ -567,19 +579,25 @@ export function defaultPageForUser(user) {
   return [...new Set(candidates)].find((candidate) => canAccessPage(user, candidate)) || PROFILE_PAGE;
 }
 
-export function workspacePageGroupsForUser(user) {
-  if (rolesForUser(user).length > 1) {
-    const seen = new Set(['Dashboard', 'Overview', ...ROLE_DASHBOARD_PAGES]);
-    const pages = ['Dashboard'];
-    for (const group of WORKSPACE_PAGE_GROUPS) {
-      for (const page of group.pages) {
-        if (seen.has(page) || NAVIGATION_HIDDEN_PAGES.has(page) || !canAccessPage(user, page)) continue;
-        seen.add(page);
-        pages.push(page);
-      }
-    }
-    return [{ section: 'WORKSPACE', pages: pages.filter((page) => canAccessPage(user, page)) }];
+// After a stored route loses its portal (or a role is removed), the shell must
+// recover to a route the account still owns. Stay in the current portal when
+// that portal is assigned and its dashboard is permitted; otherwise use the
+// first permitted page across the account's remaining roles.
+export function recoveryTargetForUser(user, portal) {
+  if (!user || !rolesForUser(user).length) return { portal: null, page: null };
+  const requestedPortalIsAssigned = Boolean(portal && portalsForUser(user).includes(portal));
+  const portalDefaultPage = requestedPortalIsAssigned ? defaultPageForPortal(portal) : null;
+  if (portalDefaultPage
+    && canAccessPage(user, portalDefaultPage)
+    && portalForPage(user, portalDefaultPage, portal) === portal) {
+    return { portal, page: portalDefaultPage };
   }
+  const page = defaultPageForUser(user);
+  return { portal: page ? portalForPage(user, page) : null, page };
+}
+
+export function workspacePageGroupsForUser(user) {
+  if (rolesForUser(user).length > 1) return [];
   const seen = new Set();
   return WORKSPACE_PAGE_GROUPS.map((group) => ({
     section: group.section,

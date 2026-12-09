@@ -74,6 +74,13 @@ test('toasts deduplicate and offline failures are queued without claiming succes
   assert.ok(provider.includes('writeQueue(queue.slice(-25));'));
 });
 
+test('notification persistence retries transient failures but drops permanent 4xx failures', () => {
+  assert.match(provider, /function shouldRetryPersistence\(error\)/);
+  assert.match(provider, /error\.status === 408 \|\| error\.status >= 500/);
+  assert.match(provider, /if \(!shouldRetryPersistence\(error\)\) return;/);
+  assert.match(provider, /remaining\.push\(\.\.\.queue\.slice\(index\)\)/);
+});
+
 test('inline, global and render-boundary failures use red safe error feedback', () => {
   assert.ok(portalUi.includes('border-red-300 bg-red-50'));
   assert.ok(provider.includes("type: 'error'"));
@@ -94,6 +101,50 @@ test('Petty Cash instructions expose source-document preview, print, full metada
   assert.ok(paymentWorkspace.includes('<Printer size={14} /> Print'));
   assert.ok(paymentWorkspace.includes('isSourceDocument'));
   assert.ok(paymentWorkspace.includes('openInstruction(item.instructionId)'));
+});
+
+test('Petty Cash payment submission sends the entered recipient', () => {
+  assert.match(paymentWorkspace, /recordPettyCashPayment\(detail\.id,\s*\{\s*amount,\s*paymentDate,\s*paymentReference,\s*recipientName:\s*recipient,/);
+});
+
+test('HOD requisition decisions can route to Procurement or Finance', () => {
+  assert.ok(paymentWorkspace.includes('Approve to Procurement'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Procurement'"));
+  assert.ok(paymentWorkspace.includes('Send to Finance'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Finance', reason"));
+  assert.doesNotMatch(paymentWorkspace, /Payment amount \(required for Finance\)|financeCurrency/);
+  assert.ok(paymentWorkspace.includes('Payment amount (required for Finance review)'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approved', reason, amount"));
+  assert.doesNotMatch(paymentWorkspace, /hasFinanceEstimate/);
+  assert.ok(paymentWorkspace.includes('Send to Petty Cash'));
+  assert.doesNotMatch(paymentWorkspace, /Forward to Petty Cash/);
+  assert.ok(paymentWorkspace.includes("detail.status !== 'Finance Approved'"));
+  assert.ok(paymentWorkspace.includes('Return for clarification'));
+  assert.ok(paymentWorkspace.includes('>Reject</button>'));
+  assert.doesNotMatch(paymentWorkspace, /label: '(Authorized amount|Paid to date|Remaining)'/);
+  assert.doesNotMatch(app, /resubmitHodPaymentRequest/);
+});
+
+test('non-document views hide money while supplier and Finance-to-Petty-Cash documents retain it', () => {
+  const requestDetail = read('../src/components/portals/RequestDetail.jsx');
+  const inventory = read('../src/pages/InventoryPage.jsx');
+  const supervisorStock = read('../src/components/portals/SupervisorStock.jsx');
+  const stockDeliveries = read('../src/components/portals/StockKeeperDisplayBeforeDelivery.jsx');
+  const purchaseOrder = read('../src/components/documents/PurchaseOrderDocument.jsx');
+  const supplierQuote = read('../src/components/portals/SupplierResponsesPage.jsx');
+
+  for (const [name, source] of [
+    ['request detail', requestDetail],
+    ['inventory', inventory],
+    ['supervisor stock', supervisorStock],
+    ['stock delivery', stockDeliveries],
+    ['purchase order', purchaseOrder]
+  ]) {
+    assert.doesNotMatch(source, /Unit cost|Unit Price|Total Price|Total Amount|currency\(.*(?:amount|total|unitCost|estimatedUnitCost)/i, `${name} exposes a money value`);
+  }
+  assert.doesNotMatch(paymentWorkspace, /Estimated unit cost|Payment reference', 'Instruction', 'Original request', 'Recipient', 'Amount'/);
+  assert.ok(paymentWorkspace.includes("'Purpose', 'Amount', 'Received'"), 'Petty Cash instruction document must retain its amount');
+  assert.ok(supplierQuote.includes('money(item.unitPrice'), 'supplier-origin quotations must retain their prices');
 });
 
 test('API client reports network and timeout failures once with request metadata', () => {

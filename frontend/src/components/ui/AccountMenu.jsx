@@ -77,12 +77,14 @@ export default function AccountMenu({ user, onProfile, onLogout }) {
         </div>
       </div>
       <div className="p-1.5">
-        <button type="button" role="menuitem" onClick={() => { setOpen(false); onProfile(); }}
-          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-colors hover:bg-accent-tint hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
-          <UserRound size={15} aria-hidden="true" />
-          <span>My Profile</span>
-        </button>
-        <div className="my-1 border-t border-subtle" aria-hidden="true" />
+        {onProfile && <>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); onProfile(); }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-colors hover:bg-accent-tint hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
+            <UserRound size={15} aria-hidden="true" />
+            <span>My Profile</span>
+          </button>
+          <div className="my-1 border-t border-subtle" aria-hidden="true" />
+        </>}
         <button type="button" role="menuitem" disabled={signingOut} onClick={() => void handleLogout()}
           className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-colors hover:bg-accent-tint hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus disabled:opacity-60">
           <LogOut size={15} aria-hidden="true" />

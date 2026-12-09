@@ -2,41 +2,27 @@ import { ChevronLeft, ChevronRight, LayoutDashboard } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import { canAccessPage, rolesForUser, workspacePageGroupsForUser } from '../../utils/access.js';
+import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 export default function PortalSidebarFrame({
-  accent, groups, user, page, counts = {}, open, collapsed,
-  onNavigate, onClose, onToggleCollapse
+  accent, groups, user, portal, page, counts = {}, open, collapsed,
+  onNavigate, onClose, onToggleCollapse, includeWorkspacePages = true
 }) {
-  // A single-role portal shows exactly the links its sidebar lists, filtered by
-  // the user's effective permissions. Pages the sidebar leaves out on purpose
-  // (review queues, department administration) stay reachable from dashboard
-  // cards and notification links, but are never appended to the menu.
+  const userRoles = rolesForUser(user);
   const permittedGroups = groups.map((group) => ({
     ...group,
     links: group.links.filter((link) => canAccessPage(user, link.name))
   })).filter((group) => group.links.length);
-  const isMultiRole = rolesForUser(user).length > 1;
-  // A user with several roles gets one combined, permission-filtered menu. The
-  // page list is already unique, ordered and contains a single Dashboard, so we
-  // do not merge the individual portal menus on top of it (that caused the
-  // Dashboard to appear twice and the order to change between portals).
-  const knownLinks = new Map();
-  for (const group of groups) {
-    for (const link of group.links) {
-      if (!knownLinks.has(link.name)) knownLinks.set(link.name, link);
-    }
-  }
-  const navigationGroups = isMultiRole
-    ? workspacePageGroupsForUser(user).map((group) => ({
-        section: group.section,
-        links: group.pages
-          .filter((name) => canAccessPage(user, name))
-          .map((name) => {
-            const known = knownLinks.get(name);
-            return { name, icon: known?.icon || LayoutDashboard, label: known?.label };
-          })
-      }))
-    : permittedGroups;
+  const existingPages = new Set(permittedGroups.flatMap((group) => group.links.map((link) => link.name)));
+  const additionalGroups = (!includeWorkspacePages ? [] : workspacePageGroupsForUser(user)).map((group) => ({
+    section: group.section,
+    links: group.pages
+      .filter((name) => !existingPages.has(name))
+      .map((name) => ({ name, icon: LayoutDashboard }))
+  })).filter((group) => group.links.length);
+  const navigationGroups = userRoles.length > 1
+    ? roleNavigationGroupsForUser(user)
+    : [...permittedGroups, ...additionalGroups];
 
   return <>
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-brand pb-4 pt-5 shadow-dashboard transition-transform ${accent.aside} ${collapsed ? 'px-4 lg:w-20 lg:px-2' : 'px-4'} lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
@@ -56,14 +42,17 @@ export default function PortalSidebarFrame({
           return <div key={group.section}>
             <div className={`mb-2 px-3 text-[9px] font-extrabold tracking-[.16em] ${accent.sectionText} ${collapsed ? 'lg:hidden' : ''}`}>{group.section}</div>
             <div className="space-y-1">
-              {links.map(({ name, label, icon: Icon }) => <button key={name} onClick={() => { onNavigate(name); onClose(); }}
-                type="button" aria-label={label || name} aria-current={page === name ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
-                className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${page === name ? accent.active : `${accent.mutedText} ${accent.hover}`}`}>
+              {links.map(({ name, label, icon: Icon, portal: linkPortal }) => {
+                const active = page === name && (!linkPortal || linkPortal === portal);
+                return <button key={name} onClick={() => { onNavigate(name, undefined, linkPortal || portal); onClose(); }}
+                  type="button" aria-label={label || name} aria-current={active ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
+                  className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${active ? accent.active : `${accent.mutedText} ${accent.hover}`}`}>
                 <Icon size={17} strokeWidth={1.8} />
                 <span className={`flex-1 ${collapsed ? 'lg:hidden' : ''}`}>{label || name}</span>
                 <SidebarBadge count={counts[name]} floating={collapsed} />
-                {page === name && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
-              </button>)}
+                {active && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
+              </button>;
+              })}
             </div>
           </div>;
         })}

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { STOCKKEEPER_PAGES } from '../src/utils/access.js';
+import { ROLE_NAVIGATION } from '../src/utils/roleNavigation.js';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const app = read('../src/App.jsx');
@@ -85,19 +86,27 @@ test('App wires every redesigned Stock Keeper page and its portal APIs', () => {
   assert.ok(STOCKKEEPER_PAGES.every((page) => app.includes(`'${page}'`)));
 });
 
-test('sidebar uses every canonical Stock Keeper page and every link can carry a real badge', () => {
-  assert.match(sidebar, /STOCKKEEPER_PAGES\.map/);
-  for (const page of STOCKKEEPER_PAGES) {
-    const key = /^[A-Za-z]+$/.test(page) ? page : `'${page}'`;
-    assert.ok(sidebar.includes(`${key}:`), `sidebar icon missing for ${page}`);
-  }
+test('Stock Keeper sidebar contains only the seven approved pages in order', () => {
+  const links = ROLE_NAVIGATION.storekeeper[0].links.map(({ label, name }) => label || name);
+  assert.deepEqual(links, [
+    'Dashboard', 'Requests from Supervisors', 'Stock In', 'Stock Out',
+    'Display Before Delivery', 'Bin Card', 'Inventory Reports'
+  ]);
+  assert.equal(ROLE_NAVIGATION.storekeeper[0].section, 'STOCK WORKSPACE');
+  assert.match(sidebar, /includeWorkspacePages=\{false\}/);
+  assert.match(sidebar, /roleNavigationGroupsForUser/);
   assert.match(portalFrame, /<SidebarBadge count=\{counts\[name\]\}/);
   assert.match(portalFrame, /relative flex min-h-10/);
-  assert.match(dashboard, /stats\.pendingRequests/);
-  assert.match(dashboard, /stats\.expectedDeliveries/);
-  assert.match(dashboard, /summary\?\.requestsAwaitingAction/);
-  assert.match(dashboard, /summary\?\.expectedDeliveries/);
-  assert.match(dashboard, /stats\.unreadNotifications/);
+});
+
+test('Stock Keeper dashboard reads inventory statistics from the database summary', () => {
+  for (const field of [
+    'totalStockItems', 'totalStockIn', 'totalStockOut', 'availableStockBalance',
+    'lowStockItems', 'zeroStockItems'
+  ]) {
+    assert.match(dashboard, new RegExp(`stats\\.${field}`), `${field} should come from the API summary`);
+  }
+  assert.match(dashboard, /summary\?\.recentActivities\?\.length/);
 });
 
 test('Stock Keeper dashboard removes its heading while preserving dashboard content and notifications', () => {
@@ -215,9 +224,12 @@ test('Supervisor request register shows every required column and all eight stat
 test('register actions are limited to the state of the routed request', () => {
   assert.match(requests, /group\.decision === 'Pending' && <>/);
   assert.match(requests, /group\.decision === 'Accepted' && group\.lines\.some/);
-  assert.match(requests, /Issue Items \/ Tanga Ibikoresho/);
-  assert.match(requests, /Ndabyemeye \(Accept Request\)/);
-  assert.match(requests, /Confirm Items Issued \/ Emeza ko Ibikoresho Byatanzwe/);
+  assert.match(requests, /<PackageCheck size=\{13\} \/>Issue Items/);
+  assert.doesNotMatch(requests, /Tanga Ibikoresho/);
+  assert.match(requests, /openDecision\(group, 'Accepted'\)[\s\S]*?<CheckCircle2 size=\{13\} \/>Accept Request/);
+  assert.doesNotMatch(requests, /Ndabyemeye/);
+  assert.match(requests, /Confirm Items Issued/);
+  assert.doesNotMatch(requests, /Emeza ko Ibikoresho Byatanzwe/);
   assert.match(requests, /portalApi\.issueRequest\(issue\.requestId/);
   assert.match(requests, /Reason for quantities not issued/);
 });
@@ -235,11 +247,12 @@ test('Supervisor routes only to Stock Keeper or HOD without approving the reques
   assert.match(detail, /portalApi\.routeRequest\(requisition\.id, \{ destination, comments: routingComments\.trim\(\) \}\)/);
 });
 
-test('Supervisor sidebar uses the reduced reviewer navigation and canonical page routes', () => {
-  // The Reviewer sidebar no longer exposes the review queue or department
-  // administration; those pages stay reachable from dashboard cards and links.
-  assert.doesNotMatch(supervisorSidebar, /name: 'Approvals'/, 'the review queue is not a sidebar link');
-  assert.match(supervisorSidebar, /name: 'My Procurement Requests'/);
+test('Supervisor sidebar exposes review and request navigation without create link', () => {
+  const supervisorLinks = ROLE_NAVIGATION.supervisor[0].links;
+  assert.ok(supervisorLinks.some(({ name }) => name === 'Approvals'), 'Approvals must be reachable from the Supervisor sidebar');
+  assert.ok(supervisorLinks.some(({ name }) => name === 'My Procurement Requests'));
+  assert.equal(supervisorLinks.some(({ name }) => name === 'Create Purchase Request'), false);
+  assert.match(supervisorSidebar, /roleNavigationGroupsForUser/);
   assert.match(app, /const routedDestination = canonicalPage\(parsed\.page\) \|\| defaultPageForUser\(user\)/);
   assert.match(app, /canAccessPage\(user, routedDestination\)/);
   assert.doesNotMatch(app, /canAccessPage\(user, parsed\.page \|\| defaultPageForPortal\(parsed\.portal\)\)/);

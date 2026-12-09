@@ -27,17 +27,34 @@ test('supervisor overview does not load the recent-requests list it no longer re
   assert.match(dashboard, /if \(!enabled\)/);
 });
 
-test('requester overview renders cards only', () => {
+test('requester overview shows only authenticated-user request context and authorized actions', () => {
   const returnStart = requesterDashboard.indexOf('return <div data-testid="requester-dashboard"');
   assert.ok(returnStart > -1);
   const rendered = requesterDashboard.slice(returnStart);
   assert.match(rendered, /data-testid="workspace-grid"/);
   assert.match(rendered, /cards\.map\(\(card\) => <WorkspaceCard/);
-  for (const removed of ['dashboard-title', 'welcome-title', 'Quick actions', 'My recent requests', 'Unread notifications', 'useRecentRequests']) {
-    assert.doesNotMatch(rendered, new RegExp(removed.replace(/[?*+()]/g, '\\$&')), `${removed} must not appear in the requester overview`);
+  for (const required of [
+    'welcome-title', 'Requester quick access', 'My recent requests',
+    'Recent notifications', 'Messages'
+  ]) {
+    assert.ok(rendered.includes(required), `requester dashboard should render ${required}`);
+  }
+  for (const forbidden of ['Finance statistics', 'Petty Cash', 'Stock Keeper management', 'Other users']) {
+    assert.doesNotMatch(rendered, new RegExp(forbidden, 'i'));
   }
   for (const removedCard of ['Information required', 'Unread messages', 'Unread notices']) {
     assert.doesNotMatch(requesterDashboard, new RegExp(`label: '${removedCard}'`), `${removedCard} card must be removed`);
+  }
+});
+
+test('Requester quick access contains no management or cross-department pages', () => {
+  const quickLinks = requesterDashboard.slice(requesterDashboard.indexOf('const quickLinks = ['), requesterDashboard.indexOf('];', requesterDashboard.indexOf('const quickLinks = [')));
+  assert.match(quickLinks, /Requester Dashboard/);
+  assert.match(quickLinks, /REQUESTS_PAGE/);
+  assert.match(quickLinks, /CREATE_PAGE/);
+  assert.match(quickLinks, /HISTORY_PAGE/);
+  for (const removed of ['Finance', 'Petty Cash', 'Stock Keeper', 'Administrator', 'Reports']) {
+    assert.doesNotMatch(quickLinks, new RegExp(removed.replace(/[?*+()]/g, '\\$&')), `${removed} must not appear in requester quick access`);
   }
 });
 

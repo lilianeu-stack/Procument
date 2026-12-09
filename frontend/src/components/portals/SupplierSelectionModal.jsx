@@ -7,7 +7,6 @@ import StatusBadge from '../ui/StatusBadge.jsx';
 import { EmptyState, ErrorMessage } from '../ui/PageCard.jsx';
 import { dateLabel } from '../../utils/format.js';
 import { toDateInputValue } from '../../utils/dates.js';
-import { formatRwf } from '../../utils/purchaseCalculations.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TODAY = toDateInputValue();
@@ -137,10 +136,6 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
               {order?.supplier || 'Supplier recorded on the order'} · Delivery {dateLabel(order?.deliveryDate)}
             </p>
           </div>
-          <div className="text-right text-xs">
-            <span className="block text-black">Total</span>
-            <strong className="text-black">{formatRwf(order?.total)}</strong>
-          </div>
         </div>
       </section>
 
@@ -215,7 +210,6 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
         <dl className="mt-4 grid gap-2 text-xs sm:grid-cols-2">
           <div><dt className="text-[10px] text-black">Purchase order</dt><dd className="font-bold">{order?.reference || 'Assigned when saved'}</dd></div>
           <div><dt className="text-[10px] text-black">Suppliers selected</dt><dd className="font-bold">{chosen.length}</dd></div>
-          <div><dt className="text-[10px] text-black">Total</dt><dd className="font-bold">{formatRwf(order?.total)}</dd></div>
           <div><dt className="text-[10px] text-black">Submission deadline</dt><dd className="font-bold">{deadline ? dateLabel(deadline) : 'Not configured'}</dd></div>
         </dl>
         <ul className="mt-3 space-y-1.5 rounded-lg border border-brand bg-white p-3 text-xs">

@@ -24,6 +24,7 @@ export const permissions = [
   ['read_messages', 'read', 'Message', false, 'View conversations the user is authorized to access.'],
   ['send_messages', 'create', 'Message', false, 'Send messages to authorized recipients.'],
   ['read_notifications', 'read', 'Notification', true, 'View notifications addressed to the signed-in user.'],
+  ['create_notifications', 'create', 'Notification', true, 'Create notifications addressed to the signed-in user.'],
   ['manage_notifications', 'manage', 'Notification', true, 'Manage notifications addressed to the signed-in user.'],
   ['read_audit_logs', 'read', 'AuditLog', false, 'View audit log entries.'],
   ['review_procurement_requests', 'review', 'ProcurementRequest', false, 'Review requests routed to Procurement.'],

@@ -18,7 +18,10 @@ export default function LoginPage({ onLogin }) {
     setBusy(true);
     setError('');
     try { await onLogin(email, password); }
-    catch (exception) { setError(exception.message || 'Sign in failed. Please try again.'); }
+    catch (exception) {
+      const reason = String(exception?.message || '').trim() || 'Invalid email or password.';
+      setError(`Login failed. Reason: ${reason}`);
+    }
     finally { setBusy(false); }
   }
 

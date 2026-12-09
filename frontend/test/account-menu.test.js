@@ -12,8 +12,11 @@ const portalSidebarFrame = read('../src/components/portals/PortalSidebarFrame.js
 const portalLayout = read('../src/components/portals/PortalLayout.jsx');
 const portalSidebars = {
   supervisor: read('../src/components/portals/SupervisorSidebar.jsx'),
+  hod: read('../src/components/portals/HODSidebar.jsx'),
   requester: read('../src/components/portals/RequesterSidebar.jsx'),
-  stockkeeper: read('../src/components/portals/StockKeeperSidebar.jsx')
+  stockkeeper: read('../src/components/portals/StockKeeperSidebar.jsx'),
+  finance: read('../src/components/portals/FinanceSidebar.jsx'),
+  'petty-cash': read('../src/components/portals/PettyCashSidebar.jsx')
 };
 const supplierRfq = read('../src/components/portals/SupplierRfqPage.jsx');
 const supplierPricing = read('../src/components/portals/SupplierPricingPage.jsx');
@@ -85,22 +88,25 @@ test('department sidebars keep navigation chrome but drop duplicated account/sta
   ]) {
     assert.ok(!portalSidebarFrame.includes(text), `sidebar frame still renders ${text}`);
   }
-  for (const token of ['BrandLogo', 'aria-label="Main navigation"', 'groups.map', 'onNavigate(name)', 'onToggleCollapse']) {
+  for (const token of ['BrandLogo', 'aria-label="Main navigation"', 'groups.map', 'onNavigate(name, undefined, linkPortal || portal)', 'onToggleCollapse']) {
     assert.match(portalSidebarFrame, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `missing ${token}`);
   }
 
   for (const [name, source] of Object.entries(portalSidebars)) {
-    assert.match(source, /<PortalSidebarFrame \{\.\.\.props\} accent=\{accent\} groups=\{groups\} \/>/, `${name} should use the cleaned shared frame`);
+    assert.match(source, /<PortalSidebarFrame \{\.\.\.props\} accent=\{accent\} groups=\{roleNavigationGroupsForUser\(props\.user\)\} includeWorkspacePages=\{false\} \/>/,
+      `${name} should use its centralized role navigation`);
     for (const token of ['statusText', 'profile:', 'badge:', 'dot:', 'portalLabel']) {
       assert.ok(!source.includes(token), `${name} still configures ${token}`);
     }
   }
 });
 
-test('department layout passes identity only to the navbar, not the sidebar', () => {
+test('department layout passes role identity to navigation and the navbar', () => {
   const sidebarTag = portalLayout.match(/<Sidebar[\s\S]*?\/>/)?.[0] || '';
   const headerTag = portalLayout.match(/<SharedHeader[\s\S]*?\/>/)?.[0] || '';
-  assert.doesNotMatch(sidebarTag, /user=|onLogout/);
+  assert.match(sidebarTag, /user=\{user\}/);
+  assert.match(sidebarTag, /portal=\{portal\}/);
+  assert.doesNotMatch(sidebarTag, /onLogout/);
   assert.match(headerTag, /user=\{user\}/);
   assert.match(headerTag, /onLogout=\{onLogout\}/);
   assert.match(headerTag, /onProfile=/);

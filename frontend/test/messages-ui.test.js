@@ -67,5 +67,6 @@ test('every applicable portal routes to the shared Messages page', () => {
   assert.ok(app.includes('portal="supervisor"'));
   assert.ok(access.includes("'Messages'"));
   assert.ok(adminSidebar.includes("{ name: 'Messages', icon: MessageSquare }"));
-  assert.ok(stockSidebar.includes('Messages: MessageSquare'));
+  assert.ok(!stockSidebar.includes('Messages: MessageSquare'));
+  assert.ok(access.includes("'Messages'"), 'Stock Keeper message access should remain available');
 });

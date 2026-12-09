@@ -37,7 +37,7 @@ test('all four authenticated sidebars render the same badge from one count map',
   }
   assert.match(appLayout, /counts=\{counts\}/);
   assert.match(portalLayout, /counts=\{counts\}/);
-  assert.match(appLayout, /<Sidebar user=\{user\} page=\{page\} counts=\{counts\}/);
+  assert.match(appLayout, /<Sidebar user=\{user\} portal=\{portal\} page=\{page\} counts=\{counts\}/);
   assert.match(portalLayout, /counts=\{counts\}/);
 });
 

@@ -6,7 +6,6 @@ import ExcelJS from 'exceljs';
 import sharp from 'sharp';
 import pool from '../config/db.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
-import { amountInWords } from '../utils/money.js';
 import { withPortalIdentity } from '../utils/roles.js';
 import { hasApiPermission } from '../lib/route-permissions.js';
 import { getSettings } from './settings.js';
@@ -187,7 +186,7 @@ const EXPORT_DEFINITIONS = {
     },
     sql: `
       SELECT p.reference AS Reference, COALESCE(r.reference, '—') AS Requisition,
-        COALESCE(f.reference, '—') AS RFQ, s.name AS Supplier, p.total AS Total,
+        COALESCE(f.reference, '—') AS RFQ, s.name AS Supplier,
         p.status AS Status, COALESCE(p.delivery_date, '—') AS 'Delivery date',
         COALESCE(p.approved_at, '—') AS 'Approved at', COALESCE(p.created_at, '—') AS 'Created at'
       FROM purchase_orders p
@@ -270,7 +269,7 @@ const EXPORT_DEFINITIONS = {
     sql: `
       SELECT i.sku AS SKU, i.name AS Item, i.category AS Category, i.unit AS Unit,
         i.quantity AS 'Quantity on hand', i.reorder_level AS 'Reorder level',
-        i.unit_cost AS 'Unit cost', IF(i.quantity <= i.reorder_level, 'Low stock', 'OK') AS Status,
+        IF(i.quantity <= i.reorder_level, 'Low stock', 'OK') AS Status,
         i.updated_at AS 'Updated at'
       FROM items i
       WHERE 1 = 1 {{dateFilter}}
@@ -411,7 +410,6 @@ const EXPORT_DEFINITIONS = {
     sql: `
       SELECT i.sku AS SKU, i.name AS Item, i.category AS Category, i.unit AS Unit,
         i.quantity AS 'Quantity on hand', i.reorder_level AS 'Reorder level',
-        i.unit_cost AS 'Unit cost',
         (CASE WHEN i.quantity = 0 THEN 'Out of Stock'
           WHEN i.quantity <= i.reorder_level THEN 'Low Stock' ELSE 'Available' END) AS Status,
         i.updated_at AS 'Updated at'
@@ -464,7 +462,7 @@ const EXPORT_DEFINITIONS = {
       SELECT i.sku AS SKU, i.name AS Item, i.category AS Category,
         COALESCE(d.name, 'General storage') AS Location, i.unit AS Unit,
         i.quantity AS 'Current balance', i.reorder_level AS 'Minimum level',
-        i.unit_cost AS 'Unit cost', i.updated_at AS 'Updated at',
+        i.updated_at AS 'Updated at',
         CASE WHEN i.quantity = 0 THEN 'Out of stock'
           WHEN i.quantity <= i.reorder_level THEN 'Low stock' ELSE 'Available' END AS Status
       FROM items i LEFT JOIN departments d ON d.id = i.department_id
@@ -919,10 +917,8 @@ const RECORD_QUERIES = {
     roles: ['admin', 'procurement'],
     label: 'Purchase Order',
     sql: `
-      SELECT p.id, p.reference, p.type, p.total, p.status, p.delivery_date AS deliveryDate,
+      SELECT p.id, p.reference, p.type, p.status, p.delivery_date AS deliveryDate,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
-        p.subtotal, p.vat_rate AS vatRate, p.vat_amount AS vatAmount,
-        p.amount_in_words AS amountInWords,
         p.prepared_signature AS preparedSignature, p.approved_signature AS approvedSignature,
         p.approved_at AS approvedAt, p.created_at AS createdAt,
         s.name AS supplier, s.contact_name AS contactName, s.phone AS supplierPhone,
@@ -936,8 +932,7 @@ const RECORD_QUERIES = {
       WHERE p.id = ?`,
     itemsSql: `
       SELECT poi.item_name AS Item, COALESCE(poi.description, '') AS Description,
-        poi.quantity AS Quantity, poi.unit AS Unit,
-        poi.unit_price AS 'Unit price', poi.line_total AS 'Line total'
+        poi.quantity AS Quantity, poi.unit AS Unit
       FROM purchase_order_items poi WHERE poi.purchase_order_id = ? ORDER BY poi.id`,
     auditSql: `
       SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
@@ -1416,7 +1411,6 @@ async function drawPurchaseOrderDocument(doc, record) {
   drawOfficialField(doc, 'Date:', documentDate(row.createdAt), secondColumnX, y, columnWidth);
   y += 38;
   drawOfficialField(doc, 'Date of Delivery:', documentDate(row.deliveryDate), 40, y, columnWidth);
-  drawOfficialField(doc, 'Payment Modalities:', '100%', secondColumnX, y, columnWidth);
   y += 34;
   doc.save().rect(40, y, doc.page.width - 80, 34).fill(THEME.stripe).restore();
   doc.save().rect(40, y, 3, 34).fill(THEME.teal).restore();
@@ -1432,18 +1426,14 @@ async function drawPurchaseOrderDocument(doc, record) {
     number: String(index + 1),
     quantity: documentValue(item.Quantity),
     unit: documentValue(item.Unit) || 'unit',
-    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - '),
-    unitPrice: moneyText(item['Unit price']),
-    lineTotal: moneyText(item['Line total'])
+    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - ')
   }));
   y = drawOfficialTable(doc, {
     columns: [
       { key: 'number', label: 'Item No.', weight: 0.8, align: 'center' },
       { key: 'quantity', label: 'Quantity', weight: 0.7, align: 'center' },
       { key: 'unit', label: 'Unit', weight: 0.7, align: 'center' },
-      { key: 'description', label: 'Description', weight: 2.0 },
-      { key: 'unitPrice', label: 'Unit Price', weight: 1.1, align: 'right' },
-      { key: 'lineTotal', label: 'Total Price', weight: 1.1, align: 'right' }
+      { key: 'description', label: 'Description', weight: 3.1 }
     ],
     rows: itemRows,
     emptyRows: 0,
@@ -1451,39 +1441,7 @@ async function drawPurchaseOrderDocument(doc, record) {
     pageStart
   });
 
-  y = ensureSpace(doc, y, 132, pageStart);
-  const valueX = doc.page.width - 40 - 210;
-  const totalValue = `${moneyText(row.total)} RWF`;
-  doc.save().rect(valueX - 12, y - 8, 222, 48).fill(THEME.stripe).restore();
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
-    .text('VAT:', valueX, y, { width: 90, align: 'right', lineBreak: false });
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
-    .text(`${documentValue(row.vatRate) || '0'}% - ${moneyText(row.vatAmount)} RWF`, valueX + 96, y, {
-      width: 114, align: 'right', lineBreak: false
-    });
-  y += 18;
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
-    .text('Total Amount:', valueX, y, { width: 90, align: 'right', lineBreak: false });
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
-    .text(totalValue, valueX + 96, y, { width: 114, align: 'right', lineBreak: false });
-  y += 30;
-
-  doc.save().rect(40, y - 8, doc.page.width - 80, 46).fill(THEME.stripeStrong).restore();
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
-    .text('Total Amount in Words: Rwandan Francs', 48, y, {
-      width: doc.page.width - 96, lineBreak: false
-    });
-  y += 15;
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
-    .text(documentValue(row.amountInWords) || amountInWords(row.total), 48, y, {
-      width: doc.page.width - 96, lineBreak: false, ellipsis: true
-    });
-  y += 17;
-  doc.font('Helvetica').fontSize(8).fillColor(THEME.muted)
-    .text('Currency: Rwandan Francs (RWF)', 48, y, { width: doc.page.width - 96, lineBreak: false });
-  y += 26;
-
-  y = ensureSpace(doc, y, 110, pageStart);
+  y = ensureSpace(doc, y, 70, pageStart);
   const approved = Boolean(row.approvedAt && row.approvedBy);
   await drawSignatureField(doc, 'Prepared By:', row.preparedBy, row.preparedSignature, 40, y, columnWidth);
   await drawSignatureField(

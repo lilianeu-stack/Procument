@@ -17,3 +17,13 @@ test('Add User offers the requested role labels and department assignments', () 
   assert.match(adminPages, /REQUIRED_DEPARTMENT_ROLES = ROLES\.filter\(\(role\) => role !== 'admin'\)/);
   assert.match(adminPages, /Department \/ subdepartment/);
 });
+
+test('Add User loads roles dynamically from the administrator API', () => {
+  const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  const pageContent = readFileSync(new URL('../src/pages/PageContent.jsx', import.meta.url), 'utf8');
+  assert.match(app, /admin\/users\/assignable-roles/);
+  assert.match(pageContent, /onGetAssignableRoles=\{actions\.onGetAssignableRoles\}/);
+  assert.match(adminPages, /FALLBACK_ROLE_OPTIONS/);
+  assert.match(adminPages, /'storekeeper', 'committee'/);
+  assert.match(adminPages, /roleOptions\?\.length \? roleOptions : FALLBACK_ROLE_OPTIONS/);
+});

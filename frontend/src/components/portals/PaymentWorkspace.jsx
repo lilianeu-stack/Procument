@@ -103,8 +103,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [reason, setReason] = useState('');
   const [amount, setAmount] = useState('');
   const [recipient, setRecipient] = useState('');
-  const [purpose, setPurpose] = useState('');
-  const [currencyCode, setCurrencyCode] = useState('RWF');
   const [paymentMethod, setPaymentMethod] = useState('Petty Cash');
   const [pettyCashUsers, setPettyCashUsers] = useState([]);
   const [assignedUserId, setAssignedUserId] = useState('');
@@ -185,10 +183,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getFinancePaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('finance');
-      setAmount(String(response.request.amount || ''));
-      setRecipient(response.request.recipientName || '');
-      setPurpose(response.request.purpose || '');
-      setCurrencyCode(response.request.currency || 'RWF');
+      const currentAmount = Number(response.request.amount || 0);
+      setAmount(currentAmount > 0 ? currentAmount.toFixed(2) : '');
     } catch (exception) { setError(exception.message || 'Payment request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -199,10 +195,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getHodPaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('hod-payment');
-      setAmount(String(response.request.amount || ''));
-      setRecipient(response.request.recipientName || '');
-      setPurpose(response.request.purpose || '');
-      setCurrencyCode(response.request.currency || 'RWF');
     } catch (exception) { setError(exception.message || 'Payment request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -214,10 +206,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const requisition = response.requisition;
       setDetail(requisition);
       setDetailKind('hod-requisition');
-      setAmount(String(requisition.total || ''));
-      setRecipient(requisition.requester || '');
-      setPurpose(requisition.justification || requisition.title || '');
-      setCurrencyCode('RWF');
     } catch (exception) { setError(exception.message || 'Department request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -360,7 +348,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
             <h2 className="display-font mt-2 text-2xl font-extrabold">Welcome, {user?.name?.split(' ')[0] || 'there'}</h2>
             <p className="mt-2 max-w-2xl text-sm leading-6">
               {finance ? 'Review authorized Department payment requests, record a decision, then route approved payments to Petty Cash.' :
-                hod ? 'Review Department requests and follow the progress of payments routed through Finance.' :
+                hod ? 'Review Department requests for Procurement and follow existing Finance payments.' :
                   'Accept authorized payment instructions, record actual disbursements, and retain payment proof.'}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
@@ -391,7 +379,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         <TableScroll minWidth={900}>
           <table className="w-full text-left text-xs">
             <thead className="border-b border-subtle text-[10px] uppercase text-black"><tr>
-              {['Reference', 'Department', 'Recipient', 'Amount', 'Date', 'Status'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}
+              {['Reference', 'Department', 'Recipient', 'Date', 'Status'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}
             </tr></thead>
             <tbody className="divide-y divide-subtle">
               {(portal === 'finance' ? (extras.paymentRequests || []) : (extras.payments || [])).map((item) =>
@@ -399,7 +387,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                   <td className="px-3 py-3 font-bold">{item.reference || item.paymentReference || item.instructionReference}</td>
                   <td className="px-3 py-3">{item.department || '—'}</td>
                   <td className="px-3 py-3">{item.recipientName || item.requesterName || '—'}</td>
-                  <td className="px-3 py-3">{currency(item.amount, item.currency || 'RWF')}</td>
                   <td className="px-3 py-3">{dateLabel(item.paymentDate || item.createdAt)}</td>
                   <td className="px-3 py-3"><StatusBadge value={item.status || item.paymentStatus || 'Recorded'} /></td>
                 </tr>)}
@@ -423,13 +410,13 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       {error && <ErrorState message={error} />}
       {portal === 'finance' ? <TableScroll minWidth={900}>
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Type', 'Reference', 'Supplier / Department', 'Amount', 'Status', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Type', 'Reference', 'Supplier / Department', 'Supplier invoice amount', 'Status', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">
             {documents.filter((item) => JSON.stringify(item).toLowerCase().includes(search.toLowerCase())).map((item) =>
               <tr key={`${item.documentType}-${item.id}`}>
                 <td className="px-3 py-3">{item.documentType}</td><td className="px-3 py-3 font-bold">{item.displayRef}</td>
                 <td className="px-3 py-3">{item.supplierName || item.department || '—'}</td>
-                <td className="px-3 py-3">{currency(item.amount, item.currency || 'RWF')}</td>
+                <td className="px-3 py-3">{item.documentType === 'Invoice' ? currency(item.amount, item.currency || 'RWF') : '—'}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
                   <td className="px-3 py-3">
                     {item.documentType === 'Payment Request'
@@ -454,11 +441,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     return <Panel title="Petty Cash ledger">
       {!extras.entries?.length ? <EmptyState title="No ledger activity" description="Recorded payments and fund entries will appear here." /> :
         <TableScroll minWidth={900}><table className="w-full text-left text-xs">
-          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Type', 'Direction', 'Reference', 'Description', 'Amount', 'Recorded balance'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Type', 'Direction', 'Reference', 'Description', 'Recorded balance'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{extras.entries.map((entry) => <tr key={entry.id}>
             <td className="px-3 py-3">{dateLabel(entry.createdAt)}</td><td className="px-3 py-3">{entry.entryType}</td><td className="px-3 py-3">{entry.direction}</td>
             <td className="px-3 py-3 font-bold">{entry.reference || entry.instructionReference || '—'}</td><td className="px-3 py-3">{entry.description}</td>
-            <td className="px-3 py-3">{currency(entry.amount)}</td>            <td className="px-3 py-3">Not tracked</td>
+            <td className="px-3 py-3">Not tracked</td>
           </tr>)}</tbody>
         </table></TableScroll>}
     </Panel>;
@@ -469,11 +456,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search payment reference" className="field mb-4 max-w-md bg-white" />
       {!filteredRows.length ? <EmptyState title="No payments recorded" description="Confirmed payments will appear here." /> :
         <TableScroll minWidth={850}><table className="w-full text-left text-xs">
-          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Payment reference', 'Instruction', 'Original request', 'Recipient', 'Amount', 'Payment date', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Payment reference', 'Instruction', 'Original request', 'Recipient', 'Payment date', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{filteredRows.map((item) => <tr key={item.id}>
             <td className="px-3 py-3 font-bold">{item.paymentReference}</td><td className="px-3 py-3">{item.instructionReference}</td>
             <td className="px-3 py-3">{item.originalDocumentRef || item.paymentRequestReference}</td><td className="px-3 py-3">{item.recipientName}</td>
-            <td className="px-3 py-3">{currency(item.amount, item.currency)}</td><td className="px-3 py-3">{dateLabel(item.paymentDate)}</td><td className="px-3 py-3">{item.paidByName}</td>
+            <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td><td className="px-3 py-3">{item.paidByName}</td>
             <td className="px-3 py-3"><button type="button" onClick={() => openInstruction(item.instructionId)} className="font-bold underline">View history</button></td>
           </tr>)}</tbody>
         </table></TableScroll>}
@@ -505,7 +492,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
               ? ['Instruction reference', 'Original request', 'Document title', 'Department', 'Requested by', 'Recipient', 'Purpose', 'Amount', 'Received', 'Required by', 'Finance officer', 'Status', 'Action']
               : isHodDepartmentQueue
               ? ['Request', 'Requester', 'Department', 'Submitted', 'Status', 'Action']
-              : ['Reference', 'Original request', 'Department', 'Recipient', 'Amount', 'Status', 'Action']).map((head) => <th key={head} className="px-3 py-3">{head}</th>)}
+              : ['Reference', 'Original request', 'Department', 'Recipient', 'Status', 'Action']).map((head) => <th key={head} className="px-3 py-3">{head}</th>)}
           </tr></thead>
           <tbody className="divide-y divide-subtle">
             {listRows.map((item) => <tr key={item.id}>
@@ -533,7 +520,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                 <td className="px-3 py-3">{isHodDepartmentQueue ? item.requester : item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{item.recipientName || item.requester || '—'}</td>
-                <td className="px-3 py-3">{isHodDepartmentQueue ? currency(item.total) : currency(item.amount, item.currency)}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status || item.instructionStatus} /></td>
               </>}
               <td className="px-3 py-3">
@@ -577,21 +563,16 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
     {error && <ErrorState message={error} />}
     {isPartial && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">
-      Partial payment · {currency(remaining, detail.currency || 'RWF')} remaining
+      Partial payment recorded
     </div>}
     <InfoGrid values={[
       { label: 'Original request', value: detail.originalDocumentRef || detail.requisitionReference || detail.reference },
       { label: 'Document title', value: detail.title || detail.requisitionTitle },
-      { label: 'Payment reference', value: detail.reference || detail.paymentReference },
       { label: 'Department', value: detail.department || detail.departmentName },
       { label: 'Requested by', value: detail.requesterName || detail.requester },
       { label: 'Recipient', value: detail.recipientName },
-      { label: 'Authorized amount', value: currency(detail.amount || detail.total, detail.currency || 'RWF') },
-      { label: 'Paid to date', value: currency(paid, detail.currency || 'RWF') },
-      { label: 'Remaining', value: currency(remaining, detail.currency || 'RWF') },
       { label: 'Status', value: <StatusBadge value={detail.status || detail.paymentStatus || detail.instructionStatus} /> },
       { label: 'Purpose', value: detail.purpose || detail.justification },
-      { label: 'Required payment date', value: dateLabel(detail.requiredPaymentDate || detail.requiredBy) },
       { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
       { label: 'Finance officer', value: detail.financeName },
       { label: 'Payment method', value: detail.paymentMethod }
@@ -619,10 +600,10 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     {detail.items?.length > 0 && <section>
       <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Requested items</h3>
       <TableScroll minWidth={600}><table className="w-full text-left text-xs">
-        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Item', 'Description', 'Quantity', 'Unit', 'Estimated unit cost'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
+        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Item', 'Description', 'Quantity', 'Unit'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
         <tbody className="divide-y divide-subtle">{detail.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
           <td className="px-3 py-2 font-semibold">{item.itemName}</td><td className="px-3 py-2">{item.description || '—'}</td>
-          <td className="px-3 py-2">{item.quantity}</td><td className="px-3 py-2">{item.unit}</td><td className="px-3 py-2">{currency(item.estimatedUnitCost)}</td>
+          <td className="px-3 py-2">{item.quantity}</td><td className="px-3 py-2">{item.unit}</td>
         </tr>)}</tbody>
       </table></TableScroll>
     </section>}
@@ -648,11 +629,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     {detailKind === 'finance' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Finance review</h3>
       {['Pending Finance Review', 'Returned for Clarification'].includes(detail.status) ? <>
+        <label className="block text-xs font-bold">Payment amount (required for Finance review)
+          <input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" placeholder="0.00" />
+        </label>
         <label className="block text-xs font-bold">Decision note (required for rejection or clarification)
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={3000} />
         </label>
         <div className="flex flex-wrap gap-2">
-          <button disabled={busy} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason }))} className={primaryButtonClass()}>Approve</button>
+          <button disabled={busy || !amount.trim() || !Number.isFinite(Number(amount)) || Number(amount) <= 0} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason, amount }))} className={primaryButtonClass()}>Approve</button>
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Finance Rejected', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Rejected', reason }))} className={secondaryButtonClass()}>Reject</button>
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Returned for Clarification', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Returned for Clarification', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
         </div>
@@ -672,11 +656,20 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           </label>
           <div className="flex flex-wrap items-end gap-2">
             <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.setPaymentMethod(detail.id, { method: paymentMethod }))} className={secondaryButtonClass()}>Save method</button>
-            <button disabled={busy || detail.paymentMethod !== 'Petty Cash' || !assignedUserId} type="button" onClick={() => runAction('Pending Petty Cash Acceptance', () => portalApi.forwardPaymentToPettyCash(detail.id, assignedUserId))} className={primaryButtonClass()}>Forward to Petty Cash</button>
           </div>
         </div>
         <p className="text-[11px] text-black">Approval does not mark the request as paid. Petty Cash must accept, disburse, and save proof before completion.</p>
       </>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          disabled={busy || detail.status !== 'Finance Approved' || detail.paymentMethod !== 'Petty Cash' || !assignedUserId}
+          type="button"
+          onClick={() => runAction('Pending Petty Cash Acceptance', () => portalApi.forwardPaymentToPettyCash(detail.id, assignedUserId))}
+          className={primaryButtonClass()}
+        >Send to Petty Cash</button>
+        {detail.status !== 'Finance Approved' && <p className="text-[11px] text-black">Available after Finance approval.</p>}
+        {detail.status === 'Finance Approved' && (detail.paymentMethod !== 'Petty Cash' || !assignedUserId) && <p className="text-[11px] text-black">Select Petty Cash and assign an active officer to enable sending.</p>}
+      </div>
     </section>}
 
     {detailKind === 'hod-requisition' && ['Forwarded to Head of Department', 'Pending HOD Review'].includes(detail.status) && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
@@ -684,49 +677,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       <label className="block text-xs font-bold">Decision note
         <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={2000} />
       </label>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="text-xs font-bold">Payment amount (required for Finance)
-          <input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" />
-        </label>
-        <label className="text-xs font-bold">Currency
-          <input value={currencyCode} onChange={(event) => setCurrencyCode(event.target.value.toUpperCase())} maxLength={10} className="field mt-1 w-full bg-white" />
-        </label>
-        <label className="text-xs font-bold">Payee / recipient
-          <input value={recipient} onChange={(event) => setRecipient(event.target.value)} maxLength={190} className="field mt-1 w-full bg-white" />
-        </label>
-      </div>
-      <label className="block text-xs font-bold">Payment purpose
-        <textarea value={purpose} onChange={(event) => setPurpose(event.target.value)} rows={2} className="field mt-1 w-full bg-white" maxLength={5000} />
-      </label>
       <div className="flex flex-wrap gap-2">
         <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Procurement', reason }))} className={primaryButtonClass()}>Approve to Procurement</button>
-        <button disabled={busy || !amount || !recipient.trim() || !purpose.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Finance', reason, amount, currency: currencyCode, recipientName: recipient, purpose }))} className={primaryButtonClass()}>Approve to Finance</button>
+        <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Finance', reason }))} className={primaryButtonClass()}>Send to Finance</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Reject', reason }))} className={secondaryButtonClass()}>Reject</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Return', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
       </div>
-    </section>}
-
-    {detailKind === 'hod-payment' && detail.status === 'Returned for Clarification' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
-      <h3 className="text-sm font-extrabold">Update and resubmit to Finance</h3>
-      <p className="text-xs text-black">{detail.financeReason || 'Finance requested clarification before continuing.'}</p>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="text-xs font-bold">Payment amount
-          <input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" />
-        </label>
-        <label className="text-xs font-bold">Currency
-          <input value={currencyCode} onChange={(event) => setCurrencyCode(event.target.value.toUpperCase())} maxLength={10} className="field mt-1 w-full bg-white" />
-        </label>
-        <label className="text-xs font-bold">Payee / recipient
-          <input value={recipient} onChange={(event) => setRecipient(event.target.value)} maxLength={190} className="field mt-1 w-full bg-white" />
-        </label>
-      </div>
-      <label className="block text-xs font-bold">Purpose
-        <textarea value={purpose} onChange={(event) => setPurpose(event.target.value)} rows={2} className="field mt-1 w-full bg-white" maxLength={5000} />
-      </label>
-      <label className="block text-xs font-bold">Response to Finance
-        <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} className="field mt-1 w-full bg-white" maxLength={2000} />
-      </label>
-      <button disabled={busy || !amount || !recipient.trim() || !purpose.trim()} type="button" onClick={() => runAction('Pending Finance Review', () => portalApi.resubmitHodPaymentRequest(detail.id, { amount, currency: currencyCode, recipientName: recipient, purpose, comments: reason }))} className={primaryButtonClass()}>Resubmit to Finance</button>
     </section>}
 
     {detailKind === 'petty' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
@@ -749,7 +705,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         await runAction('', async () => {
           const proofData = await filePayload(proof);
           await portalApi.recordPettyCashPayment(detail.id, {
-            amount, paymentDate, paymentReference, recipientName, remarks,
+            amount, paymentDate, paymentReference, recipientName: recipient, remarks,
             proof: proofData, idempotencyKey: submissionKey.current
           });
           submissionKey.current = idempotencyKey();
@@ -784,11 +740,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
     {(detail.payments || []).length > 0 && <section>
       <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Payment history</h3>
-      <TableScroll minWidth={700}><table className="w-full text-left text-xs">
-        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Reference', 'Recipient', 'Amount', 'Recorded by'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
+      <TableScroll minWidth={600}><table className="w-full text-left text-xs">
+        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Reference', 'Recipient', 'Recorded by'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
         <tbody className="divide-y divide-subtle">{detail.payments.map((payment) => <tr key={payment.id}>
           <td className="px-3 py-2">{dateLabel(payment.paymentDate || payment.createdAt)}</td><td className="px-3 py-2">{payment.paymentReference}</td>
-          <td className="px-3 py-2">{payment.recipientName}</td><td className="px-3 py-2">{currency(payment.amount, detail.currency || 'RWF')}</td><td className="px-3 py-2">{payment.paidByName || payment.paidBy}</td>
+          <td className="px-3 py-2">{payment.recipientName}</td><td className="px-3 py-2">{payment.paidByName || payment.paidBy}</td>
         </tr>)}</tbody>
       </table></TableScroll>
     </section>}

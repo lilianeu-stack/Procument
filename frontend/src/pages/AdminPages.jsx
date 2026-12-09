@@ -12,8 +12,8 @@ import { csvRowsToUsers, downloadCsv, parseCsv } from '../utils/csv.js';
 import { departmentDependencyText, requiresDepartmentReassignment } from '../utils/deletePolicy.js';
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 import { userCan } from '../utils/ability.js';
+import { useNotifications } from '../notifications/NotificationProvider.jsx';
 
-const ROLES = ['supervisor', 'approver', 'finance', 'petty_cash', 'procurement', 'auditor', 'admin'];
 const ROLE_LABELS = {
   supervisor: 'Reviewer (Supervisor)',
   requestor: 'Requester',
@@ -26,7 +26,21 @@ const ROLE_LABELS = {
   committee: 'Committee Member',
   admin: 'Administrator'
 };
+// Ordered fallback so the picker is usable before the live role list arrives.
+const FALLBACK_ROLE_OPTIONS = [
+  'supervisor', 'approver', 'finance', 'petty_cash',
+  'procurement', 'storekeeper', 'committee', 'auditor', 'admin'
+].map((slug) => ({ slug, name: ROLE_LABELS[slug] }));
+const ROLES = FALLBACK_ROLE_OPTIONS.map((role) => role.slug);
+// Every non-administrator portal role must belong to a department, matching
+// the backend's DEPARTMENT_ASSIGNED_ROLES rule.
 const REQUIRED_DEPARTMENT_ROLES = ROLES.filter((role) => role !== 'admin');
+
+function roleOptionLabel(option) {
+  if (!option) return '';
+  if (typeof option === 'string') return ROLE_LABELS[option] || option;
+  return ROLE_LABELS[option.slug] || option.name || option.slug;
+}
 
 function roleNames(person) {
   const slugs = person?.roleSlugs?.length
@@ -57,13 +71,21 @@ function RolePicker({ options, selected, onToggle }) {
   const containerRef = useRef(null);
   useCloseOnOutside(containerRef, () => setOpen(false));
   const search = query.trim().toLowerCase();
-  const filtered = options.filter((role) => (ROLE_LABELS[role] || role).toLowerCase().includes(search));
+  const normalizedOptions = (options || []).map((option) => (
+    typeof option === 'string' ? { slug: option, name: ROLE_LABELS[option] || option } : option
+  ));
+  const filtered = normalizedOptions.filter((role) =>
+    `${roleOptionLabel(role)} ${role.slug || ''}`.toLowerCase().includes(search));
+  const labelFor = (slug) => {
+    const match = normalizedOptions.find((option) => option.slug === slug);
+    return match ? roleOptionLabel(match) : (ROLE_LABELS[slug] || slug);
+  };
 
   return <div ref={containerRef} className="mt-1.5">
     {selected.length > 0 && <div className="mb-1.5 flex flex-wrap gap-1.5">
       {selected.map((role) => <span key={role} className="inline-flex items-center gap-1 rounded-md border border-brand bg-hover px-2 py-1 text-[11px] font-bold text-black">
-        {ROLE_LABELS[role] || role}
-        {selected.length > 1 && <button type="button" aria-label={`Remove ${ROLE_LABELS[role] || role}`} onClick={() => onToggle(role)} className="rounded p-0.5 hover:bg-white"><X size={11} /></button>}
+        {labelFor(role)}
+        {selected.length > 1 && <button type="button" aria-label={`Remove ${labelFor(role)}`} onClick={() => onToggle(role)} className="rounded p-0.5 hover:bg-white"><X size={11} /></button>}
       </span>)}
     </div>}
     <button type="button" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="field flex items-center justify-between gap-2 text-left text-xs font-normal">
@@ -76,14 +98,15 @@ function RolePicker({ options, selected, onToggle }) {
         <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search roles…" className="w-full bg-transparent text-xs font-normal outline-none" />
         {query && <button type="button" aria-label="Clear role search" onClick={() => setQuery('')} className="rounded p-0.5 hover:bg-hover"><X size={12} /></button>}
       </div>
-      <div role="listbox" aria-multiselectable="true" className="max-h-52 overflow-y-auto p-1">
+      <div role="listbox" aria-multiselectable="true" className="max-h-64 overflow-y-auto p-1">
         {filtered.length ? filtered.map((role) => {
-          const active = selected.includes(role);
-          return <button type="button" role="option" aria-selected={active} key={role} onClick={() => onToggle(role)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-normal hover:bg-hover">
+          const active = selected.includes(role.slug);
+          return <button type="button" role="option" aria-selected={active} key={role.slug} onClick={() => onToggle(role.slug)} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-normal hover:bg-hover">
             <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border border-brand ${active ? 'bg-brand text-black' : 'bg-white'}`}>{active && <Check size={11} />}</span>
-            <span>{ROLE_LABELS[role] || role}</span>
+            <span>{roleOptionLabel(role)}</span>
+            {role.description && <span className="ml-auto hidden max-w-[55%] truncate text-[10px] text-black sm:block" title={role.description}>{role.description}</span>}
           </button>;
-        }) : <p className="px-3 py-2 text-xs text-black">No roles match “{query}”.</p>}
+        }) : <p className="px-3 py-2 text-xs text-black">{normalizedOptions.length ? `No roles match “${query}”.` : 'No roles are available to assign.'}</p>}
       </div>
     </div>}
   </div>;
@@ -144,16 +167,25 @@ function Notice({ notice, onClose }) {
   </div>;
 }
 
-function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit }) {
+function UserForm({ departments, roleOptions, rolesLoading, initial, defaultDepartmentId, onClose, onSubmit }) {
   const editing = Boolean(initial);
-  const initialRoleSlugs = initial
+  const assignedRoleSlugs = initial
     ? (initial.roleSlugs?.length ? initial.roleSlugs : [initial.role].filter(Boolean))
     : ['supervisor'];
-  const roleOptions = [...new Set([
-    ...ROLES,
-    ...(initial?.role && !ROLES.includes(initial.role) ? [initial.role] : []),
-    ...initialRoleSlugs.filter((slug) => !ROLES.includes(slug))
-  ])];
+  const initialRoleSlugs = assignedRoleSlugs.filter((slug) => slug !== 'requestor');
+  if (!initialRoleSlugs.length) initialRoleSlugs.push('supervisor');
+  // Prefer the live roles returned by the API. Keep the fallback list so the
+  // form still works while loading, and append any role already assigned to
+  // the account so an edit never silently drops it from the picker.
+  const baseRoleOptions = (roleOptions?.length ? roleOptions : FALLBACK_ROLE_OPTIONS)
+    .map((option) => (typeof option === 'string' ? { slug: option, name: ROLE_LABELS[option] || option } : option))
+    .filter((option) => option.slug !== 'requestor');
+  const formRoleOptions = [
+    ...baseRoleOptions,
+    ...initialRoleSlugs
+      .filter((slug) => !baseRoleOptions.some((option) => option.slug === slug))
+      .map((slug) => ({ slug, name: ROLE_LABELS[slug] || slug }))
+  ];
   const selectableDepartments = initial?.departmentId && !departments.some((department) => department.id === initial.departmentId)
     ? [...departments, { id: initial.departmentId, name: initial.department, parentName: 'Current assignment' }]
     : departments;
@@ -217,8 +249,12 @@ function UserForm({ departments, initial, defaultDepartmentId, onClose, onSubmit
       </div>
       <label className="block text-xs font-bold">Phone number <span className="font-normal text-black">(optional)</span><input {...phoneInputProps} value={form.phone} onChange={(event) => setForm({ ...form, phone: limitPhoneInput(event.target.value) })} className="field" /></label>
       <div className="block text-xs font-bold">Roles
-        <RolePicker options={roleOptions} selected={form.roleSlugs} onToggle={toggleRole} />
-        <p className="mt-1 text-[11px] font-normal text-black">Search and select roles. Permissions from every assigned role are combined.</p>
+        <RolePicker options={formRoleOptions} selected={form.roleSlugs} onToggle={toggleRole} />
+        <p className="mt-1 text-[11px] font-normal text-black">
+          {rolesLoading
+            ? 'Loading the complete role list…'
+            : `Search and select one or more of the ${formRoleOptions.length} available roles. Permissions from every assigned role are combined.`}
+        </p>
       </div>
       <div className="block text-xs font-bold">Department / subdepartment{departmentRole && <span className="text-brand"> *</span>}
         <DepartmentPicker departments={selectableDepartments} value={form.departmentId} onChange={(departmentId) => setForm({ ...form, departmentId })} />
@@ -527,6 +563,7 @@ export function AccessControlPage({
   onUpdateRolePermissions, onCreateRole, onUpdateRole, onDeleteRole,
   onCreatePermission, onUpdatePermission, onDeletePermission
 }) {
+  const { notify } = useNotifications();
   const canManageRoles = userCan(user, 'manage', 'Roles');
   const canManageUsers = userCan(user, 'manage', 'Users');
   const canManagePermissions = userCan(user, 'manage', 'Permissions');
@@ -671,7 +708,10 @@ export function AccessControlPage({
   }
 
   async function saveRolePermissions() {
-    if (!currentRole) return;
+    if (!currentRole) {
+      notify({ type: 'warning', title: 'Action required', message: 'Select a role before saving permissions.', module: 'Access control' });
+      return;
+    }
     setBusy(true);
     setRolePermissionError('');
     try {
@@ -681,6 +721,15 @@ export function AccessControlPage({
       setRolePermissionModalOpen(false);
     } catch (exception) {
       setRolePermissionError(exception.message || 'Unable to update role permissions.');
+      const reason = exception?.message || 'Unable to update role permissions.';
+      if (!exception?.reported) {
+        notify({
+          type: 'error',
+          title: 'Operation failed',
+          message: `Permissions could not be saved. Reason: ${reason}`,
+          module: 'Access control'
+        });
+      }
     } finally { setBusy(false); }
   }
 
@@ -790,7 +839,16 @@ export function AccessControlPage({
       await refreshAccessData();
       clearPermissionForm();
     } catch (exception) {
-      setError(exception.message || 'Unable to save permission.');
+      const reason = exception?.message || 'Unable to save permission.';
+      setError(reason);
+      if (!exception?.reported) {
+        notify({
+          type: 'error',
+          title: 'Operation failed',
+          message: `Permission could not be saved. Reason: ${reason}`,
+          module: 'Access control'
+        });
+      }
     } finally { setBusy(false); }
   }
 
@@ -1144,8 +1202,12 @@ export function AccessControlPage({
 export function UsersPage({
   users, departments, onCreateUser, onToggleUser, onCreateDepartment, onDepartmentUsers,
   onUpdateDepartment, onDeleteDepartment, onUpdateUser, onDeleteUser,
-  onResetPassword, onBulkValidate, onBulkImport, onUserActivity, onReportFilters
+  onResetPassword, onBulkValidate, onBulkImport, onUserActivity, onReportFilters,
+  onGetAssignableRoles
 }) {
+  const { notify: pushFeedback } = useNotifications();
+  const [roleOptions, setRoleOptions] = useState(FALLBACK_ROLE_OPTIONS);
+  const [rolesLoading, setRolesLoading] = useState(Boolean(onGetAssignableRoles));
   const [dialog, setDialog] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState(null);
   const [selectedSubdepartment, setSelectedSubdepartment] = useState(null);
@@ -1184,6 +1246,26 @@ export function UsersPage({
     });
   }, [onReportFilters, search, roleFilter, statusFilter, selectedDepartment, selectedSubdepartment]);
 
+  useEffect(() => {
+    if (!onGetAssignableRoles) return undefined;
+    let cancelled = false;
+    setRolesLoading(true);
+    onGetAssignableRoles()
+      .then((result) => {
+        if (cancelled) return;
+        const loaded = Array.isArray(result?.roles)
+          ? result.roles.filter((role) => role && role.slug)
+          : [];
+        if (loaded.length) setRoleOptions(loaded);
+      })
+      .catch(() => {
+        // Keep the fallback roles usable; the shared API feedback already
+        // explains any authorization or connection problem.
+      })
+      .finally(() => { if (!cancelled) setRolesLoading(false); });
+    return () => { cancelled = true; };
+  }, [onGetAssignableRoles]);
+
   const topLevelDepartments = departments.filter((department) => department.parentId === null || department.parentId === undefined);
   const subdepartments = departments.filter((department) => department.parentId !== null && department.parentId !== undefined);
   const assignableDepartments = departments;
@@ -1216,7 +1298,17 @@ export function UsersPage({
     ? (statusFilter === 'all' ? users.length : statusUsers.length)
     : (departmentUsers ? statusUsers.length : (departmentMeta?.userCount ?? activeDepartment?.userCount ?? 0));
 
-  function notify(message, type = 'success') { setNotice({ message, type }); }
+  function notify(message, type = 'success') {
+    const text = String(message || '').trim();
+    if (!text) return;
+    pushFeedback({
+      type: type === 'error' ? 'error' : type === 'warning' ? 'warning' : 'success',
+      title: type === 'error' ? 'Operation failed' : type === 'warning' ? 'Action required' : 'Success',
+      message: text,
+      module: 'Administration'
+    });
+    setNotice(null);
+  }
   function closeDialog(force = false) {
     if (dialogSubmitting.current && !force) return;
     setDialog('');
@@ -1357,7 +1449,7 @@ export function UsersPage({
   }
 
   return <>
-    <Notice notice={notice} onClose={() => setNotice(null)} />
+    {null}
 
     {selectedDepartment === null ? <PageCard
       title="Users Management"
@@ -1498,7 +1590,7 @@ export function UsersPage({
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
             <input value={search} onChange={(event) => { setSearch(event.target.value); setPageIndex(1); }} placeholder="Search name, email, role…" className="field w-full pl-8 sm:w-64" />
           </div>
-          <select value={roleFilter} onChange={(event) => { setRoleFilter(event.target.value); setPageIndex(1); }} aria-label="Filter by role" className="field w-40"><option value="">All roles</option>{ROLES.map((role) => <option key={role} value={role}>{role}</option>)}</select>
+          <select value={roleFilter} onChange={(event) => { setRoleFilter(event.target.value); setPageIndex(1); }} aria-label="Filter by role" className="field w-40"><option value="">All roles</option>{roleOptions.map((role) => <option key={role.slug} value={role.slug}>{roleOptionLabel(role)}</option>)}</select>
           <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPageIndex(1); }} aria-label="Filter by status" className="field w-40"><option value="active">Active accounts</option><option value="inactive">Inactive accounts</option><option value="all">All accounts</option></select>
         </div>
         <p className="text-xs text-black">{departmentLoading ? 'Loading users…' : `${visibleUsers.length} account(s) shown · page ${safePage} of ${totalPages}`}</p>
@@ -1551,7 +1643,7 @@ export function UsersPage({
       </div>}
     </section>}
 
-    {dialog === 'user' && <UserForm departments={assignableDepartments} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : isDepartmentView ? selectedDepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
+    {dialog === 'user' && <UserForm departments={assignableDepartments} roleOptions={roleOptions} rolesLoading={rolesLoading} initial={selectedUser?.email ? selectedUser : null} defaultDepartmentId={isSubdepartmentView ? selectedSubdepartment : isDepartmentView ? selectedDepartment : null} onClose={closeDialog} onSubmit={async (payload, id) => {
       await run(() => id ? onUpdateUser(id, payload) : onCreateUser(payload), id ? 'Account updated.' : 'Account created.');
       refreshCurrentDepartment();
     }} />}

@@ -65,7 +65,9 @@ const REQUISITION_STATUSES = [
   'Sent to Petty Cash', 'Pending Petty Cash Acceptance', 'Petty Cash Accepted',
   'Payment in Progress', 'Partially Paid', 'Payment Completed', 'Petty Cash Rejected',
   'Procurement Approved', 'Procurement Rejected',
-  'Processing', 'Awaiting Stock Issue', 'Partially Issued', 'Returned to Supervisor',
+  'Processing', 'Awaiting Stock Verification',
+  'Stock Fully Available', 'Stock Partially Available', 'Stock Not Available', 'Clarification Requested',
+  'Awaiting Stock Issue', 'Partially Issued', 'Returned to Supervisor',
   'Completed', 'Cancelled',
   // Legacy statuses are retained so existing procurement records keep working.
   'Pending', 'Approved', 'Rejected', 'In procurement'
@@ -983,6 +985,51 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_routing_return_reporter FOREIGN KEY (reported_by) REFERENCES users(id) ON DELETE SET NULL,
       CONSTRAINT fk_routing_return_forwarder FOREIGN KEY (forwarded_by) REFERENCES users(id) ON DELETE SET NULL,
       INDEX idx_routing_return_requisition (requisition_id, status)
+    )`,
+    // Stock verification is a distinct, append-only record. It never changes
+    // inventory: the Stock Keeper records what was physically seen, and stock
+    // is reduced only by the separate issue transaction.
+    `CREATE TABLE IF NOT EXISTS stock_verifications (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      requisition_id INT UNSIGNED NOT NULL,
+      store_request_id INT UNSIGNED NOT NULL,
+      round INT UNSIGNED NOT NULL DEFAULT 1,
+      outcome ENUM('Fully Available','Partially Available','Not Available','Clarification Requested') NOT NULL,
+      comments TEXT NULL,
+      verified_by INT UNSIGNED NULL,
+      verified_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      supervisor_response TEXT NULL,
+      supervisor_responded_by INT UNSIGNED NULL,
+      supervisor_responded_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT uq_stock_verification_round UNIQUE (store_request_id, round),
+      CONSTRAINT fk_stock_verification_requisition FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE CASCADE,
+      CONSTRAINT fk_stock_verification_store_request FOREIGN KEY (store_request_id) REFERENCES store_requests(id) ON DELETE CASCADE,
+      CONSTRAINT fk_stock_verification_user FOREIGN KEY (verified_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_stock_verification_responder FOREIGN KEY (supervisor_responded_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_stock_verification_requisition (requisition_id, verified_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS stock_verification_items (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      verification_id BIGINT UNSIGNED NOT NULL,
+      store_request_item_id INT UNSIGNED NOT NULL,
+      requisition_item_id INT UNSIGNED NULL,
+      item_id INT UNSIGNED NULL,
+      item_name VARCHAR(180) NOT NULL,
+      requested_quantity INT UNSIGNED NOT NULL,
+      available_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+      supplied_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+      unavailable_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+      unit VARCHAR(30) NOT NULL DEFAULT 'unit',
+      stock_location VARCHAR(190) NULL,
+      status ENUM('Fully Available','Partially Available','Not Available') NOT NULL,
+      comments TEXT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT uq_stock_verification_item UNIQUE (verification_id, store_request_item_id),
+      CONSTRAINT fk_stock_verification_item_verification FOREIGN KEY (verification_id) REFERENCES stock_verifications(id) ON DELETE CASCADE,
+      CONSTRAINT fk_stock_verification_item_store_line FOREIGN KEY (store_request_item_id) REFERENCES store_request_items(id) ON DELETE CASCADE,
+      CONSTRAINT fk_stock_verification_item_requisition_line FOREIGN KEY (requisition_item_id) REFERENCES requisition_items(id) ON DELETE SET NULL,
+      CONSTRAINT fk_stock_verification_item_catalog FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE SET NULL
     )`,
     `CREATE TABLE IF NOT EXISTS requisition_email_threads (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

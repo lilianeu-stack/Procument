@@ -296,14 +296,13 @@ export function buildRfqEmail({
 }
 
 export function buildPurchaseOrderReviewEmail({
-  recipientName, recipientEmail, reference, supplier, totalAmount, deliveryDate, message = '', rawToken
+  recipientName, recipientEmail, reference, supplier, deliveryDate, message = '', rawToken
 }) {
   const link = purchaseOrderReviewLink(rawToken);
   const lines = [
     `Dear ${recipientName || 'Reviewer'},`,
     `You have been asked to review purchase order ${reference}.`,
     supplier ? `Supplier: ${supplier}.` : '',
-    totalAmount ? `Total amount: ${totalAmount}.` : '',
     deliveryDate ? `Expected delivery date: ${deliveryDate}.` : '',
     message ? `Message from the sender: ${message}` : '',
     'Sign in with your registered account to open the secure review page and record your approval or rejection.'
