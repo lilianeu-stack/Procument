@@ -400,12 +400,20 @@ router.post('/finance/requests/:id/decision', allowRoles(...FINANCE_ROLES), asyn
     if (!['Pending Finance Review', 'Returned for Clarification'].includes(row.status)) {
       throw httpError(409, 'This payment request has already received a Finance decision.');
     }
+    let amount = row.amount;
+    if (decision === 'Approved') {
+      const submittedAmount = text(req.body.amount, 30) || String(row.amount ?? '').trim();
+      if (!/^\d{1,12}(\.\d{1,2})?$/.test(submittedAmount) || Number(submittedAmount) <= 0) {
+        throw httpError(400, 'Enter a positive payment amount before approving this request.');
+      }
+      amount = Number(submittedAmount).toFixed(2);
+    }
     const status = decision === 'Approved' ? 'Finance Approved'
       : decision === 'Rejected' ? 'Finance Rejected' : 'Returned for Clarification';
     await connection.execute(
-      `UPDATE payment_requests SET status = ?, finance_decision = ?, finance_decision_at = NOW(),
+      `UPDATE payment_requests SET amount = ?, status = ?, finance_decision = ?, finance_decision_at = NOW(),
           finance_decided_by = ?, finance_reason = ?, finance_comments = ? WHERE id = ?`,
-      [status, decision, req.user.id, reason || null, reason || null, requestId]
+      [amount, status, decision, req.user.id, reason || null, reason || null, requestId]
     );
     if (row.requisitionId) {
       await connection.execute(

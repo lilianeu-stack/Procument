@@ -102,7 +102,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [reason, setReason] = useState('');
   const [amount, setAmount] = useState('');
   const [recipient, setRecipient] = useState('');
-  const [financeCurrency, setFinanceCurrency] = useState('RWF');
   const [paymentMethod, setPaymentMethod] = useState('Petty Cash');
   const [pettyCashUsers, setPettyCashUsers] = useState([]);
   const [assignedUserId, setAssignedUserId] = useState('');
@@ -183,6 +182,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getFinancePaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('finance');
+      const currentAmount = Number(response.request.amount || 0);
+      setAmount(currentAmount > 0 ? currentAmount.toFixed(2) : '');
     } catch (exception) { setError(exception.message || 'Payment request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -202,13 +203,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     try {
       const response = await portalApi.getHodRequest(requestId);
       const requisition = response.requisition;
-      const itemTotal = (requisition.items || []).reduce((total, item) =>
-        total + (Number(item.quantity || 0) * Number(item.estimatedUnitCost || 0)), 0);
       setDetail(requisition);
       setDetailKind('hod-requisition');
-      setAmount(itemTotal > 0 ? itemTotal.toFixed(2) : '');
-      setRecipient(requisition.requester || '');
-      setFinanceCurrency('RWF');
     } catch (exception) { setError(exception.message || 'Department request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -629,11 +625,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     {detailKind === 'finance' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Finance review</h3>
       {['Pending Finance Review', 'Returned for Clarification'].includes(detail.status) ? <>
+        <label className="block text-xs font-bold">Payment amount (required for Finance review)
+          <input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" placeholder="0.00" />
+        </label>
         <label className="block text-xs font-bold">Decision note (required for rejection or clarification)
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={3000} />
         </label>
         <div className="flex flex-wrap gap-2">
-          <button disabled={busy} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason }))} className={primaryButtonClass()}>Approve</button>
+          <button disabled={busy || !amount.trim() || !Number.isFinite(Number(amount)) || Number(amount) <= 0} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason, amount }))} className={primaryButtonClass()}>Approve</button>
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Finance Rejected', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Rejected', reason }))} className={secondaryButtonClass()}>Reject</button>
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Returned for Clarification', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Returned for Clarification', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
         </div>
@@ -653,36 +652,30 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           </label>
           <div className="flex flex-wrap items-end gap-2">
             <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.setPaymentMethod(detail.id, { method: paymentMethod }))} className={secondaryButtonClass()}>Save method</button>
-            <button disabled={busy || detail.paymentMethod !== 'Petty Cash' || !assignedUserId} type="button" onClick={() => runAction('Pending Petty Cash Acceptance', () => portalApi.forwardPaymentToPettyCash(detail.id, assignedUserId))} className={primaryButtonClass()}>Forward to Petty Cash</button>
           </div>
         </div>
         <p className="text-[11px] text-black">Approval does not mark the request as paid. Petty Cash must accept, disburse, and save proof before completion.</p>
       </>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          disabled={busy || detail.status !== 'Finance Approved' || detail.paymentMethod !== 'Petty Cash' || !assignedUserId}
+          type="button"
+          onClick={() => runAction('Pending Petty Cash Acceptance', () => portalApi.forwardPaymentToPettyCash(detail.id, assignedUserId))}
+          className={primaryButtonClass()}
+        >Send to Petty Cash</button>
+        {detail.status !== 'Finance Approved' && <p className="text-[11px] text-black">Available after Finance approval.</p>}
+        {detail.status === 'Finance Approved' && (detail.paymentMethod !== 'Petty Cash' || !assignedUserId) && <p className="text-[11px] text-black">Select Petty Cash and assign an active officer to enable sending.</p>}
+      </div>
     </section>}
 
     {detailKind === 'hod-requisition' && ['Forwarded to Head of Department', 'Pending HOD Review'].includes(detail.status) && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Head of Department decision</h3>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="block text-xs font-bold">Payment amount (required for Finance)
-          <input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" placeholder="0.00" />
-        </label>
-        <label className="block text-xs font-bold">Currency
-          <select value={financeCurrency} onChange={(event) => setFinanceCurrency(event.target.value)} className="field mt-1 w-full bg-white">
-            <option>RWF</option>
-            <option>USD</option>
-            <option>EUR</option>
-          </select>
-        </label>
-        <label className="block text-xs font-bold">Recipient
-          <input type="text" value={recipient} onChange={(event) => setRecipient(event.target.value)} className="field mt-1 w-full bg-white" maxLength={190} />
-        </label>
-      </div>
       <label className="block text-xs font-bold">Decision note
         <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={2000} />
       </label>
       <div className="flex flex-wrap gap-2">
         <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Procurement', reason }))} className={primaryButtonClass()}>Approve to Procurement</button>
-        <button disabled={busy || !amount.trim() || Number(amount) <= 0 || !recipient.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Finance', reason, amount, currency: financeCurrency, recipientName: recipient }))} className={primaryButtonClass()}>Send to Finance</button>
+        <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Finance', reason }))} className={primaryButtonClass()}>Send to Finance</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Reject', reason }))} className={secondaryButtonClass()}>Reject</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Return', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
       </div>
