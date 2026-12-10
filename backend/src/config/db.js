@@ -300,6 +300,9 @@ export async function applySchemaMigrations() {
     // Authoritative marker that the request reached Procurement. A status alone
     // is not enough: this column is what the received-requests queries trust.
     { table: 'requisitions', column: 'forwarded_by_supervisor', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_by_supervisor INT UNSIGNED NULL AFTER forwarded_at' },
+    // Destination chosen on the request creation form before the request is
+    // submitted. `routing_destination` records the destination actually applied.
+    { table: 'requisitions', column: 'requested_destination', ddl: "ALTER TABLE requisitions ADD COLUMN requested_destination ENUM('Stock Keeper','Head of Department') NULL AFTER forwarded_by_supervisor" },
     // Supervisor routing decision metadata. The destination is independent of
     // the legacy approval decision; `Split` records a controlled partial issue.
     { table: 'requisitions', column: 'routing_destination', ddl: "ALTER TABLE requisitions ADD COLUMN routing_destination ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL AFTER forwarded_by_supervisor" },

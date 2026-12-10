@@ -64,6 +64,7 @@ function selectedStatusLabel(value) {
 function supervisorActionLabel(request) {
   const destination = request.hodDestination || request.routingDestination;
   if (destination) return `Routed to ${destination}`;
+  if (request.requestedDestination) return `Destination: ${request.requestedDestination}`;
   if (request.supervisorDecision === 'Information Required') return 'Clarification requested';
   return 'Awaiting review';
 }

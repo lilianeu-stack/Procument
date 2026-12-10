@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 
 const detail = read('../src/components/portals/RequestDetail.jsx');
+const create = read('../src/components/portals/CreatePurchaseRequest.jsx');
 const stockkeeper = read('../src/components/portals/StockKeeperSupervisorRequests.jsx');
 const app = read('../src/App.jsx');
 const provider = read('../src/notifications/NotificationProvider.jsx');
@@ -99,4 +100,25 @@ test('new stock verification statuses have labels and tones', () => {
   }
   assert.match(status, /'Stock Fully Available': 'emerald'/);
   assert.match(status, /'Stock Not Available': 'red'/);
+});
+
+test('the creation form requires a destination and sends it with the request', () => {
+  assert.match(create, /Send this request to \*/);
+  assert.match(create, /Send to Stock Keeper/);
+  assert.match(create, /Send to Head of Department/);
+  assert.match(create, /Choose where to send this request: Stock Keeper or Head of Department\./);
+  assert.match(create, /destination: destination \|\| undefined/);
+  assert.match(create, /submitRequesterRequest\(editingId, \{ destination: destination \|\| undefined \}\)/);
+  assert.match(create, /Request is delivered only to the portal you select|request is delivered only to the portal you select/i);
+  assert.match(create, /label="Send this request to"/);
+});
+
+test('the Supervisor direct-destination flow delivers to exactly one recipient', () => {
+  assert.match(portal, /requested_destination/);
+  assert.match(portal, /function normalizeRouteDestination/);
+  assert.match(portal, /async function routeRequisition\(connection, requisition, req, destination, comments = ''\)/);
+  assert.match(portal, /Choose Stock Keeper or Head of Department as the request destination\./);
+  assert.match(portal, /if \(selfReviewed && requisition\.status === REQUISITION_STATUS\.DRAFT && !requestedDestination\)/);
+  assert.match(portal, /const routeDestination = requestedDestination/);
+  assert.match(portal, /return routeRequisition\(connection, routed, req, routeDestination, ''\);/);
 });

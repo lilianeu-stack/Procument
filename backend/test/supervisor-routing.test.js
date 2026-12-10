@@ -530,7 +530,7 @@ test('Scenario D - routing is restricted to an active Supervisor of the request 
   assert.equal(unchanged.routing.lines.length, 0);
 });
 
-test('Scenario E - a Supervisor creates a request, forwards it to the HOD, and the HOD can open it', async () => {
+test('Scenario E - a Supervisor creates a request and sends it directly to the HOD', async () => {
   const item = await createItem(`QA supervisor self request ${Date.now()}`, 12, department.id);
   const created = await request('/portal/requester/requisitions', {
     method: 'POST',
@@ -539,31 +539,30 @@ test('Scenario E - a Supervisor creates a request, forwards it to the HOD, and t
       action: 'submit',
       title: 'Supervisor self-service request',
       location: 'QA store',
-      justification: 'The Reviewer creates and forwards their own request.',
+      justification: 'The Reviewer creates and sends their own request.',
       budgetCode: 'RT-self',
+      destination: 'Head of Department',
       items: [{ itemName: item.name, description: 'Self-service line', quantity: 2, unit: 'unit', estimatedUnitCost: 10 }]
     }
   });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   requisitionIds.push(created.data.id);
-  assert.equal(created.data.status, REQUISITION_STATUS.PENDING);
+  assert.equal(created.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
 
   const [assigned] = await pool.execute(
-    'SELECT supervisor_id FROM requisitions WHERE id = ?',
+    'SELECT supervisor_id, routing_destination, requested_destination FROM requisitions WHERE id = ?',
     [created.data.id]
   );
   assert.equal(Number(assigned[0].supervisor_id), Number(supervisor.id),
     'the Supervisor who created the request must be its reviewer');
+  assert.equal(assigned[0].routing_destination, 'Head of Department');
+  assert.equal(assigned[0].requested_destination, 'Head of Department');
 
   // The requester detail endpoint must include routing stock for Supervisor
   // callers so the same My Requests view can render the forwarding controls.
   const requesterDetail = await request(`/portal/requester/requisitions/${created.data.id}`, { user: supervisor });
   assert.equal(requesterDetail.status, 200, JSON.stringify(requesterDetail.data));
   assert.equal(requesterDetail.data.requisition.routingStock.length, 1);
-
-  const routed = await route(created.data.id, 'Head of Department');
-  assert.equal(routed.status, 200, JSON.stringify(routed.data));
-  assert.equal(routed.data.status, REQUISITION_STATUS.PENDING_HOD_REVIEW);
 
   const [forwarded] = await pool.execute(
     'SELECT forwarded_to_hod_at, hod_id FROM requisitions WHERE id = ?',
@@ -575,11 +574,135 @@ test('Scenario E - a Supervisor creates a request, forwards it to the HOD, and t
   const hodList = await request(`/portal/hod/requisitions?search=${encodeURIComponent(created.data.reference)}`, { user: hod });
   assert.equal(hodList.status, 200, JSON.stringify(hodList.data));
   const listed = hodList.data.requisitions.find((row) => Number(row.id) === Number(created.data.id));
-  assert.ok(listed, 'the HOD must see the request forwarded by the Supervisor');
+  assert.ok(listed, 'the HOD must see the request sent by the Supervisor');
 
   const hodDetail = await request(`/portal/hod/requisitions/${created.data.id}`, { user: hod });
   assert.equal(hodDetail.status, 200, JSON.stringify(hodDetail.data));
   assert.equal(Number(hodDetail.data.requisition.requesterId), Number(supervisor.id));
+});
+
+test('Scenario F - a Supervisor request sent to the Stock Keeper at creation reaches only the Stock Keeper', async () => {
+  const item = await createItem(`QA supervisor stock destination ${Date.now()}`, 20, department.id);
+  const created = await request('/portal/requester/requisitions', {
+    method: 'POST',
+    user: supervisor,
+    body: {
+      action: 'submit',
+      title: 'Supervisor stock destination request',
+      location: 'QA store',
+      justification: 'Send directly to the Stock Keeper from the creation form.',
+      budgetCode: 'RT-stock-destination',
+      destination: 'Stock Keeper',
+      items: [{ itemName: item.name, description: 'Direct stock line', quantity: 4, unit: 'unit', estimatedUnitCost: 10 }]
+    }
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  requisitionIds.push(created.data.id);
+  assert.equal(created.data.status, REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION);
+  assert.ok(created.data.storeRequestId);
+  const storeRequestId = Number(created.data.storeRequestId);
+  storeRequestIds.push(storeRequestId);
+
+  const [row] = await pool.execute(
+    `SELECT routing_destination, requested_destination, forwarded_to_hod_at, hod_id
+       FROM requisitions WHERE id = ?`,
+    [created.data.id]
+  );
+  assert.equal(row[0].routing_destination, 'Stock Keeper');
+  assert.equal(row[0].requested_destination, 'Stock Keeper');
+  assert.equal(row[0].forwarded_to_hod_at, null, 'the request must not be forwarded to the HOD');
+  assert.equal(row[0].hod_id, null);
+
+  const stockQueue = await request('/portal/stockkeeper/routed-requests', { user: stockkeeper });
+  assert.equal(stockQueue.status, 200, JSON.stringify(stockQueue.data));
+  assert.ok(stockQueue.data.requests.some((entry) => Number(entry.requestId) === storeRequestId),
+    'the request must appear in the Stock Keeper received requests');
+
+  const hodQueue = await request(`/portal/hod/requisitions?search=${encodeURIComponent(created.data.reference)}`, { user: hod });
+  assert.equal(hodQueue.status, 200, JSON.stringify(hodQueue.data));
+  assert.ok(!hodQueue.data.requisitions.some((entry) => Number(entry.id) === Number(created.data.id)),
+    'the request must not appear in the HOD pending requests');
+
+  const [stockNotices] = await pool.execute(
+    `SELECT id FROM notifications WHERE user_id = ? AND title = 'Supervisor request received' AND link LIKE ?`,
+    [stockkeeper.id, `%request=${storeRequestId}%`]
+  );
+  assert.ok(stockNotices.length, 'the Stock Keeper must be notified');
+  const [hodNotices] = await pool.execute(
+    `SELECT id FROM notifications WHERE user_id = ? AND title = 'Request from Supervisor' AND body LIKE ?`,
+    [hod.id, `%${created.data.reference}%`]
+  );
+  assert.equal(hodNotices.length, 0, 'the HOD must not be notified');
+
+  const [activity] = await pool.execute(
+    `SELECT action FROM requisition_activity WHERE requisition_id = ? ORDER BY id`,
+    [created.data.id]
+  );
+  const actions = activity.map((entry) => entry.action);
+  assert.ok(actions.includes('submitted'));
+  assert.ok(actions.includes('routed_to_stockkeeper'));
+  assert.ok(!actions.includes('forwarded_to_hod'));
+});
+
+test('Scenario G - a Supervisor submission without a destination is rejected and creates nothing', async () => {
+  const item = await createItem(`QA supervisor missing destination ${Date.now()}`, 10, department.id);
+  const created = await request('/portal/requester/requisitions', {
+    method: 'POST',
+    user: supervisor,
+    body: {
+      action: 'submit',
+      title: 'Supervisor request without destination',
+      location: 'QA store',
+      justification: 'This submission must be rejected.',
+      budgetCode: 'RT-no-destination',
+      items: [{ itemName: item.name, description: 'Missing destination line', quantity: 1, unit: 'unit', estimatedUnitCost: 10 }]
+    }
+  });
+  assert.equal(created.status, 400, JSON.stringify(created.data));
+  assert.match(created.data.message, /Stock Keeper or Head of Department/);
+
+  const [rows] = await pool.execute(
+    'SELECT id FROM requisitions WHERE title = ? AND requester_id = ?',
+    ['Supervisor request without destination', supervisor.id]
+  );
+  assert.equal(rows.length, 0, 'the rejected submission must be rolled back');
+});
+
+test('Scenario H - a Supervisor draft keeps the chosen destination until it is submitted', async () => {
+  const item = await createItem(`QA supervisor draft destination ${Date.now()}`, 10, department.id);
+  const draft = await request('/portal/requester/requisitions', {
+    method: 'POST',
+    user: supervisor,
+    body: {
+      action: 'draft',
+      title: 'Supervisor draft destination request',
+      location: 'QA store',
+      justification: 'The destination choice must survive saving and reopening the draft.',
+      budgetCode: 'RT-draft-destination',
+      destination: 'Stock Keeper',
+      items: [{ itemName: item.name, description: 'Draft destination line', quantity: 2, unit: 'unit', estimatedUnitCost: 10 }]
+    }
+  });
+  assert.equal(draft.status, 201, JSON.stringify(draft.data));
+  requisitionIds.push(draft.data.id);
+  assert.equal(draft.data.status, REQUISITION_STATUS.DRAFT);
+
+  const detailResponse = await request(`/portal/requester/requisitions/${draft.data.id}`, { user: supervisor });
+  assert.equal(detailResponse.status, 200, JSON.stringify(detailResponse.data));
+  assert.equal(detailResponse.data.requisition.requestedDestination, 'Stock Keeper');
+
+  const submitted = await request(`/portal/requester/requisitions/${draft.data.id}/submit`, {
+    method: 'POST', user: supervisor, body: {}
+  });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+  assert.equal(submitted.data.status, REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION);
+  storeRequestIds.push(Number(submitted.data.storeRequestId));
+
+  const [row] = await pool.execute(
+    'SELECT routing_destination FROM requisitions WHERE id = ?',
+    [draft.data.id]
+  );
+  assert.equal(row[0].routing_destination, 'Stock Keeper');
 });
 
 test('QA A - routed requests reach the Stock Keeper before physical issue', async () => {
