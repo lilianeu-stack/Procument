@@ -35,6 +35,7 @@ import requestResponse from './request-response.js';
 import committeeReview from './committee-review.js';
 import profile from './profile.js';
 import payments from './payments.js';
+import documentArchive from './document-archive.js';
 
 const router = Router();
 const procurementRoles = ['admin', 'procurement'];
@@ -426,6 +427,7 @@ router.patch('/notifications/read-all', async (req, res, next) => {
 router.use('/profile', profile);
 router.use('/messages', messages);
 router.use('/notifications', notifications);
+router.use(documentArchive);
 
 // Portal boundaries are evaluated against every assigned role. Permission
 // middleware still guards the requested feature; this only blocks unrelated
@@ -444,6 +446,7 @@ router.use((req, res, next) => {
     || req.path === '/notifications' || req.path.startsWith('/notifications/')
     || req.path === '/messages' || req.path.startsWith('/messages/')
     || req.path === '/portal/session'
+    || req.path === '/documents/archive' || req.path.startsWith('/documents/archive/')
     || req.path === '/exports' || req.path.startsWith('/exports/')
     || roles.has('auditor') && (req.path === '/auditor/audit-logs' || req.path.startsWith('/auditor/audit-logs/'))
     || roles.has('committee') && (req.path === '/rfqs' || req.path.startsWith('/rfqs/')

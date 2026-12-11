@@ -1,7 +1,7 @@
-import { ChevronLeft, ChevronRight, LayoutDashboard } from 'lucide-react';
+import { Archive, ChevronLeft, ChevronRight, LayoutDashboard } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
-import { canAccessPage, rolesForUser, workspacePageGroupsForUser } from '../../utils/access.js';
+import { DOCUMENT_ARCHIVE_PAGE, canAccessPage, rolesForUser, workspacePageGroupsForUser } from '../../utils/access.js';
 import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 export default function PortalSidebarFrame({
@@ -23,6 +23,11 @@ export default function PortalSidebarFrame({
   const navigationGroups = userRoles.length > 1
     ? roleNavigationGroupsForUser(user)
     : [...permittedGroups, ...additionalGroups];
+  const hasArchive = navigationGroups.some((group) => group.links.some((link) => link.name === DOCUMENT_ARCHIVE_PAGE));
+  const archiveGroups = !hasArchive && canAccessPage(user, DOCUMENT_ARCHIVE_PAGE)
+    ? [{ section: 'DOCUMENT CONTROL', links: [{ name: DOCUMENT_ARCHIVE_PAGE, icon: Archive }] }]
+    : [];
+  const allNavigationGroups = [...navigationGroups, ...archiveGroups];
 
   return <>
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-brand pb-4 pt-5 shadow-dashboard transition-transform ${accent.aside} ${collapsed ? 'px-4 lg:w-20 lg:px-2' : 'px-4'} lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
@@ -36,7 +41,7 @@ export default function PortalSidebarFrame({
       </div>
 
       <nav aria-label="Main navigation" className="scrollbar-hide flex-1 space-y-6 overflow-y-auto px-1 pb-2">
-        {navigationGroups.map((group) => {
+        {allNavigationGroups.map((group) => {
           const links = group.links;
           if (!links.length) return null;
           return <div key={group.section}>

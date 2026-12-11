@@ -9,6 +9,7 @@ import HODLayout from './components/portals/HODLayout.jsx';
 import PettyCashLayout from './components/portals/PettyCashLayout.jsx';
 import AccessDenied from './components/portals/AccessDenied.jsx';
 import RoleBasedDashboard from './components/portals/RoleBasedDashboard.jsx';
+import CombinedDashboard from './components/portals/CombinedDashboard.jsx';
 import PortalPlaceholder from './components/portals/PortalPlaceholder.jsx';
 import RequesterRequests from './components/portals/RequesterRequests.jsx';
 import CreatePurchaseRequestModal from './components/portals/CreatePurchaseRequestModal.jsx';
@@ -16,6 +17,7 @@ import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
 import PortalProfileModal from './components/portals/PortalProfileModal.jsx';
 import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
+import DocumentArchivePage from './components/portals/DocumentArchivePage.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
 import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
 import SupervisorRequests from './components/portals/SupervisorRequests.jsx';
@@ -41,7 +43,7 @@ import {
   markModuleNotificationsRead, shouldMarkModuleOnOpen
 } from './services/sidebarCounts.js';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
+  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
   defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
   resolvePageForUser, roleLabelForUser,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
@@ -1112,6 +1114,7 @@ export default function App() {
     && activePage !== 'Store requests'
     && activePage !== 'Users'
     && activePage !== ACCESS_CONTROL_PAGE
+    && activePage !== DOCUMENT_ARCHIVE_PAGE
     && activePage !== PROFILE_PAGE;
 
   if (portal === 'admin') {
@@ -1182,6 +1185,8 @@ export default function App() {
         portalApi={portalApi}
       />;
     }
+  } else if (activePage === DOCUMENT_ARCHIVE_PAGE) {
+    portalContent = <DocumentArchivePage portal={portal} query={route.query || {}} />;
   } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {
     if (activePage === 'Messages') {
       portalContent = <PortalMessages

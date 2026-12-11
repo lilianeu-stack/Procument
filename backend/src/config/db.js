@@ -1513,6 +1513,31 @@ export async function applySchemaMigrations() {
   if (!(await indexExists('goods_receipt_items', 'idx_grn_item_po_line'))) {
     await pool.query('CREATE INDEX idx_grn_item_po_line ON goods_receipt_items (purchase_order_item_id, goods_receipt_id)');
   }
+  // Document Archive groups every document by its own creation timestamp. A
+  // narrow created-at index per source table keeps year/month counts and the
+  // monthly listing bounded without duplicating any document data.
+  const archiveIndexes = [
+    ['requisitions', 'idx_archive_requisitions_created', 'created_at'],
+    ['store_requests', 'idx_archive_store_requests_created', 'created_at'],
+    ['rfqs', 'idx_archive_rfqs_created', 'created_at'],
+    ['quotations', 'idx_archive_quotations_created', 'created_at'],
+    ['purchase_order_pricing_requests', 'idx_archive_pricing_requests_created', 'created_at'],
+    ['purchase_order_pricing_responses', 'idx_archive_pricing_responses_created', 'created_at'],
+    ['purchase_orders', 'idx_archive_purchase_orders_created', 'created_at'],
+    ['goods_receipts', 'idx_archive_goods_receipts_received', 'received_at'],
+    ['invoices', 'idx_archive_invoices_created', 'created_at'],
+    ['payment_requests', 'idx_archive_payment_requests_created', 'created_at'],
+    ['petty_cash_instructions', 'idx_archive_petty_instructions_created', 'created_at'],
+    ['petty_cash_payments', 'idx_archive_petty_payments_created', 'created_at'],
+    ['inventory_movements', 'idx_archive_inventory_movements_created', 'created_at'],
+    ['purchase_order_approval_requests', 'idx_archive_po_approvals_created', 'created_at'],
+    ['rfq_committee_reviews', 'idx_archive_committee_reviews_created', 'created_at']
+  ];
+  for (const [table, index, column] of archiveIndexes) {
+    if (!(await indexExists(table, index))) {
+      await pool.query(`CREATE INDEX ${index} ON ${table} (${column})`);
+    }
+  }
   await seedDepartmentHierarchy();
 
   if (!(await migrationApplied('stock-location-backfill'))) {

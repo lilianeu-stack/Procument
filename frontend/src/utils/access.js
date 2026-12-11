@@ -27,6 +27,7 @@ export const SUPPLIER_PRICING_PAGES = ['Quote'];
 // One canonical personal Profile route is shared by every authenticated portal.
 export const PROFILE_PAGE = 'Profile';
 export const ACCESS_CONTROL_PAGE = 'Access Control';
+export const DOCUMENT_ARCHIVE_PAGE = 'Document Archive';
 export const STOCKKEEPER_PAGES = [
   'Dashboard',
   'Requests from Supervisors',
@@ -38,6 +39,7 @@ export const STOCKKEEPER_PAGES = [
   'Inventory Reports',
   'Messages',
   'Notifications',
+  DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
 ];
 
@@ -56,6 +58,7 @@ export const SUPERVISOR_PAGES = [
   'Stock Overview',
   'Department Messages',
   'Notifications',
+  DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
 ];
 
@@ -68,6 +71,7 @@ export const SUPERVISOR_NAV_PAGES = [
   'My Request History',
   'Stock Overview',
   'Notifications',
+  DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
 ];
 
@@ -80,7 +84,8 @@ export const REQUESTER_PAGES = [
   'Create Purchase Request',
   'My Request History',
   'Messages',
-  'Notifications'
+  'Notifications',
+  DOCUMENT_ARCHIVE_PAGE
 ];
 
 export const FINANCE_PAGES = [
@@ -90,6 +95,7 @@ export const FINANCE_PAGES = [
   'Reports',
   'Messages',
   'Notifications',
+  DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
 ];
 
@@ -99,6 +105,7 @@ export const HOD_PAGES = [
   'Payment Requests',
   'Messages',
   'Notifications',
+  DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
 ];
 
@@ -111,6 +118,7 @@ export const PETTY_CASH_PAGES = [
   'All Documents',
   'Messages',
   'Notifications',
+  DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
 ];
 
@@ -166,7 +174,8 @@ export const PROCUREMENT_PAGES = [
   'Suppliers',
   'Stock overview',
   'Stock movements',
-  'Store requests'
+  'Store requests',
+  DOCUMENT_ARCHIVE_PAGE
 ];
 
 // Older notification links may use the longer stock page name.
@@ -319,6 +328,11 @@ const PAGE_PERMISSIONS = {
   'Finance Dashboard': [['read', 'Payment']],
   'Payment Requests': [['read', 'Payment']],
   'All Documents': [['read', 'Payment']],
+  [DOCUMENT_ARCHIVE_PAGE]: [
+    ['read', 'Payment'], ['read', 'Inventory'], ['read', 'Invoice'],
+    ['read', 'Requisition', 'own'], ['review', 'Requisition'],
+    ['manage', 'RFQ'], ['review', 'Quotation'], ['manage', 'PurchaseOrder']
+  ],
   Reports: [['read', 'Payment']],
   'HOD Dashboard': [['review', 'Requisition'], ['read', 'Payment']],
   'Petty Cash Dashboard': [['read', 'Payment']],
@@ -379,7 +393,7 @@ export function portalForPage(user, page, currentPortal = null) {
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
       PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Email Inbox', 'Messages', 'Notifications',
       PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Invoices', 'Suppliers', 'Stock overview',
-      'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE
+      'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE
     ]],
     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
     [PORTALS.STOCKKEEPER, STOCKKEEPER_PAGES],
@@ -456,7 +470,7 @@ export function canAccessPage(roleOrUser, page) {
           && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
-      if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications'].includes(target);
+      if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE].includes(target);
       if (assignedRole === 'auditor') return target === 'Audit logs';
       if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
       if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
