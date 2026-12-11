@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MONTH_NAMES, SOURCES, buildMonthCards } from '../src/services/document-archive.js';
+import { readFileSync } from 'node:fs';
+import {
+  MONTH_NAMES, SOURCES, buildMonthCards, archiveSelection, createDocumentShare,
+  documentShareDetail, listDocumentShares, resolveArchiveDocuments, shareRecipients
+} from '../src/services/document-archive.js';
 import { permissionsForApiRequest } from '../src/lib/route-permissions.js';
 
 test('document archive always exposes twelve calendar months', () => {
@@ -46,5 +50,25 @@ test('every archive source is a read-only projection of an existing document tab
 test('the archive API is permission-gated but never requires a second document store', () => {
   const requirements = permissionsForApiRequest('GET', '/documents/archive/years/2026/months/12/documents');
   assert.ok(Array.isArray(requirements) && requirements.length, 'archive requests need a permission gate');
+  assert.ok(permissionsForApiRequest('POST', '/documents/archive/shares'), 'share requests need a permission gate');
   assert.equal(permissionsForApiRequest('GET', '/unrelated'), null);
+});
+
+test('document sharing stores references and snapshots, never another file copy', () => {
+  const schema = readFileSync(new URL('../database/schema.sql', import.meta.url), 'utf8');
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS document_shares \(/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS document_share_items \(/);
+  assert.match(schema, /sender_id INT UNSIGNED NOT NULL/);
+  assert.match(schema, /recipient_id INT UNSIGNED NOT NULL/);
+  assert.match(schema, /source_key VARCHAR\(60\) NOT NULL/);
+  assert.match(schema, /record_id BIGINT UNSIGNED NOT NULL/);
+  assert.match(schema, /UNIQUE KEY uq_document_share_item \(share_id, source_key, record_id\)/);
+  const itemTable = schema.slice(schema.indexOf('CREATE TABLE IF NOT EXISTS document_share_items'),
+    schema.indexOf('CREATE TABLE IF NOT EXISTS store_requests'));
+  assert.doesNotMatch(itemTable, /file_data|LONGBLOB|MEDIUMBLOB/);
+
+  for (const fn of [archiveSelection, createDocumentShare, documentShareDetail,
+    listDocumentShares, resolveArchiveDocuments, shareRecipients]) {
+    assert.equal(typeof fn, 'function');
+  }
 });

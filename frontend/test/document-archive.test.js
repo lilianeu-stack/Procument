@@ -61,3 +61,39 @@ test('Document Archive lists documents with search, filters and official actions
   assert.match(page, /No documents available/);
   assert.match(page, /<RecordDocument document=\{detail\.official\}/);
 });
+
+test('Finance can combine individual, month and year selections without duplicates', () => {
+  const page = source('../src/components/portals/DocumentArchivePage.jsx');
+  for (const label of ['Select All in Month', 'Select All in Year', 'Clear Selection', 'Share Selected Documents']) {
+    assert.ok(page.includes(label), `missing selection label: ${label}`);
+  }
+  assert.match(page, /useState\(\(\) => new Map\(\)\)/);
+  assert.match(page, /function documentKey\(row\)/);
+  assert.match(page, /for \(const key of keys\) next\.delete\(key\)/);
+  assert.match(page, /next\.set\(documentKey\(row\), row\)/);
+  assert.match(page, /function removeMonth\(/);
+  assert.match(page, /function removeYear\(/);
+  assert.match(page, /\/documents\/archive\/years\/\$\{entry\.year\}\/months\/\$\{entry\.month\}\/selection/);
+  assert.match(page, /\/documents\/archive\/years\/\$\{year\}\/selection/);
+  assert.match(page, /Select Document \$\{row\.reference \|\| row\.recordId\}/);
+  assert.match(page, /Select All on This Page/);
+});
+
+test('document sharing requires recipient review and backend confirmation', () => {
+  const modal = source('../src/components/portals/DocumentShareModal.jsx');
+  const inbox = source('../src/components/portals/DocumentSharesModal.jsx');
+  assert.match(modal, /\/documents\/archive\/share\/recipients/);
+  assert.match(modal, /method: 'POST'/);
+  assert.match(modal, /\/documents\/archive\/shares/);
+  assert.match(modal, /recipientId: recipient\.id/);
+  assert.match(modal, /documents: uniqueDocuments\.map/);
+  assert.match(modal, /Review before sharing/);
+  assert.match(modal, /Send Documents/);
+  assert.match(modal, /Final review/);
+  assert.match(modal, /onError\?\.\(message\)/);
+  assert.match(modal, /onShared\?\.\(result\)/);
+  assert.match(inbox, /Documents shared with me/);
+  assert.match(inbox, /Authorized/);
+  assert.match(inbox, /Restricted/);
+});
+

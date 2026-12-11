@@ -1,4 +1,6 @@
 import pool from '../config/db.js';
+import { createNotification, writeAudit } from '../lib/events.js';
+import { portalForRole, roleLabel } from '../utils/roles.js';
 
 // ---------------------------------------------------------------------------
 // Document Archive
@@ -911,6 +913,265 @@ export async function archiveDocumentRecord(user, sourceKey, recordId) {
     items: official.rows,
     activity: result.activity,
     notes: official.notes
+  };
+}
+
+export async function archiveSelection(user, yearInput, monthInput = null) {
+  const year = yearValue(yearInput);
+  const month = monthInput === null || monthInput === undefined || monthInput === ''
+    ? null : monthValue(monthInput);
+  if (!year || (monthInput !== null && monthInput !== undefined && monthInput !== '' && !month)) return null;
+  const sources = visibleSources(user);
+  if (!sources.length) return { year, month, documents: [], total: 0 };
+  const union = unionSql(sources, month ? monthRange(year, month) : yearRange(year));
+  const [rows] = await pool.query(
+    `SELECT sourceKey, recordId, reference, title, category, documentType,
+        department, createdBy, createdAt, status, summary, amount
+       FROM (${union.sql}) archive_documents
+      ORDER BY createdAt DESC, sourceKey, recordId DESC`,
+    union.params
+  );
+  return {
+    year,
+    month,
+    documents: rows.map((row) => ({
+      ...row,
+      recordId: Number(row.recordId),
+      createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt
+    })),
+    total: rows.length
+  };
+}
+
+function requestedDocumentKeys(documents) {
+  const unique = new Map();
+  for (const entry of Array.isArray(documents) ? documents : []) {
+    const sourceKey = String(entry?.sourceKey || entry?.source || '').trim();
+    const recordId = Number(entry?.recordId ?? entry?.id);
+    if (!sourceKey || !Number.isSafeInteger(recordId) || recordId <= 0) continue;
+    unique.set(`${sourceKey}:${recordId}`, { sourceKey, recordId });
+  }
+  return [...unique.values()];
+}
+
+// Resolves a mixed list of document keys against the caller's own archive
+// scope in one query per source table. This is also the authorization check for
+// shared documents: an item that is not returned here may not be opened.
+export async function resolveArchiveDocuments(user, documents = []) {
+  const requested = requestedDocumentKeys(documents);
+  if (!requested.length) return [];
+  const bySource = new Map();
+  for (const entry of requested) {
+    if (!bySource.has(entry.sourceKey)) bySource.set(entry.sourceKey, []);
+    bySource.get(entry.sourceKey).push(entry);
+  }
+  const found = new Map();
+  for (const [sourceKey, entries] of bySource) {
+    const source = SOURCES.find((candidate) => candidate.key === sourceKey);
+    const accessible = source ? sourceForUser(source, user) : null;
+    if (!accessible) continue;
+    const ids = entries.map((entry) => entry.recordId);
+    const placeholders = ids.map(() => '?').join(', ');
+    const sql = accessible.select.replace('{{scope}}',
+      `(${accessible.scope.sql}) AND ${accessible.idColumn} IN (${placeholders})`);
+    const [rows] = await pool.query(sql, [...accessible.scope.params, ...ids]);
+    for (const row of rows) {
+      found.set(`${sourceKey}:${Number(row.recordId)}`, { ...row, recordId: Number(row.recordId) });
+    }
+  }
+  return requested.map((entry) => found.get(`${entry.sourceKey}:${entry.recordId}`)).filter(Boolean);
+}
+
+const SHARE_RECIPIENT_ROLES = new Set([
+  'admin', 'procurement', 'supervisor', 'requestor', 'approver',
+  'storekeeper', 'finance', 'petty_cash', 'committee'
+]);
+
+const RECIPIENT_SQL = `
+  SELECT u.id, u.name, u.email, u.role, d.name AS department,
+    GROUP_CONCAT(DISTINCT r.slug ORDER BY r.slug) AS roleSlugs
+  FROM users u
+  LEFT JOIN departments d ON d.id = u.department_id
+  LEFT JOIN user_roles ur ON ur.user_id = u.id
+  LEFT JOIN roles r ON r.id = ur.role_id
+  WHERE u.active = TRUE AND u.id <> ?
+  GROUP BY u.id, u.name, u.email, u.role, d.name`;
+
+function recipientFromRow(row) {
+  const roles = [...new Set([
+    ...String(row.roleSlugs || '').split(',').filter(Boolean),
+    ...(row.role ? [row.role] : [])
+  ])].filter((role) => SHARE_RECIPIENT_ROLES.has(role));
+  if (!roles.length) return null;
+  return {
+    id: Number(row.id),
+    name: row.name,
+    email: row.email,
+    department: row.department || 'Unassigned',
+    roles,
+    roleLabel: roles.map(roleLabel).join(' · ')
+  };
+}
+
+export async function shareRecipients(user) {
+  const [rows] = await pool.execute(`${RECIPIENT_SQL} ORDER BY u.name`, [user.id]);
+  return rows.map(recipientFromRow).filter(Boolean);
+}
+
+async function findShareRecipient(database, recipientId, senderId) {
+  const [rows] = await database.execute(`${RECIPIENT_SQL} HAVING u.id = ?`, [senderId, recipientId]);
+  return recipientFromRow(rows[0]);
+}
+
+function archiveError(status, message, code) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  return error;
+}
+
+export async function createDocumentShare(user, { recipientId, message = '', documents = [] } = {}) {
+  const recipientUserId = Number(recipientId);
+  if (!Number.isSafeInteger(recipientUserId) || recipientUserId <= 0) {
+    throw archiveError(400, 'Select a registered recipient for the documents.');
+  }
+  const requested = requestedDocumentKeys(documents);
+  if (!requested.length) throw archiveError(400, 'Select at least one document to share.');
+  const resolved = await resolveArchiveDocuments(user, requested);
+  if (resolved.length !== requested.length) {
+    throw archiveError(403, 'One or more selected documents are no longer available in your archive scope.');
+  }
+  const note = String(message || '').trim().slice(0, 2000);
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    const recipient = await findShareRecipient(connection, recipientUserId, user.id);
+    if (!recipient) throw archiveError(403, 'This recipient is not authorized to receive shared documents.');
+    await connection.beginTransaction();
+    const [result] = await connection.execute(
+      `INSERT INTO document_shares (sender_id, recipient_id, message, document_count)
+       VALUES (?, ?, ?, ?)`,
+      [user.id, recipientUserId, note || null, resolved.length]
+    );
+    const shareId = result.insertId;
+    for (const row of resolved) {
+      await connection.execute(
+        `INSERT INTO document_share_items
+           (share_id, source_key, record_id, document_reference, document_title,
+            document_type, document_department, document_created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [shareId, row.sourceKey, row.recordId, row.reference || 'Document',
+          row.title || null, row.documentType || null, row.department || null,
+          row.createdAt ? new Date(row.createdAt) : null]
+      );
+    }
+    await writeAudit(connection, user.id, 'document_shared', 'document_share', shareId, {
+      recipientId: recipientUserId,
+      recipientName: recipient.name,
+      documentCount: resolved.length,
+      documentKeys: resolved.map((row) => `${row.sourceKey}:${row.recordId}`)
+    }, { newStatus: 'Shared' });
+    const recipientPortal = portalForRole(
+      recipient.roles.find((role) => portalForRole(role)) || recipient.roles[0]
+    ) || 'admin';
+    await createNotification(
+      connection, recipientUserId, 'Documents shared with you',
+      `${user.name} shared ${resolved.length} document${resolved.length === 1 ? '' : 's'} with you.`,
+      `#/${recipientPortal}/Document%20Archive?shared=${shareId}`,
+      'document',
+      {
+        module: 'Document Archive',
+        relatedRecordId: String(shareId),
+        dedupeKey: `document-share:${shareId}:recipient:${recipientUserId}`.slice(0, 191)
+      }
+    );
+    await connection.commit();
+    return { id: Number(shareId), documentCount: resolved.length, recipient, message: note };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+export async function listDocumentShares(user, box = 'received') {
+  const sent = box === 'sent';
+  const [rows] = await pool.execute(
+    `SELECT ds.id, ds.message, ds.document_count AS documentCount,
+        ds.created_at AS createdAt, ds.viewed_at AS viewedAt, ds.downloaded_at AS downloadedAt,
+        sender.name AS senderName, sender.email AS senderEmail,
+        recipient.name AS recipientName, recipient.email AS recipientEmail,
+        recipient.role AS recipientRole, rd.name AS recipientDepartment,
+        sd.name AS senderDepartment
+       FROM document_shares ds
+       JOIN users sender ON sender.id = ds.sender_id
+       JOIN users recipient ON recipient.id = ds.recipient_id
+       LEFT JOIN departments rd ON rd.id = recipient.department_id
+       LEFT JOIN departments sd ON sd.id = sender.department_id
+      WHERE ${sent ? 'ds.sender_id' : 'ds.recipient_id'} = ?
+      ORDER BY ds.created_at DESC, ds.id DESC
+      LIMIT 200`,
+    [user.id]
+  );
+  return rows.map((row) => ({ ...row, id: Number(row.id), documentCount: Number(row.documentCount) || 0 }));
+}
+
+export async function documentShareDetail(user, shareIdInput) {
+  const shareId = Number(shareIdInput);
+  if (!Number.isSafeInteger(shareId) || shareId <= 0) return null;
+  const [rows] = await pool.execute(
+    `SELECT ds.id, ds.message, ds.document_count AS documentCount,
+        ds.created_at AS createdAt, ds.viewed_at AS viewedAt, ds.downloaded_at AS downloadedAt,
+        ds.sender_id AS senderId, ds.recipient_id AS recipientId,
+        sender.name AS senderName, sender.email AS senderEmail,
+        recipient.name AS recipientName, recipient.email AS recipientEmail,
+        recipient.role AS recipientRole, rd.name AS recipientDepartment,
+        sd.name AS senderDepartment
+       FROM document_shares ds
+       JOIN users sender ON sender.id = ds.sender_id
+       JOIN users recipient ON recipient.id = ds.recipient_id
+       LEFT JOIN departments rd ON rd.id = recipient.department_id
+       LEFT JOIN departments sd ON sd.id = sender.department_id
+      WHERE ds.id = ? AND (ds.recipient_id = ? OR ds.sender_id = ?)
+      LIMIT 1`,
+    [shareId, user.id, user.id]
+  );
+  const share = rows[0];
+  if (!share) return null;
+  const [items] = await pool.execute(
+    `SELECT id, source_key AS sourceKey, record_id AS recordId,
+        document_reference AS reference, document_title AS title,
+        document_type AS documentType, document_department AS department,
+        document_created_at AS createdAt
+       FROM document_share_items WHERE share_id = ? ORDER BY id`,
+    [shareId]
+  );
+  const authorized = await resolveArchiveDocuments(user, items.map((item) => ({
+    sourceKey: item.sourceKey, recordId: item.recordId
+  })));
+  const authorizedKeys = new Set(authorized.map((row) => `${row.sourceKey}:${row.recordId}`));
+  if (Number(share.recipientId) === Number(user.id) && !share.viewedAt) {
+    await pool.execute('UPDATE document_shares SET viewed_at = UTC_TIMESTAMP() WHERE id = ? AND viewed_at IS NULL', [shareId]);
+    share.viewedAt = new Date().toISOString();
+  }
+  return {
+    share: {
+      ...share,
+      id: Number(share.id),
+      senderId: Number(share.senderId),
+      recipientId: Number(share.recipientId),
+      documentCount: Number(share.documentCount) || 0,
+      mine: Number(share.recipientId) === Number(user.id)
+    },
+    items: items.map((item) => ({
+      ...item,
+      id: Number(item.id),
+      recordId: Number(item.recordId),
+      authorized: authorizedKeys.has(`${item.sourceKey}:${item.recordId}`)
+    }))
   };
 }
 

@@ -1334,6 +1334,37 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_payment_doc_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
       INDEX idx_payment_doc_request (payment_request_id, document_type)
     )`,
+    // A share stores references to existing documents, never another copy of
+    // their files. Items keep a small snapshot so the recipient still sees what
+    // was shared if a source record is later archived or removed.
+    `CREATE TABLE IF NOT EXISTS document_shares (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      sender_id INT UNSIGNED NOT NULL,
+      recipient_id INT UNSIGNED NOT NULL,
+      message VARCHAR(2000) NULL,
+      document_count INT UNSIGNED NOT NULL DEFAULT 0,
+      viewed_at DATETIME NULL,
+      downloaded_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_document_share_sender FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_document_share_recipient FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE,
+      INDEX idx_document_share_recipient (recipient_id, created_at),
+      INDEX idx_document_share_sender (sender_id, created_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS document_share_items (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      share_id BIGINT UNSIGNED NOT NULL,
+      source_key VARCHAR(60) NOT NULL,
+      record_id BIGINT UNSIGNED NOT NULL,
+      document_reference VARCHAR(190) NOT NULL,
+      document_title VARCHAR(255) NULL,
+      document_type VARCHAR(120) NULL,
+      document_department VARCHAR(180) NULL,
+      document_created_at DATETIME NULL,
+      UNIQUE KEY uq_document_share_item (share_id, source_key, record_id),
+      CONSTRAINT fk_document_share_item_share FOREIGN KEY (share_id) REFERENCES document_shares(id) ON DELETE CASCADE,
+      INDEX idx_document_share_item_document (source_key, record_id)
+    )`,
     // One instruction per payment request. The unique key is the database-level
     // guard against accidentally forwarding the same approved payment twice.
     `CREATE TABLE IF NOT EXISTS petty_cash_instructions (

@@ -128,7 +128,7 @@ export default function PageContent({
       <EmailInboxPage actions={actions} query={query} />
     </Suspense>;
   } else if (page === DOCUMENT_ARCHIVE_PAGE) {
-    content = <DocumentArchivePage portal="admin" query={query} />;
+    content = <DocumentArchivePage portal="admin" query={query} user={data.user} />;
   } else if (page === 'Messages') {
     content = <PortalMessages
       portal="admin"

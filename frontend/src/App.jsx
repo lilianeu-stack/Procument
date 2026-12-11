@@ -1186,7 +1186,7 @@ export default function App() {
       />;
     }
   } else if (activePage === DOCUMENT_ARCHIVE_PAGE) {
-    portalContent = <DocumentArchivePage portal={portal} query={route.query || {}} />;
+    portalContent = <DocumentArchivePage portal={portal} query={route.query || {}} user={displayUser} />;
   } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {
     if (activePage === 'Messages') {
       portalContent = <PortalMessages
