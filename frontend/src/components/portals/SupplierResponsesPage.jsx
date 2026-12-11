@@ -8,6 +8,7 @@ import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import SupplierQuoteComparisonModal from './SupplierQuoteComparisonModal.jsx';
+import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { roundMoney } from '../../utils/purchaseCalculations.js';
 
@@ -241,49 +242,73 @@ export default function SupplierResponsesPage({
       </div>}
     </PageCard>
 
-    {quotation && <Modal title={`Quotation · ${quotation.supplierName || 'Supplier'}`} size="xl" onClose={() => setQuotation(null)}>
-      <div className="space-y-4">
-        <div className="no-print flex flex-wrap justify-between gap-2">
+    {quotation && (() => {
+      const currencyCode = quotation.currency || 'RWF';
+      const document = buildRecordDocument({
+        type: 'supplierPricingResponse',
+        record: {
+          reference: quotation.reference,
+          status: quotation.status || 'Draft',
+          date: quotation.submittedAt,
+          items: quotation.items || []
+        },
+        extra: {
+          subtitle: quotation.supplierName,
+          fields: [
+            { label: 'Supplier', value: quotation.supplierName || `Supplier ${quotation.supplierId}` },
+            { label: 'Supplier email', value: quotation.supplierEmail },
+            { label: 'Email delivery', value: quotation.emailStatus || '—' },
+            { label: 'Quotation validity', value: quotation.quotationValidity },
+            { label: 'Delivery lead time', value: quotation.deliveryLeadTime },
+            { label: 'Pricing comments', value: quotation.comments, wide: true },
+            { label: 'Technical / commercial remarks', value: quotation.technicalRemarks, wide: true }
+          ],
+          rows: quotation.items || [],
+          columns: [
+            {
+              key: 'itemNo', label: 'Item No.', weight: 0.6, align: 'center',
+              render: (item, index) => item.itemNo ?? index + 1
+            },
+            {
+              key: 'itemName', label: 'Item', weight: 2.4,
+              render: (item) => <>
+                <span className="official-strong">{item.itemName || '—'}</span>
+                {item.description && <span className="official-subtext">{item.description}</span>}
+              </>
+            },
+            { key: 'quantity', label: 'Quantity', weight: 0.8, align: 'center', render: (item) => item.quantity ?? '—' },
+            { key: 'unit', label: 'Unit', weight: 0.7, render: (item) => item.unit || '—' },
+            {
+              key: 'unitPrice', label: 'Unit price', weight: 1.2, align: 'right',
+              render: (item) => money(item.unitPrice, currencyCode)
+            },
+            {
+              key: 'lineTotal', label: 'Line total', weight: 1.2, align: 'right',
+              render: (item) => money(item.lineTotal, currencyCode)
+            }
+          ],
+          totals: [
+            { label: 'Subtotal', value: money(quotation.subtotal, currencyCode) },
+            { label: 'VAT', value: money(quotation.vatAmount, currencyCode) },
+            { label: 'Other charges', value: money(quotation.otherCharges, currencyCode) },
+            { label: 'Final amount', value: money(finalTotal(quotation), currencyCode), strong: true }
+          ],
+          notes: quotation.comments || quotation.technicalRemarks,
+          notesLabel: 'Supplier comments',
+          footerNote: `Email delivery: ${quotation.emailStatus || '—'}`,
+          signatures: [
+            { label: 'Submitted by supplier', name: quotation.supplierName, date: dateLabel(quotation.submittedAt) }
+          ]
+        }
+      });
+      return <Modal title={`Quotation · ${quotation.supplierName || 'Supplier'}`} size="xl" onClose={() => setQuotation(null)}>
+        <div className="no-print mb-4 flex flex-wrap justify-between gap-2">
           <PrintButton label="Print quotation" />
           <DownloadButton type="supplierPricingResponse" id={quotation.id} format="pdf" label="Download PDF" />
         </div>
-        <dl className="grid gap-3 rounded-lg border border-brand bg-white p-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <div><dt className="text-[10px] text-black">Supplier email</dt><dd className="break-all font-bold">{quotation.supplierEmail || '—'}</dd></div>
-          <div><dt className="text-[10px] text-black">Status</dt><dd><StatusBadge value={quotation.status || 'Draft'} /></dd></div>
-          <div><dt className="text-[10px] text-black">Submitted</dt><dd className="font-bold">{dateTimeLabel(quotation.submittedAt)}</dd></div>
-          <div><dt className="text-[10px] text-black">Email delivery</dt><dd className="font-bold">{quotation.emailStatus || '—'}{quotation.emailError ? ` · ${quotation.emailError}` : ''}</dd></div>
-        </dl>
-        <div className="overflow-x-auto rounded-lg border border-brand">
-          <table className="w-full min-w-[640px] text-left text-xs">
-            <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Item No.', 'Item', 'Quantity', 'Unit', 'Unit price', 'Line total'].map((heading) =>
-                <th key={heading} className="px-3 py-3 font-bold">{heading}</th>)}</tr>
-            </thead>
-            <tbody className="divide-y">
-              {(quotation.items || []).map((item, index) => <tr key={item.id || index}>
-                <td className="px-3 py-3 font-bold">{item.itemNo ?? index + 1}</td>
-                <td className="px-3 py-3">{item.itemName || '—'}<div className="text-[10px] text-black">{item.description || ''}</div></td>
-                <td className="px-3 py-3">{item.quantity ?? '—'}</td>
-                <td className="px-3 py-3">{item.unit || '—'}</td>
-                <td className="px-3 py-3">{money(item.unitPrice, quotation.currency || 'RWF')}</td>
-                <td className="px-3 py-3 font-bold">{money(item.lineTotal, quotation.currency || 'RWF')}</td>
-              </tr>)}
-              {!quotation.items?.length && <tr><td colSpan={6} className="px-3 py-5 text-center text-black">No priced lines were submitted.</td></tr>}
-            </tbody>
-          </table>
-        </div>
-        <dl className="grid gap-2 rounded-lg border border-brand bg-white p-4 text-xs sm:grid-cols-2">
-          <div className="flex justify-between"><dt className="text-black">Subtotal</dt><dd className="font-bold">{money(quotation.subtotal, quotation.currency || 'RWF')}</dd></div>
-          <div className="flex justify-between"><dt className="text-black">VAT</dt><dd className="font-bold">{money(quotation.vatAmount, quotation.currency || 'RWF')}</dd></div>
-          <div className="flex justify-between"><dt className="text-black">Other charges</dt><dd className="font-bold">{money(quotation.otherCharges, quotation.currency || 'RWF')}</dd></div>
-          <div className="flex justify-between"><dt className="font-bold">Final amount</dt><dd className="font-extrabold text-black">{money(finalTotal(quotation), quotation.currency || 'RWF')}</dd></div>
-          <div><dt className="text-[10px] text-black">Quotation validity</dt><dd className="font-bold">{quotation.quotationValidity || '—'}</dd></div>
-          <div><dt className="text-[10px] text-black">Delivery lead time</dt><dd className="font-bold">{quotation.deliveryLeadTime || '—'}</dd></div>
-          {quotation.comments && <div className="sm:col-span-2"><dt className="text-[10px] text-black">Pricing comments</dt><dd className="whitespace-pre-wrap">{quotation.comments}</dd></div>}
-          {quotation.technicalRemarks && <div className="sm:col-span-2"><dt className="text-[10px] text-black">Technical / commercial remarks</dt><dd className="whitespace-pre-wrap">{quotation.technicalRemarks}</dd></div>}
-        </dl>
-      </div>
-    </Modal>}
+        <RecordDocument document={document} />
+      </Modal>;
+    })()}
 
     {revokeTarget && <Modal title="Revoke pricing link" onClose={() => setRevokeTarget(null)}>
       <div className="space-y-4">

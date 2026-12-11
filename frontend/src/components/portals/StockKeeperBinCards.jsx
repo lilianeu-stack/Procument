@@ -4,7 +4,12 @@ import {
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import Modal from '../ui/Modal.jsx';
+import PrintButton from '../ui/PrintButton.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
+import {
+  DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
+  DocumentSheet, DocumentTitle
+} from '../documents/DocumentTemplate.jsx';
 import { downloadBinary, filesToAttachments } from '../../utils/attachments.js';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { toDateInputValue } from '../../utils/dates.js';
@@ -212,44 +217,46 @@ function OperationForm({ operation, items, issueRequests, selectedItemId, prefer
 function BinCardDetails({ card, onDownload, onError }) {
   const { item, movements, openingBalance } = card;
 
-  return <>
-    <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {[
-        ['Opening Balance', `${openingBalance} ${item.unit}`],
-        ['Current Balance', `${item.balance} ${item.unit}`],
-        ['Minimum Stock Level', `${item.minimumStock} ${item.unit}`],
-        ['Last Updated', dateTimeLabel(item.updatedAt)]
-      ].map(([label, value]) => <div key={label} className="rounded-xl border border-brand bg-white p-4">
-        <p className="text-[10px] font-bold uppercase tracking-wide text-black">{label}</p><p className="mt-2 text-sm font-extrabold">{value}</p>
-      </div>)}
-    </div>
-    <PageCard title="Bin Card Transactions" description="Historical transactions are append-only and cannot be silently edited or deleted.">
+  return <DocumentSheet label={`Bin Card for ${item.name}`}>
+    <DocumentHeader meta={[item.sku, item.category, item.department || 'General storage']} />
+    <DocumentTitle subtitle={item.name}>BIN CARD</DocumentTitle>
+    <DocumentInfo>
+      <DocumentField label="Opening Balance" value={`${openingBalance} ${item.unit}`} />
+      <DocumentField label="Current Balance" value={`${item.balance} ${item.unit}`} />
+      <DocumentField label="Minimum Stock Level" value={`${item.minimumStock} ${item.unit}`} />
+      <DocumentField label="Last Updated" value={dateTimeLabel(item.updatedAt)} />
+      <DocumentField label="Item code" value={item.sku} />
+      <DocumentField label="Category" value={item.category} />
+      <DocumentField label="Storage location" value={item.department || 'General storage'} />
+    </DocumentInfo>
+    <DocumentSection title="Bin Card Transactions">
       {movements.length ? <TableScroll minWidth={1100}>
-        <table className="w-full text-left text-xs">
-          <thead className="bg-white text-[10px] uppercase text-black">
+        <table className="official-table">
+          <thead>
             <tr>{['Date', 'Item', 'UOM', 'Quantity', 'Reference No.', 'Description', 'Balance', 'Updated By', 'Documents'].map((column) =>
-              <th key={column} className="whitespace-nowrap px-4 py-3 font-bold">{column}</th>)}</tr>
+              <th key={column} className="whitespace-nowrap">{column}</th>)}</tr>
           </thead>
-          <tbody className="divide-y divide-subtle">
+          <tbody>
             {[...movements].reverse().map((movement) => <tr key={movement.id}>
-              <td className="whitespace-nowrap px-4 py-3">{dateTimeLabel(movement.movementAt)}</td>
-              <td className="px-4 py-3">
+              <td className="whitespace-nowrap">{dateTimeLabel(movement.movementAt)}</td>
+              <td>
                 <div className="font-bold">{item.name}</div>
-                <div className="mt-0.5 text-[10px] text-black">{item.sku}</div>
+                <div className="mt-0.5 text-[10px]">{item.sku}</div>
               </td>
-              <td className="px-4 py-3">{item.unit}</td>
-              <td className="whitespace-nowrap px-4 py-3">
-                <div className="font-semibold text-black">{movement.direction === 'In' ? '+' : '-'}{movement.quantity}</div>
-                <div className="mt-0.5 text-[10px] text-black">{movement.direction}</div>
+              <td>{item.unit}</td>
+              <td className="whitespace-nowrap">
+                <div className="font-semibold">{movement.direction === 'In' ? '+' : '-'}{movement.quantity}</div>
+                <div className="mt-0.5 text-[10px]">{movement.direction}</div>
               </td>
-              <td className="px-4 py-3 font-semibold">{movement.referenceNo || movement.source}</td>
-              <td className="max-w-64 px-4 py-3">{movement.description || movement.source}
-                {movement.requester && <div className="mt-0.5 text-[10px] text-black">{movement.requester} · {movement.department}</div>}
-                {movement.receivedBy && <div className="mt-0.5 text-[10px] text-black">Received by {movement.receivedBy}</div>}
+              <td className="font-semibold">{movement.referenceNo || movement.source}</td>
+              <td>
+                {movement.description || movement.source}
+                {movement.requester && <div className="mt-0.5 text-[10px]">{movement.requester} · {movement.department}</div>}
+                {movement.receivedBy && <div className="mt-0.5 text-[10px]">Received by {movement.receivedBy}</div>}
               </td>
-              <td className="px-4 py-3 font-extrabold">{movement.balance}</td>
-              <td className="px-4 py-3">{movement.updatedBy || '—'}</td>
-              <td className="px-4 py-3">{movement.attachments?.length ? <AttachmentList
+              <td className="font-extrabold">{movement.balance}</td>
+              <td>{movement.updatedBy || '—'}</td>
+              <td>{movement.attachments?.length ? <AttachmentList
                 attachments={movement.attachments}
                 downloadPath={(attachmentId, fileName) => onDownload(item.id, movement.id, attachmentId, fileName)}
                 onError={onError}
@@ -258,8 +265,9 @@ function BinCardDetails({ card, onDownload, onError }) {
           </tbody>
         </table>
       </TableScroll> : <EmptyState title="No transactions recorded" description={`${openingBalance} ${item.unit} is the opening balance for this Bin Card.`} />}
-    </PageCard>
-  </>;
+    </DocumentSection>
+    <DocumentFooter reference={item.sku} note={`Balance ${item.balance} ${item.unit}`} />
+  </DocumentSheet>;
 }
 
 export default function StockKeeperBinCards({
@@ -364,11 +372,12 @@ export default function StockKeeperBinCards({
       <>
         {notice && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</div>}
         <ErrorState message={error} onRetry={() => portalApi.getBinCard(selectedId).then(setCard).catch((exception) => setError(exception.message))} />
+        <div className="no-print mb-2 flex justify-end"><PrintButton label="Print Bin Card" /></div>
         <BinCardDetails card={card} onDownload={downloadDocument} onError={setError} />
       </> : error ? <ErrorState message={error} onRetry={() => portalApi.getBinCard(selectedId).then(setCard).catch((exception) => setError(exception.message))} /> :
       <EmptyState title="Bin Card unavailable" description="The item may have been removed or is no longer available." /> :
       <>
-        {actions}
+        <div className="mb-4 flex justify-end">{actions}</div>
         <ReportToolbar
           report={ITEMS_REPORT}
           dateFilter={listDateFilter}

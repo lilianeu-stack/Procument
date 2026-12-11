@@ -3,6 +3,10 @@ import { Building2, Check, FileText, Plus, X } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import SupplierGRNForm from '../components/ui/SupplierGRNForm.jsx';
+import {
+  DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
+  DocumentSheet, DocumentTitle
+} from '../components/documents/DocumentTemplate.jsx';
 import { dateLabel } from '../utils/format.js';
 
 const createButtonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black transition-colors hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
@@ -104,87 +108,82 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
       size="lg"
       onClose={() => setSelectedSupplier(null)}
     >
-      <div className="grid gap-4 rounded-xl border border-brand bg-hover p-4 sm:grid-cols-2">
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Contact</p>
-          <p className="mt-1 text-xs font-bold text-black">{selectedSupplier.supplierContact || '—'}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Telephone</p>
-          <p className="mt-1 text-xs font-bold text-black">{selectedSupplier.supplierPhone || '—'}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Email</p>
-          <p className="mt-1 break-words text-xs font-bold text-black">{selectedSupplier.supplierEmail || '—'}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Address</p>
-          <p className="mt-1 break-words text-xs font-bold leading-5 text-black">{selectedSupplier.supplierAddress || '—'}</p>
-        </div>
-      </div>
-
       <ErrorMessage>{error}</ErrorMessage>
 
-      <div className="mt-5 space-y-3">
-        {(selectedSupplier.purchaseOrders || []).map((order) => <div
-          key={order.id}
-          className="rounded-xl border border-brand bg-white p-4"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-extrabold text-black">{order.reference}</p>
-              <p className="mt-1 text-[11px] leading-5 text-black">
-                {order.departmentName || 'Receiving department not recorded'}
-                {order.deliveryDate ? ` · Expected ${dateLabel(order.deliveryDate)}` : ''}
-                {order.decisionReason ? ` · Denied reason: ${order.decisionReason}` : ''}
-              </p>
-            </div>
-            {canCreate && <div className="flex flex-wrap items-center gap-2">
-              {order.grnDecision !== 'Allowed' ? <>
-                <button
-                  type="button"
-                  disabled={decidingOrder === order.id}
-                  onClick={() => decide(order, 'Allowed')}
-                  className={decisionButtonClass}
-                >
-                  <Check size={14} aria-hidden="true" />Allow
-                </button>
-                <button
-                  type="button"
-                  disabled={decidingOrder === order.id}
-                  onClick={() => decide(order, 'Denied')}
-                  className={decisionButtonClass}
-                >
-                  <X size={14} aria-hidden="true" />Deny
-                </button>
-              </> : <span className="inline-flex items-center gap-1.5 rounded-full border border-brand bg-hover px-3 py-1.5 text-[10px] font-bold text-black">
-                <Check size={13} aria-hidden="true" />Allowed
-              </span>}
+      <DocumentSheet label={`Goods receiving for ${selectedSupplier.supplierName}`}>
+        <DocumentHeader meta={[selectedSupplier.supplierName, 'Goods receiving']} />
+        <DocumentTitle subtitle={selectedSupplier.supplierName}>GOODS RECEIVING</DocumentTitle>
+
+        <DocumentInfo>
+          <DocumentField label="Supplier" value={selectedSupplier.supplierName} />
+          <DocumentField label="Contact person" value={selectedSupplier.supplierContact || '—'} />
+          <DocumentField label="Telephone" value={selectedSupplier.supplierPhone || '—'} />
+          <DocumentField label="Email" value={selectedSupplier.supplierEmail || '—'} />
+          <DocumentField label="Address" value={selectedSupplier.supplierAddress || '—'} wide />
+        </DocumentInfo>
+
+        {(selectedSupplier.purchaseOrders || []).map((order) => <DocumentSection key={order.id}
+          title={`Purchase order ${order.reference}`}>
+          <DocumentInfo>
+            <DocumentField label="Receiving department" value={order.departmentName || 'Not recorded'} />
+            <DocumentField label="Expected delivery" value={order.deliveryDate ? dateLabel(order.deliveryDate) : '—'} />
+            <DocumentField label="Decision" value={order.grnDecision || 'Decision needed'} />
+            <DocumentField label="Decision reason" value={order.decisionReason || '—'} />
+          </DocumentInfo>
+
+          {canCreate && <div className="no-print mb-3 flex flex-wrap items-center justify-end gap-2">
+            {order.grnDecision !== 'Allowed' ? <>
               <button
                 type="button"
-                disabled={order.grnDecision !== 'Allowed' || !receivableLines(order).length}
-                title={order.grnDecision === 'Allowed' ? 'Create a Good Received Note' : 'Allow this supplier before creating a GRN'}
-                onClick={() => openSupplierGRN(order)}
-                className={createButtonClass}
+                disabled={decidingOrder === order.id}
+                onClick={() => decide(order, 'Allowed')}
+                className={decisionButtonClass}
               >
-                <Plus size={15} aria-hidden="true" />Create GRN
+                <Check size={14} aria-hidden="true" />Allow
               </button>
-            </div>}
-          </div>
-          <div className="mt-3 overflow-hidden rounded-lg border border-subtle">
-            {order.lines.map((line) => <div
-              key={line.purchaseOrderItemId}
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle px-3 py-2 text-[11px] last:border-b-0"
+              <button
+                type="button"
+                disabled={decidingOrder === order.id}
+                onClick={() => decide(order, 'Denied')}
+                className={decisionButtonClass}
+              >
+                <X size={14} aria-hidden="true" />Deny
+              </button>
+            </> : <span className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[10px] font-bold text-black">
+              <Check size={13} aria-hidden="true" />Allowed
+            </span>}
+            <button
+              type="button"
+              disabled={order.grnDecision !== 'Allowed' || !receivableLines(order).length}
+              title={order.grnDecision === 'Allowed' ? 'Create a Good Received Note' : 'Allow this supplier before creating a GRN'}
+              onClick={() => openSupplierGRN(order)}
+              className={createButtonClass}
             >
-              <span className="font-bold text-black">{line.itemName}</span>
-              <span className="text-black">
-                {line.quantity} {line.unit} · {line.deliveryStatus}
-                {line.deliveryStatus === 'Accepted' && ` · ${line.outstandingQuantity} available`}
-              </span>
-            </div>)}
+              <Plus size={15} aria-hidden="true" />Create GRN
+            </button>
+          </div>}
+
+          <div className="overflow-x-auto">
+            <table className="official-table">
+              <thead>
+                <tr>{['Item', 'Quantity', 'Unit', 'Delivery status', 'Outstanding'].map((heading) =>
+                  <th key={heading}>{heading}</th>)}</tr>
+              </thead>
+              <tbody>
+                {order.lines.map((line) => <tr key={line.purchaseOrderItemId}>
+                  <td className="font-bold">{line.itemName}</td>
+                  <td>{line.quantity}</td>
+                  <td>{line.unit}</td>
+                  <td>{line.deliveryStatus}</td>
+                  <td>{line.deliveryStatus === 'Accepted' ? line.outstandingQuantity : '—'}</td>
+                </tr>)}
+              </tbody>
+            </table>
           </div>
-        </div>)}
-      </div>
+        </DocumentSection>)}
+
+        <DocumentFooter reference={selectedSupplier.supplierName} note="Sent suppliers and goods receipt readiness" />
+      </DocumentSheet>
     </Modal>}
 
     {grnOrder && <SupplierGRNForm

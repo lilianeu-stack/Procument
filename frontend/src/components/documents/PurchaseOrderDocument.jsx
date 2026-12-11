@@ -1,18 +1,5 @@
-import { createPortal } from 'react-dom';
 import { dateLabel } from '../../utils/format.js';
-
-// The second copy is rendered into the document body for printing only.
-function OfficialSheet({ children, label }) {
-  const sheet = () => <article className="official-document purchase-order-document" aria-label={label}>
-    {children}
-  </article>;
-  return <>
-    {sheet()}
-    {typeof document !== 'undefined'
-      ? createPortal(<div className="official-print-root">{sheet()}</div>, document.body)
-      : null}
-  </>;
-}
+import { DocumentFooter, DocumentNotes, DocumentSheet, hasValue } from './DocumentTemplate.jsx';
 
 function Field({ label, value, wide = false }) {
   return <div className={`official-po-field${wide ? ' official-po-field-wide' : ''}`}>
@@ -37,8 +24,13 @@ export default function PurchaseOrderDocument({ order = {} }) {
   const items = Array.isArray(order.items) ? order.items : [];
   const approved = Boolean(order.approvedAt)
     || ['Approved', 'Partially received', 'Received', 'Completed'].includes(order.status);
+  const reference = order.reference || order.displayReference || '';
+  const currencySymbol = order.currencySymbol || '';
+  const amount = (value) => hasValue(value)
+    ? `${currencySymbol}${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : '';
 
-  return <OfficialSheet label="Official purchase order">
+  return <DocumentSheet label="Official purchase order" className="purchase-order-document">
     <header className="official-header">
       <img src="/procurement-logo.png" alt="Hope Haven logo" className="official-logo" />
       <div className="official-header-text">
@@ -46,21 +38,26 @@ export default function PurchaseOrderDocument({ order = {} }) {
         <span>PROCUREMENT &amp; STORES</span>
       </div>
       <div className="official-header-meta">
+        <span>{reference}</span>
         <span>{order.status || 'Pending approval'}</span>
         <span>{dateLabel(order.createdAt || order.date)}</span>
       </div>
     </header>
 
-    <h1 className="official-title">PURCHASE ORDER</h1>
+    <div className="official-title-block">
+      <h1 className="official-title">PURCHASE ORDER</h1>
+      {hasValue(order.title) && <p className="official-subtitle">{order.title}</p>}
+    </div>
 
     <div className="official-po-grid">
       <Field label="Supplier:" value={order.supplier || '—'} />
-      <Field label="P.O No:" value={order.reference || '—'} />
+      <Field label="P.O No:" value={reference || '—'} />
       <Field label="Supplier Contact:" value={order.supplierContact || '—'} />
       <Field label="Type:" value={order.type || 'Standard'} />
       <Field label="Address:" value={order.supplierAddress || '—'} />
       <Field label="Date:" value={dateLabel(order.createdAt || order.date) || '—'} />
       <Field label="Date of Delivery:" value={dateLabel(order.deliveryDate) || '—'} />
+      {hasValue(order.requestReference) && <Field label="Request reference:" value={order.requestReference} />}
     </div>
 
     <section className="official-po-notice">
@@ -70,17 +67,19 @@ export default function PurchaseOrderDocument({ order = {} }) {
 
     <table className="official-table official-po-table">
       <colgroup>
-        <col style={{ width: '10%' }} />
-        <col style={{ width: '13%' }} />
+        <col style={{ width: '9%' }} />
         <col style={{ width: '12%' }} />
-        <col style={{ width: '65%' }} />
+        <col style={{ width: '10%' }} />
+        <col style={{ width: '49%' }} />
+        <col style={{ width: '20%' }} />
       </colgroup>
       <thead>
         <tr>
-          <th>Item No.</th>
-          <th>Quantity</th>
+          <th className="official-center">Item No.</th>
+          <th className="official-center">Quantity</th>
           <th>Unit</th>
           <th>Description</th>
+          <th className="official-right">Amount</th>
         </tr>
       </thead>
       <tbody>
@@ -94,13 +93,22 @@ export default function PurchaseOrderDocument({ order = {} }) {
               {item.description && <span className="official-subtext">{item.description}</span>}
             </> : null}
           </td>
+          <td className="official-right">{item ? amount(item.total ?? (Number(item.quantity) * Number(item.unitPrice))) : ''}</td>
         </tr>)}
       </tbody>
     </table>
 
+    {(hasValue(order.subtotal) || hasValue(order.total)) && <div className="official-po-totals">
+      {hasValue(order.subtotal) && <div><span>Subtotal</span><span className="official-value">{amount(order.subtotal)}</span></div>}
+      {hasValue(order.tax) && <div><span>Tax</span><span className="official-value">{amount(order.tax)}</span></div>}
+      <div><span className="official-strong">Total</span><span className="official-value">{amount(order.total)}</span></div>
+    </div>}
+
     <p className="official-po-terms">
       In case of failure to make the full delivery within the time specified and specification above.
     </p>
+
+    {hasValue(order.notes) && <DocumentNotes label="Terms and conditions:">{order.notes}</DocumentNotes>}
 
     <section className="official-po-approval">
       <p className="official-po-signoff">Sincerely Yours,</p>
@@ -114,5 +122,7 @@ export default function PurchaseOrderDocument({ order = {} }) {
         />
       </div>
     </section>
-  </OfficialSheet>;
+
+    <DocumentFooter reference={reference} note={`Status: ${order.status || 'Pending approval'}`} />
+  </DocumentSheet>;
 }
