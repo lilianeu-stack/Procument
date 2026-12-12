@@ -222,7 +222,7 @@ test('Finance and Petty Cash multi-role navigation excludes every unassigned por
   assert.deepEqual(groups.map(({ section }) => section), ['FINANCE WORKSPACE', 'PETTY CASH WORKSPACE']);
   assert.deepEqual(groups.map(({ links }) => links.map(({ name }) => name)), [
     ['Finance Dashboard', 'Payment Requests', 'All Documents', 'Reports'],
-    ['Petty Cash Dashboard', 'Instructions', 'Payment Records', 'Ledger']
+    ['Petty Cash Dashboard', 'Instructions', 'Payment Records']
   ]);
   assert.deepEqual(groups.map(({ portal }) => portal), ['finance', 'petty-cash']);
   assert.equal(groups.flatMap(({ links }) => links).some(({ name }) => [

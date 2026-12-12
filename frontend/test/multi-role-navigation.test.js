@@ -85,7 +85,7 @@ const approved = {
   petty_cash: {
     section: 'PETTY CASH WORKSPACE',
     portal: 'petty-cash',
-    links: ['Petty Cash Dashboard', 'Instructions', 'Payment Records', 'Ledger']
+    links: ['Petty Cash Dashboard', 'Instructions', 'Payment Records']
   }
 };
 

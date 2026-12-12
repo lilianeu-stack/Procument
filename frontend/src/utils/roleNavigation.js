@@ -1,5 +1,5 @@
 import {
-  Activity, Archive, ArrowDownToLine, Bell, BookOpen, Boxes, Building2,
+  Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
@@ -91,9 +91,8 @@ const ROLE_NAVIGATION = {
   petty_cash: [
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
-      [PETTY_CASH_PAGES[1], Wallet],
-      [PETTY_CASH_PAGES[2], FileText],
-      [PETTY_CASH_PAGES[3], BookOpen]
+      [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
+      [PETTY_CASH_PAGES[2], FileText]
     ) }
   ],
   admin: [

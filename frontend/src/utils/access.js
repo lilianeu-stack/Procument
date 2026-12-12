@@ -622,3 +622,14 @@ export function workspacePageGroupsForUser(user) {
     })
   })).filter((group) => group.pages.length);
 }
+
+// Display names for pages whose internal name differs from what users see.
+// The internal name stays unchanged so routes, permissions and counts keep working.
+const PAGE_DISPLAY_LABELS = {
+  Overview: 'Dashboard',
+  Instructions: 'Requests from Finance'
+};
+
+export function pageDisplayLabel(page) {
+  return PAGE_DISPLAY_LABELS[page] || page;
+}

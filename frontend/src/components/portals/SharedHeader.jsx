@@ -1,5 +1,5 @@
 import { ChevronRight, Menu } from 'lucide-react';
-import { roleLabel } from '../../utils/access.js';
+import { pageDisplayLabel, roleLabel } from '../../utils/access.js';
 import { buildRoute } from '../../utils/routes.js';
 import AccountMenu from '../ui/AccountMenu.jsx';
 import NotificationCenter from '../../notifications/NotificationCenter.jsx';
@@ -21,7 +21,7 @@ export default function SharedHeader({
 }) {
   const style = portalStyles[portal] || portalStyles.supervisor;
   const portalHomeRoute = buildRoute(portal, homePage);
-  const pageLabel = page === 'Overview' ? 'Dashboard' : page;
+  const pageLabel = pageDisplayLabel(page);
 
   return <header className="sticky top-0 z-20 flex h-[68px] items-center justify-between border-b border-subtle bg-white px-5 backdrop-blur sm:px-8">
     <div className="flex items-center gap-3">

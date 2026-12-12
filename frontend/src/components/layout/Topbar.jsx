@@ -1,4 +1,5 @@
 import { Menu } from 'lucide-react';
+import { pageDisplayLabel } from '../../utils/access.js';
 import AccountMenu from '../ui/AccountMenu.jsx';
 import NotificationCenter from '../../notifications/NotificationCenter.jsx';
 
@@ -6,7 +7,7 @@ export default function Topbar({
   page, user, notifications = [], counts = {}, onToggle, onNotification, onMenu, onLogout, onProfile, open,
   onMarkNotificationRead, onMarkAllNotificationsRead, onDeleteNotification, onViewAllNotifications, busy
 }) {
-  const pageLabel = page === 'Overview' ? 'Dashboard' : page;
+  const pageLabel = pageDisplayLabel(page);
   return <header className="sticky top-0 z-20 flex h-[68px] items-center justify-between border-b border-subtle bg-white px-5 backdrop-blur sm:px-8">
     <div className="flex items-center gap-3">
       <button className="text-black lg:hidden" onClick={onMenu} aria-label="Open navigation"><Menu size={20} /></button>

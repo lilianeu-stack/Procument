@@ -214,12 +214,19 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(forbidden.status, 403);
 
   const approvalWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
-    method: 'POST', user: finance, body: { decision: 'Approved' }
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Reviewed the request.' }
   });
   assert.equal(approvalWithoutAmount.status, 400, JSON.stringify(approvalWithoutAmount.data));
   assert.match(approvalWithoutAmount.data.message, /positive payment amount/i);
-  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+  const approvalWithoutComment = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
     method: 'POST', user: finance, body: { decision: 'Approved', amount: '100.00' }
+  });
+  assert.equal(approvalWithoutComment.status, 400, JSON.stringify(approvalWithoutComment.data));
+  assert.match(approvalWithoutComment.data.message, /comment is required/i);
+  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: {
+      decision: 'Approved', amount: '100.00', reason: 'Approved for payment.'
+    }
   });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
   const [[amountAfterApproval]] = await pool.execute(
@@ -315,7 +322,7 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(unchangedPayment.recipientName, requester.name);
   assert.equal(unchangedPayment.status, 'Returned for Clarification');
   const reapproved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
-    method: 'POST', user: finance, body: { decision: 'Approved' }
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved after clarification.' }
   });
   assert.equal(reapproved.status, 200, JSON.stringify(reapproved.data));
   const reforwarded = await request(`/payments/finance/requests/${paymentRequestId}/forward`, {

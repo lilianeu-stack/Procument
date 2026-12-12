@@ -687,6 +687,7 @@ export default function App() {
       getFinancePaymentRequest: (id) => api(`/payments/finance/requests/${id}`),
       decideFinancePaymentRequest: (id, payload) => post(`/payments/finance/requests/${id}/decision`, payload),
       setPaymentMethod: (id, payload) => post(`/payments/finance/requests/${id}/payment-method`, payload),
+      completeBankTransfer: (id) => post(`/payments/finance/requests/${id}/complete`, {}),
       getPettyCashUsers: () => api('/payments/finance/petty-cash-users'),
       forwardPaymentToPettyCash: (id, assignedUserId) =>
         post(`/payments/finance/requests/${id}/forward`, { assignedUserId }),
