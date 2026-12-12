@@ -5,6 +5,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { allowRoles } from '../middleware/auth.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { departmentFamilyIds, hodDepartmentIds, placeholderList } from '../utils/department-family.js';
 import {
   PROCUREMENT_READY_STATUSES, REQUISITION_STATUS, statusLabel
 } from '../utils/requisition-status.js';
@@ -221,6 +222,11 @@ async function supervisorAssignment(connection, departmentId, actor) {
 // most specific assignment (the HOD's own Department) wins, otherwise the
 // longest-standing explicitly assigned HOD is used as the request owner.
 async function activeHod(connection, departmentId) {
+  // The HOD may sit in the Department itself, in a parent Department or in
+  // one of its sub-departments. The closest match wins.
+  const family = await departmentFamilyIds(connection, departmentId);
+  if (!family.length) return null;
+  const list = placeholderList(family);
   const [rows] = await connection.execute(
     `SELECT u.id, u.name, u.email
        FROM users u
@@ -228,30 +234,33 @@ async function activeHod(connection, departmentId) {
        JOIN roles role ON role.id = ur.role_id
       WHERE role.slug = 'approver' AND u.active = TRUE
         AND (
-          u.department_id = ?
+          u.department_id IN (${list})
           OR EXISTS (
             SELECT 1 FROM hod_department_assignments hda
-             WHERE hda.user_id = u.id AND hda.department_id = ?
+             WHERE hda.user_id = u.id AND hda.department_id IN (${list})
           )
         )
-      ORDER BY (u.department_id = ?) DESC, u.id
+      ORDER BY LEAST(
+          COALESCE(NULLIF(FIELD(u.department_id, ${list}), 0), 999),
+          COALESCE((SELECT MIN(FIELD(hda.department_id, ${list}))
+                      FROM hod_department_assignments hda
+                     WHERE hda.user_id = u.id AND hda.department_id IN (${list})), 999)
+        ), u.id
       LIMIT 1`,
-    [departmentId, departmentId, departmentId]
+    [...family, ...family, ...family, ...family, ...family]
   );
   return rows[0] || null;
 }
 
 async function hodDepartments(userId, primaryDepartmentId) {
+  const ids = await hodDepartmentIds(pool, userId, primaryDepartmentId);
+  if (!ids.length) return [];
   const [rows] = await pool.execute(
     `SELECT d.id, d.name, d.description
        FROM departments d
-      WHERE d.id = ?
-         OR EXISTS (
-           SELECT 1 FROM hod_department_assignments hda
-            WHERE hda.user_id = ? AND hda.department_id = d.id
-         )
+      WHERE d.id IN (${placeholderList(ids)})
       ORDER BY (d.id = ?) DESC, d.name`,
-    [primaryDepartmentId || 0, userId, primaryDepartmentId || 0]
+    [...ids, primaryDepartmentId || 0]
   );
   return rows;
 }
@@ -390,11 +399,9 @@ async function loadRequisition(connection, id, req, accessRole = null) {
       params.push(parseId(req.user.departmentId) || 0, req.user.id);
     }
     if (roles.has('approver')) {
-      scopes.push(`(r.department_id = ? OR EXISTS (
-        SELECT 1 FROM hod_department_assignments hda
-        WHERE hda.user_id = ? AND hda.department_id = r.department_id
-      ))`);
-      params.push(parseId(req.user.departmentId) || 0, req.user.id);
+      const hodIds = await hodDepartmentIds(pool, req.user.id, parseId(req.user.departmentId));
+      scopes.push(hodIds.length ? `r.department_id IN (${placeholderList(hodIds)})` : 'FALSE');
+      params.push(...hodIds);
     }
     if (roles.has('finance')) {
       scopes.push("(r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL)");

@@ -5,6 +5,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { hodDepartmentIds, placeholderList } from '../utils/department-family.js';
 
 const router = Router();
 const FINANCE_ROLES = ['finance'];
@@ -239,16 +240,15 @@ async function assertFinanceRequest(connection, requestId, lock = false) {
 }
 
 async function assertHodRequest(connection, requestId, user) {
-  const [rows] = await connection.execute(
+  const hodIds = await hodDepartmentIds(connection, user.id, user.departmentId);
+  const [rows] = hodIds.length ? await connection.execute(
     `SELECT pr.id
        FROM payment_requests pr
        JOIN requisitions r ON r.id = pr.requisition_id
       WHERE pr.id = ? AND r.hod_destination = 'Finance'
-        AND (pr.department_id = ?
-          OR EXISTS (SELECT 1 FROM hod_department_assignments hda
-                      WHERE hda.user_id = ? AND hda.department_id = pr.department_id))`,
-    [requestId, user.departmentId || 0, user.id]
-  );
+        AND pr.department_id IN (${placeholderList(hodIds)})`,
+    [requestId, ...hodIds]
+  ) : [[]];
   if (!rows.length) throw httpError(404, 'Payment request not found.');
   return requestById(connection, requestId);
 }
@@ -258,6 +258,8 @@ router.post('/hod/requests/:id/resubmit', allowRoles('approver'), (_req, res) =>
 
 router.get('/hod/requests', allowRoles('approver'), async (req, res, next) => {
   try {
+    const hodIds = await hodDepartmentIds(pool, req.user.id, req.user.departmentId);
+    if (!hodIds.length) return res.json({ requests: [] });
     const [requests] = await pool.execute(
       `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef, pr.title,
           pr.purpose, pr.amount, pr.amount_paid AS amountPaid, pr.currency, pr.status,
@@ -273,11 +275,9 @@ router.get('/hod/requests', allowRoles('approver'), async (req, res, next) => {
          LEFT JOIN users requester ON requester.id = pr.requester_id
          LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
         WHERE r.hod_destination = 'Finance'
-          AND (pr.department_id = ? OR EXISTS (
-            SELECT 1 FROM hod_department_assignments hda
-             WHERE hda.user_id = ? AND hda.department_id = pr.department_id))
+          AND pr.department_id IN (${placeholderList(hodIds)})
         ORDER BY pr.created_at DESC, pr.id DESC`,
-      [req.user.departmentId || 0, req.user.id]
+      hodIds
     );
     return res.json({ requests: requests.map(withRequisitionDisplay) });
   } catch (error) { return next(error); }
