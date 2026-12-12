@@ -637,6 +637,14 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                     <dd className="mt-1 font-semibold text-black">{value || '—'}</dd>
                   </div>)}
                 </dl>
+                {detail.related && <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-4 py-3">
+                  <p className="text-[10px] text-black">
+                    The linked procurement record keeps its original document and workflow history. This archive entry refers to it without a copy.
+                  </p>
+                  <button type="button" onClick={() => openDetail(detail.related, 'document')} className={secondaryButtonClass()}>
+                    <FileSearch size={13} />Open linked record
+                  </button>
+                </div>}
               </section>
               {detail.attachments?.length > 0 && <section className="border border-brand bg-white">
                 <h3 className="border-b border-subtle px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">Supporting attachments</h3>

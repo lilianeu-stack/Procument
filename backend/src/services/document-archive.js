@@ -62,23 +62,24 @@ export const ARCHIVE_METADATA_LABELS = {
   serviceProvider: 'Service Provider',
   serviceDescription: 'Service Description',
   serviceDatePeriod: 'Service Date or Period',
+  serviceAcceptanceEvidence: 'Service Completion / Acceptance Evidence',
   documentTitle: 'Document Title',
   documentCategory: 'Document Category',
   descriptionOther: 'Description'
 };
 
-const ARCHIVE_METADATA_FIELDS = {
+export const ARCHIVE_METADATA_FIELDS = {
   RFQ: ['rfqReference', 'relatedPurchaseRequest', 'rfqDate', 'submissionDeadline', 'invitedSuppliers'],
   'Purchase Order (PO)': ['poReference', 'relatedRfq', 'supplier', 'poDate', 'totalAmount', 'currency'],
   'Supplier Response / Quotation': ['supplierName', 'relatedRfq', 'quotationReference', 'submissionDate', 'quotedAmount', 'currency'],
   Recommendation: ['recommendationTitle', 'relatedReference', 'recommendedSupplier', 'recommendedAmount', 'currency'],
   'Recommendation Justification / Reason': ['relatedRecommendation', 'reason', 'preparedBy', 'recommendationDate'],
   'Goods / Supplies Delivery Document': ['relatedPurchaseOrder', 'supplier', 'deliveryDate', 'itemsDelivered', 'deliveredQuantities'],
-  'Service Document': ['relatedReference', 'serviceProvider', 'serviceDescription', 'serviceDatePeriod'],
+  'Service Document': ['relatedReference', 'serviceProvider', 'serviceDescription', 'serviceDatePeriod', 'serviceAcceptanceEvidence'],
   'Other Procurement Document': ['documentTitle', 'documentCategory', 'relatedReference', 'descriptionOther']
 };
 
-const ARCHIVE_REQUIRED_METADATA = {
+export const ARCHIVE_REQUIRED_METADATA = {
   RFQ: ['rfqReference'],
   'Purchase Order (PO)': ['poReference'],
   'Supplier Response / Quotation': ['supplierName', 'quotationReference'],
@@ -100,6 +101,18 @@ const ARCHIVE_ALLOWED_MIME_TYPES = new Set([
 ]);
 const MAX_ARCHIVE_ATTACHMENTS = 5;
 const MAX_ARCHIVE_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+// For these types the linked procurement record *is* the archived document, so
+// archiving the same RFQ, PO, quotation or recommendation twice under the same
+// type would only duplicate it. Delivery, service and other documents may
+// legitimately refer to one PO or request several times.
+const ONE_ARCHIVE_PER_LINKED_RECORD = new Set([
+  'RFQ',
+  'Purchase Order (PO)',
+  'Supplier Response / Quotation',
+  'Recommendation',
+  'Recommendation Justification / Reason'
+]);
 
 function rolesOf(user) {
   const assigned = Array.isArray(user?.roles) && user.roles.length ? user.roles : [user?.role];
@@ -1267,7 +1280,7 @@ export async function searchLinkableDocuments(user, sourceKeysInput, searchInput
   }
   const [rows] = await pool.query(
     `SELECT sourceKey, recordId, reference, title, category, documentType,
-        department, createdBy, createdAt, status
+        department, createdBy, createdAt, status, summary, amount
        FROM (${union.sql}) archive_documents
       WHERE ${where}
       ORDER BY createdAt DESC, sourceKey, recordId DESC
@@ -1277,23 +1290,41 @@ export async function searchLinkableDocuments(user, sourceKeysInput, searchInput
   return rows.map((row) => ({
     ...row,
     recordId: Number(row.recordId),
+    amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
     createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt
   }));
 }
 
-export async function createArchivedDocument(user, payload = {}) {
+// Validates and normalizes one archive submission without touching the
+// database, so every document type's rules can be exercised on their own.
+// Throws a 400 archiveError describing the first problem found.
+export function prepareArchivedDocument(payload = {}) {
   const documentType = normalizeArchiveType(payload.documentType);
   if (!documentType) throw archiveError(400, 'Select a valid Document Type.');
   const title = text(payload.title, 255);
   const reference = text(payload.reference, 190);
   if (!title) throw archiveError(400, 'Document Title is required.');
   if (!reference) throw archiveError(400, 'Document Reference is required.');
-  const description = text(payload.description, 5000);
-  const remarks = text(payload.remarks, 2000);
   const metadata = archiveMetadata(documentType, payload.metadata);
-  const justification = text(metadata.reason || payload.justification, 5000);
-  const documentDate = archiveDate(payload.documentDate);
-  const attachments = parseArchiveAttachments(payload.attachments);
+  return {
+    documentType,
+    title,
+    reference,
+    description: text(payload.description, 5000),
+    remarks: text(payload.remarks, 2000),
+    metadata,
+    justification: text(metadata.reason || payload.justification, 5000),
+    documentDate: archiveDate(payload.documentDate),
+    attachments: parseArchiveAttachments(payload.attachments),
+    relatedReference: text(payload.relatedReference, 190)
+  };
+}
+
+export async function createArchivedDocument(user, payload = {}) {
+  const input = prepareArchivedDocument(payload);
+  const {
+    documentType, title, reference, description, remarks, metadata, justification, documentDate, attachments
+  } = input;
 
   let related = null;
   if (payload.relatedSourceKey && payload.relatedRecordId) {
@@ -1303,8 +1334,18 @@ export async function createArchivedDocument(user, payload = {}) {
     }]);
     related = resolved[0] || null;
     if (!related) throw archiveError(403, 'The linked procurement record is not available in your archive scope.');
+    if (ONE_ARCHIVE_PER_LINKED_RECORD.has(documentType)) {
+      const [[existing]] = await pool.execute(
+        `SELECT id, reference FROM archived_documents
+          WHERE document_type = ? AND related_source_key = ? AND related_record_id = ? LIMIT 1`,
+        [documentType, related.sourceKey, related.recordId]
+      );
+      if (existing) {
+        throw archiveError(409, `${related.reference} is already archived as ${documentType} ${existing.reference}. Open that archive entry instead of creating a duplicate.`);
+      }
+    }
   }
-  const relatedReference = text(related?.reference || payload.relatedReference, 190);
+  const relatedReference = text(related?.reference || input.relatedReference, 190);
   const departmentId = Number(payload.departmentId) > 0
     ? Number(payload.departmentId) : (Number(user.departmentId) || null);
 

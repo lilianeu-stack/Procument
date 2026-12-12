@@ -418,8 +418,6 @@ export default function App() {
           notifications: current.notifications,
           combinedDashboard
         }));
-      } else if (assignedRoles.length === 1 && assignedRoles[0] === 'auditor') {
-        setData((current) => ({ ...initialData, notifications: current.notifications }));
       } else if (portal === 'admin') {
         const may = (page) => canAccessPage(user, page);
         const empty = {

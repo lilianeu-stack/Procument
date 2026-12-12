@@ -67,7 +67,11 @@ const FIELDS = {
     { key: 'relatedReference', label: 'Related Service Request or Purchase Order', required: true },
     { key: 'serviceProvider', label: 'Service Provider' },
     { key: 'serviceDescription', label: 'Service Description', type: 'textarea', required: true },
-    { key: 'serviceDatePeriod', label: 'Service Date or Period' }
+    { key: 'serviceDatePeriod', label: 'Service Date or Period' },
+    {
+      key: 'serviceAcceptanceEvidence', label: 'Service Completion / Acceptance Evidence', type: 'textarea',
+      placeholder: 'Completion certificate, acceptance note or sign-off (attach the evidence file below)'
+    }
   ],
   'Other Procurement Document': [
     { key: 'documentTitle', label: 'Document Title', required: true },
@@ -103,6 +107,44 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 function fieldValue(form, key) {
   return form.metadata[key] ?? '';
+}
+
+// Values the system already knows and should not ask the user to type again.
+function defaultMetadata(type, user) {
+  if (type === 'Recommendation Justification / Reason') {
+    return { preparedBy: user?.name || '', recommendationDate: TODAY };
+  }
+  return {};
+}
+
+function supplierFromRecord(record) {
+  if (!record) return '';
+  if (['quotation', 'pricingResponse'].includes(record.sourceKey)) return record.createdBy || '';
+  if (['purchaseOrder', 'goodsReceipt'].includes(record.sourceKey)) {
+    const parts = String(record.title || '').split(' · ');
+    return parts.length > 1 ? parts.slice(1).join(' · ') : '';
+  }
+  return '';
+}
+
+// Metadata retrieved from an existing procurement record when it is linked.
+// Only the fields the selected document type shows are returned, and the form
+// keeps any value the user has already typed.
+function linkedRecordMetadata(type, record) {
+  const amount = Number(record?.amount) > 0 ? String(record.amount) : '';
+  const supplier = supplierFromRecord(record);
+  const date = record?.createdAt ? String(record.createdAt).slice(0, 10) : '';
+  const byType = {
+    RFQ: { rfqDate: date },
+    'Purchase Order (PO)': { supplier, poDate: date, totalAmount: amount },
+    'Supplier Response / Quotation': { supplierName: supplier, submissionDate: date, quotedAmount: amount },
+    Recommendation: { recommendedSupplier: supplier, recommendedAmount: amount },
+    'Goods / Supplies Delivery Document': { supplier, deliveryDate: date },
+    'Service Document': { serviceProvider: supplier }
+  };
+  const allowed = new Set((FIELDS[type] || []).map((field) => field.key));
+  return Object.fromEntries(Object.entries(byType[type] || {})
+    .filter(([key, value]) => allowed.has(key) && value));
 }
 
 function linkedReferenceField(type) {
@@ -167,7 +209,7 @@ export default function ArchiveDocumentForm({ user, onClose, onSaved, onError })
 
   function chooseType(value) {
     setForm((current) => ({
-      ...current, documentType: value, metadata: {}
+      ...current, documentType: value, metadata: defaultMetadata(value, user)
     }));
     setLinked(null);
     setLinkSearch('');
@@ -177,16 +219,23 @@ export default function ArchiveDocumentForm({ user, onClose, onSaved, onError })
   function chooseLinked(record) {
     setLinked(record);
     const referenceField = linkedReferenceField(form.documentType);
-    setForm((current) => ({
-      ...current,
-      title: current.title || record.title || '',
-      reference: current.reference || record.reference || '',
-      documentDate: record.createdAt ? String(record.createdAt).slice(0, 10) : current.documentDate,
-      relatedReference: record.reference || current.relatedReference,
-      metadata: record.reference
-        ? { ...current.metadata, [referenceField]: record.reference }
-        : current.metadata
-    }));
+    const retrieved = linkedRecordMetadata(form.documentType, record);
+    setForm((current) => {
+      const metadata = { ...current.metadata };
+      for (const [key, value] of Object.entries(retrieved)) {
+        if (!String(metadata[key] ?? '').trim()) metadata[key] = value;
+      }
+      if (record.reference) metadata[referenceField] = record.reference;
+      return {
+        ...current,
+        title: current.title || record.title || '',
+        reference: current.reference || record.reference || '',
+        description: current.description || record.summary || '',
+        documentDate: record.createdAt ? String(record.createdAt).slice(0, 10) : current.documentDate,
+        relatedReference: record.reference || current.relatedReference,
+        metadata
+      };
+    });
   }
 
   function addFiles(event) {
@@ -322,9 +371,15 @@ export default function ArchiveDocumentForm({ user, onClose, onSaved, onError })
                       placeholder="Reference, title, supplier or department" className="field pl-9" />
                   </span>
                 </label>
-                {linked && <p className="mt-2 border border-brand bg-hover px-3 py-2 font-semibold text-black">
-                  Linked: {linked.reference} · {linked.title}
-                </p>}
+                {linked && <div className="mt-2 border border-brand bg-hover px-3 py-2 text-black">
+                  <p className="font-semibold">Linked: {linked.reference} · {linked.title}</p>
+                  <p className="mt-1 text-[10px]">{linked.documentType} · {linked.department} · {linked.createdBy}
+                    {linked.createdAt ? ` · ${dateLabel(linked.createdAt)}` : ''}</p>
+                  <p className="mt-1 text-[10px]">
+                    The original record, its document and workflow history stay where they are.
+                    This archive entry links to them and retrieves their details instead of creating a copy.
+                  </p>
+                </div>}
                 {linkLoading ? <p className="mt-2 text-black">Searching existing records…</p>
                   : linkError ? <p role="alert" className="mt-2 border border-red-300 bg-red-50 px-3 py-2 font-semibold text-black">{linkError}</p>
                     : linkResults.length ? <div className="mt-2 max-h-40 space-y-1 overflow-auto">

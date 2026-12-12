@@ -148,3 +148,17 @@ test('notification self-service is scoped to the authenticated user', () => {
     { action: 'create', subject: 'Notification', ownUserOnly: true }
   ], createRules), true);
 });
+
+test('Auditor role grants read-only access to the audit log endpoint', () => {
+  const auditLogRules = permissionsForApiRequest('GET', '/auditor/audit-logs');
+  const supplierRules = permissionsForApiRequest('GET', '/suppliers');
+  assert.ok(rolePermissions.auditor.includes('read_audit_logs'));
+  assert.equal(auditLogRules[0].action, 'read');
+  assert.equal(auditLogRules[0].subject, 'AuditLog');
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'AuditLog', ownUserOnly: false }
+  ], auditLogRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'manage', subject: 'Supplier', ownUserOnly: false }
+  ], supplierRules), true);
+});

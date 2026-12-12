@@ -439,6 +439,9 @@ router.use((req, res, next) => {
   if (['admin', 'procurement'].some((role) => roles.has(role))) return next();
   const isolatedRoles = ['finance', 'approver', 'petty_cash', 'storekeeper', 'supervisor', 'requestor', 'committee', 'auditor'];
   if (!isolatedRoles.some((role) => roles.has(role))) return next();
+  // Auditor access is permission-driven across the Admin workspace. The
+  // permission middleware has already authorized this request when set.
+  if (roles.has('auditor') && req.permissionAuthorized) return next();
 
   const allowed = req.path === '/auth/me'
     || req.path === '/sidebar-counts'

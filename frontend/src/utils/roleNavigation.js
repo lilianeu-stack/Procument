@@ -1,9 +1,9 @@
 import {
-  Activity, Archive, ArrowDownToLine, Bell, BookOpen, Boxes, Building2,
+  Activity, Archive, ArrowDownToLine, Bell, BookOpen, Boxes,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
-  Users, UsersRound, Wallet
+  Users, Wallet
 } from 'lucide-react';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, DOCUMENT_ARCHIVE_PAGE, FINANCE_PAGES, HOD_PAGES,
@@ -42,15 +42,9 @@ const ROLE_NAVIGATION = {
   supervisor: [
     { section: 'SUPERVISOR WORKSPACE', links: links(
       ['Supervisor Dashboard', LayoutDashboard],
-      ['Department Overview', Building2],
-      ['My Department', Building2],
-      ['Department Users', UsersRound, 'Requesters'],
-      ['Procurement Requests', ClipboardList],
-      ['Approvals', ClipboardCheck],
       ['My Procurement Requests', ClipboardList, 'My Requests'],
       ['My Request History', History],
       ['Stock Overview', Boxes],
-      ['Department Messages', MessageSquare],
       ['Notifications', Bell],
       [DOCUMENT_ARCHIVE_PAGE, Archive],
       [PROFILE_PAGE, UserRound]
@@ -158,7 +152,8 @@ export function roleNavigationGroupsForUser(user) {
   for (const role of ROLE_NAVIGATION_ORDER) {
     if (!assignedRoles.has(role)) continue;
     const portal = portalForRole(role);
-    for (const group of ROLE_NAVIGATION[role] || []) {
+    const roleGroups = role === 'auditor' ? ROLE_NAVIGATION.admin : ROLE_NAVIGATION[role] || [];
+    for (const group of roleGroups) {
       const visibleLinks = group.links
         .filter((link) => canAccessPage(user, link.name))
         .map((link) => ({ ...link, portal }));
