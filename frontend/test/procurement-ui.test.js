@@ -621,8 +621,9 @@ test('supplier page presents the public RFQ quotation form without internal pric
   assert.match(supplierPage, /Your unit price \(RWF\)/);
   assert.match(supplierPage, /Submit Quotation/);
   assert.match(supplierPage, /Quotation terms and conditions/);
-  assert.match(supplierPage, /Delivery lead time \(days\)/);
-  assert.match(supplierPage, /Quotation validity \(days\)/);
+  assert.match(supplierPage, /Delivery date/);
+  assert.match(supplierPage, /type="date" min=\{todayInputValue\(\)\}/);
+  assert.doesNotMatch(supplierPage, /Quotation validity|validityDays/);
   assert.match(supplierPage, /Supplier remarks/);
   assert.match(supplierPage, /quotation/);
   assert.doesNotMatch(supplierPage, /Request for quotation/);

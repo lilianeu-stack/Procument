@@ -288,7 +288,7 @@ router.get('/committee-recommendations', allowRoles(...managers), async (req, re
           s.name AS supplier, s.contact_name AS supplierContact,
           s.phone AS supplierPhone, s.email AS supplierEmail, s.address AS supplierAddress,
           qt.id AS quotationId, qt.amount AS quotationAmount,
-          qt.delivery_days AS deliveryDays, qt.notes AS quotationNotes,
+          qt.delivery_days AS deliveryDays, qt.delivery_date AS deliveryDate, qt.notes AS quotationNotes,
           (SELECT dc.decision FROM rfq_committee_decisions dc
             WHERE dc.review_id = r.id ORDER BY dc.id DESC LIMIT 1) AS decision,
           (SELECT dc.reason FROM rfq_committee_decisions dc
@@ -333,6 +333,7 @@ router.get('/committee-recommendations', allowRoles(...managers), async (req, re
           quotationId: row.quotationId ? Number(row.quotationId) : null,
           quotationAmount: row.quotationAmount === null ? null : Number(row.quotationAmount),
           deliveryDays: row.deliveryDays === null ? null : Number(row.deliveryDays),
+          deliveryDate: row.deliveryDate ? new Date(row.deliveryDate).toISOString().slice(0, 10) : null,
           purchaseOrderId: row.purchaseOrderId ? Number(row.purchaseOrderId) : null,
           recommendedSupplier: row.supplier || 'Supplier',
           reason: row.recommendationReason || '',

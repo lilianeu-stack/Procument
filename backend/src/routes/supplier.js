@@ -10,6 +10,24 @@ import { extractRfqIdentity, hashRfqToken, parseRfqToken } from '../utils/rfq-li
 import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
 
 const router = Router();
+
+// 'YYYY-MM-DD' for a valid date, null when not provided, false when invalid.
+function parseDeliveryDate(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const text = String(value).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== text) return false;
+  return text;
+}
+
+// Whole days from today (UTC) to the date; a same-day delivery counts as one day.
+function daysFromToday(isoDate) {
+  const today = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+  const target = new Date(`${isoDate}T00:00:00Z`);
+  const days = Math.round((target.getTime() - today.getTime()) / 86_400_000);
+  return days < 0 ? 0 : Math.max(1, days);
+}
 const OPEN_STATUSES = ['Sent', 'Evaluating'];
 
 async function recoverLegacyRfqToken(token) {
@@ -109,8 +127,8 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
       [rfq.requisitionId]
     );
     const [quotations] = await pool.execute(
-      `SELECT id, amount, delivery_days AS deliveryDays, validity_days AS validityDays,
-          notes, submitted_at AS submittedAt
+      `SELECT id, amount, delivery_days AS deliveryDays, delivery_date AS deliveryDate,
+          validity_days AS validityDays, notes, submitted_at AS submittedAt
        FROM quotations WHERE rfq_id = ? AND supplier_id = ?`,
       [rfq.id, identity.supplierId]
     );
@@ -127,6 +145,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
         id: undefined,
         amount: Number(quotation.amount) || 0,
         deliveryDays: Number(quotation.deliveryDays) || null,
+        deliveryDate: quotation.deliveryDate ? new Date(quotation.deliveryDate).toISOString().slice(0, 10) : null,
         validityDays: Number(quotation.validityDays) || null,
         items: quotedItems.map((item) => ({
           ...item,
@@ -172,12 +191,22 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
     if (!Array.isArray(req.body.items)) {
       return res.status(400).json({ message: 'Submit a unit price for every requested item.' });
     }
-    const deliveryDays = req.body.deliveryDays === undefined ? 0 : Number(req.body.deliveryDays);
+    // Suppliers enter a delivery date; the day count is derived from it so the
+    // existing comparisons keep working. A plain day count is still accepted.
+    const deliveryDate = parseDeliveryDate(req.body.deliveryDate);
+    if (deliveryDate === false) {
+      return res.status(400).json({ message: 'Enter a valid delivery date (today or later).' });
+    }
+    const deliveryDays = deliveryDate
+      ? daysFromToday(deliveryDate)
+      : (req.body.deliveryDays === undefined ? 0 : Number(req.body.deliveryDays));
     const validityDays = req.body.validityDays === undefined || req.body.validityDays === null || req.body.validityDays === ''
       ? null : Number(req.body.validityDays);
     const notes = String(req.body.notes || '').trim().slice(0, 2000);
     if (!Number.isInteger(deliveryDays) || deliveryDays < 1) {
-      return res.status(400).json({ message: 'Enter a delivery time of at least one day.' });
+      return res.status(400).json({
+        message: deliveryDate ? 'Enter a valid delivery date (today or later).' : 'Enter a delivery time of at least one day.'
+      });
     }
     if (validityDays !== null && (!Number.isInteger(validityDays) || validityDays < 1 || validityDays > 3650)) {
       return res.status(400).json({ message: 'Enter a quotation validity between 1 and 3650 days.' });
@@ -247,9 +276,9 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
       }
       const [insertedQuote] = await connection.execute(
         `INSERT INTO quotations
-           (rfq_id, supplier_id, amount, delivery_days, validity_days, notes, submitted_at)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
-        [rfq.id, identity.supplierId, quoteAmount, deliveryDays, validityDays, notes || null]
+           (rfq_id, supplier_id, amount, delivery_days, delivery_date, validity_days, notes, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+        [rfq.id, identity.supplierId, quoteAmount, deliveryDays, deliveryDate, validityDays, notes || null]
       );
       for (const item of pricedItems) {
         await connection.execute(
@@ -276,7 +305,7 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
       pool, null, 'submitted', 'quotation', rfq.id,
       {
         rfqReference: rfq.reference, supplierId: identity.supplierId,
-        supplierName: rfq.supplierName, amount: quoteAmount, deliveryDays, validityDays
+        supplierName: rfq.supplierName, amount: quoteAmount, deliveryDays, deliveryDate, validityDays
       }
     );
     await createNotification(

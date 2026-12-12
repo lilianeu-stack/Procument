@@ -117,7 +117,7 @@ export async function buildCommitteeReport(rfqIds) {
 
   const [quotations] = await pool.execute(
     `SELECT q.id AS quotationId, q.rfq_id AS rfqId, q.supplier_id AS supplierId,
-        q.amount, q.delivery_days AS deliveryDays, q.quality_score AS qualityScore,
+        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.quality_score AS qualityScore,
         q.rating_score AS ratingScore, q.notes,
         q.submitted_at AS submittedAt, q.created_at AS createdAt,
         s.name AS supplier, s.email AS supplierEmail
@@ -164,6 +164,7 @@ export async function buildCommitteeReport(rfqIds) {
         quotationId: quote?.quotationId || null,
         amount: quote ? Number(quote.amount) : null,
         deliveryDays: quote && Number(quote.deliveryDays) > 0 ? Number(quote.deliveryDays) : null,
+        deliveryDate: quote?.deliveryDate ? new Date(quote.deliveryDate).toISOString().slice(0, 10) : null,
         qualityScore: quote ? Number(quote.qualityScore) : null,
         ratingScore: quote ? Number(quote.ratingScore) : null,
         notes: quote?.notes || '',

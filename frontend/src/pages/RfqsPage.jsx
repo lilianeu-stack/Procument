@@ -13,7 +13,7 @@ import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
   DocumentSheet, DocumentTitle
 } from '../components/documents/DocumentTemplate.jsx';
-import { currency, dateTimeLabel } from '../utils/format.js';
+import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
 import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../utils/dates.js';
 import { reportForPage } from '../utils/reportFields.js';
 import { canAccessPermission, roleLabel, rolesForUser } from '../utils/access.js';
@@ -585,7 +585,7 @@ export default function RfqsPage({
                       </div>
                       <div className="text-right">
                         <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
-                        {Number(quote.deliveryDays) > 0 && <div className="text-xs text-black">Delivery: {quote.deliveryDays} days</div>}
+                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateLabel(quote.deliveryDate) : ` days`}</div>}
                         {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
                           Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
                         </div>}

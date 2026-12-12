@@ -1552,6 +1552,8 @@ export async function applySchemaMigrations() {
 
   const publicRfqAdditions = [
     { table: 'quotations', column: 'validity_days', ddl: 'ALTER TABLE quotations ADD COLUMN validity_days INT UNSIGNED NULL AFTER delivery_days' },
+    // Suppliers quote a delivery date; delivery_days is derived from it for the existing comparisons.
+    { table: 'quotations', column: 'delivery_date', ddl: 'ALTER TABLE quotations ADD COLUMN delivery_date DATE NULL AFTER delivery_days' },
     { table: 'rfq_link_tokens', column: 'expires_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN expires_at DATETIME NULL AFTER supplier_id' },
     { table: 'rfq_link_tokens', column: 'revoked_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN revoked_at DATETIME NULL AFTER expires_at' }
   ];

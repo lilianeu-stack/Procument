@@ -3,7 +3,7 @@ import { CheckCircle2, FileCheck2, RefreshCw, Send } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { api } from '../../services/api.js';
-import { currency, dateTimeLabel } from '../../utils/format.js';
+import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
 
 const responseTotal = (response) => {
   if (response.amount !== null && response.amount !== undefined) return Number(response.amount);
@@ -171,7 +171,7 @@ export default function CommitteeReviewPage({ token }) {
                 <div>
                   <h3 className="text-sm font-extrabold">{response.supplier}</h3>
                   <p className="mt-1 text-[11px] text-black">
-                    Response received {dateTimeLabel(response.submittedAt)} · Delivery {response.deliveryDays ?? 'Not specified'} days
+                    Response received {dateTimeLabel(response.submittedAt)} · Delivery {response.deliveryDate ? dateLabel(response.deliveryDate) : response.deliveryDays != null ? ` days` : 'Not specified'}
                   </p>
                 </div>
                 <div className="rounded-lg bg-brand-light px-3 py-2 text-right">
