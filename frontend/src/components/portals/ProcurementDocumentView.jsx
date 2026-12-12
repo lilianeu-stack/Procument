@@ -6,14 +6,10 @@ import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import {
-  EmptyState, ErrorState, LoadingState, TableScroll,
+  EmptyState, ErrorState, KeyValue, LoadingState, TableScroll,
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
-import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
-import {
-  DocumentField, DocumentInfo, DocumentNotes, DocumentSection
-} from '../documents/DocumentTemplate.jsx';
-import { dateTimeLabel } from '../../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { requestTypeLabel } from '../../utils/requestType.js';
 import { normalizeStatus } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
@@ -209,32 +205,73 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
 
     {notice && <p role="status" className="no-print border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p>}
 
-    <MaterialRequestDocument requisition={request} />
+    {/* Plain label/value layout: no document header, colours or backgrounds. */}
+    <div className="space-y-8 border border-brand bg-white p-5">
+      <div className="grid gap-8 lg:grid-cols-2">
+        <section>
+          <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Request details</h3>
+          <dl className="grid gap-5 sm:grid-cols-2">
+            <KeyValue label="Request reference">{displayReference}</KeyValue>
+            <KeyValue label="Document title">{hasValue(request.title) ? request.title : '—'}</KeyValue>
+            <KeyValue label="Requesting department">{request.department || '—'}</KeyValue>
+            <KeyValue label="Request Type">{requestTypeLabel(request.requestType)}</KeyValue>
+            <KeyValue label="Requester name">{request.requester || request.requesterName || '—'}</KeyValue>
+            <KeyValue label="Requested At">{dateTimeLabel(request.submittedAt || request.createdAt)}</KeyValue>
+            <KeyValue label="Location where items are needed">{request.location || '—'}</KeyValue>
+            {hasValue(request.requiredBy) && <KeyValue label="Required by">{dateLabel(request.requiredBy)}</KeyValue>}
+          </dl>
+        </section>
+        <section>
+          <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Approval and routing details</h3>
+          <dl className="grid gap-5 sm:grid-cols-2">
+            <KeyValue label="Current status">{request.status || '—'}</KeyValue>
+            <KeyValue label="Send to">{request.requestedDestination || request.routingDestination || request.hodDestination || '—'}</KeyValue>
+            <KeyValue label="Supervisor name">{request.supervisorName || request.forwardedByName || '—'}</KeyValue>
+            <KeyValue label="Supervisor decision">{request.supervisorDecision || '—'}</KeyValue>
+            <KeyValue label="Supervisor department">{request.supervisorDepartment || request.department || '—'}</KeyValue>
+            {hasValue(request.hodName) && <KeyValue label="Head of Department">{request.hodName}</KeyValue>}
+            <KeyValue label="Forwarded to Procurement">{dateTimeLabel(request.forwardedAt)}</KeyValue>
+            <KeyValue label="Forwarded by">{request.forwardedByName || request.supervisorName || '—'}</KeyValue>
+          </dl>
+        </section>
+      </div>
 
-    <DocumentSection title="Procurement intake details" className="no-print">
-      <DocumentInfo>
-        <DocumentField label="Request reference" value={displayReference} />
-        <DocumentField label="Current status" value={request.status} />
-        <DocumentField label="Requesting department" value={request.department} />
-        <DocumentField label="Request Type" value={requestTypeLabel(request.requestType)} />
-        <DocumentField label="Requester name" value={request.requester} />
-        <DocumentField label="Requested At" value={dateTimeLabel(request.submittedAt || request.createdAt)} />
-        <DocumentField label="Location where items are needed" value={request.location} />
-        <DocumentField label="Supervisor name" value={request.supervisorName || request.forwardedByName} />
-        <DocumentField label="Supervisor decision" value={request.supervisorDecision} />
-        <DocumentField label="Forwarded to Procurement" value={dateTimeLabel(request.forwardedAt)} />
-        <DocumentField label="Forwarded by" value={request.forwardedByName || request.supervisorName} />
-        <DocumentField label="Supervisor department" value={request.supervisorDepartment || request.department} />
-      </DocumentInfo>
-      <DocumentNotes label="Purpose of the request:">{request.justification}</DocumentNotes>
-      <DocumentNotes label="Supervisor comments:">{request.supervisorNotes}</DocumentNotes>
-      <DocumentNotes label="Requester response to information request:">{request.informationResponse}</DocumentNotes>
-      {request.supervisorDecision === 'Approved' && <DocumentNotes label="Approved by signature:">
-        {request.supervisorSignature
-          ? <img src={request.supervisorSignature} alt="Approved by signature" className="max-h-16 max-w-full object-contain" />
-          : 'Digitally approved — no signature image was uploaded.'}
-      </DocumentNotes>}
-    </DocumentSection>
+      <section>
+        <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Requested items</h3>
+        {items.length ? <TableScroll minWidth={700}>
+          <table className="w-full border-collapse border border-brand text-left text-xs">
+            <thead className="text-[10px] uppercase">
+              <tr>{['#', 'Item', 'Description', 'Quantity', 'Unit', 'Remarks'].map((heading) =>
+                <th key={heading} className="border border-brand px-3 py-2 font-extrabold">{heading}</th>)}</tr>
+            </thead>
+            <tbody>
+              {items.map((item, index) => <tr key={item.id || index}>
+                <td className="border border-brand px-3 py-2">{index + 1}</td>
+                <td className="border border-brand px-3 py-2 font-bold">{item.itemName || '—'}</td>
+                <td className="border border-brand px-3 py-2">{item.description || '—'}</td>
+                <td className="border border-brand px-3 py-2">{item.quantity ?? '—'}</td>
+                <td className="border border-brand px-3 py-2">{item.unit || 'unit'}</td>
+                <td className="border border-brand px-3 py-2">{item.remarks || '—'}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </TableScroll> : <EmptyState title="No items recorded" />}
+      </section>
+
+      <section>
+        <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Notes and approval</h3>
+        <dl className="grid gap-5 sm:grid-cols-2">
+          <KeyValue label="Purpose of the request" className="sm:col-span-2">{hasValue(request.justification) ? request.justification : '—'}</KeyValue>
+          {hasValue(request.supervisorNotes) && <KeyValue label="Supervisor comments" className="sm:col-span-2">{request.supervisorNotes}</KeyValue>}
+          {hasValue(request.informationResponse) && <KeyValue label="Requester response to information request" className="sm:col-span-2">{request.informationResponse}</KeyValue>}
+          {request.supervisorDecision === 'Approved' && <KeyValue label="Approved by signature">
+            {request.supervisorSignature
+              ? <img src={request.supervisorSignature} alt="Approved by signature" className="max-h-16 max-w-full object-contain" />
+              : 'Digitally approved — no signature image was uploaded.'}
+          </KeyValue>}
+        </dl>
+      </section>
+    </div>
 
     {sendOpen && <Modal title="Send requested items to another user" size="lg" onClose={() => !busy && setSendOpen(false)}>
       <form onSubmit={sendToAnotherUser} className="space-y-5">
