@@ -344,6 +344,16 @@ test('legacy Requester navigation uses the merged Supervisor links without a cre
   assert.ok(supervisorLinks.includes('My Procurement Requests'));
   assert.equal(supervisorLinks.includes('Create Purchase Request'), false);
   assert.ok(supervisorLinks.includes('Document Archive'));
+  for (const removed of [
+    'Department Overview',
+    'My Department',
+    'Department Users',
+    'Procurement Requests',
+    'Approvals',
+    'Department Messages'
+  ]) {
+    assert.equal(supervisorLinks.includes(removed), false, `${removed} must not appear in the Supervisor sidebar`);
+  }
   assert.ok(!REQUESTER_PAGES.includes(PROFILE_PAGE));
   const sidebarFrame = readFileSync(new URL('../src/components/portals/PortalSidebarFrame.jsx', import.meta.url), 'utf8');
   assert.match(sidebarFrame, /roleNavigationGroupsForUser\(user\)/);
@@ -506,6 +516,28 @@ test('Auditors open the read-only audit log and profile only', () => {
   assert.equal(canAccessPage('auditor', PROFILE_PAGE), true);
   assert.equal(canAccessPage('auditor', 'Users'), false);
   assert.equal(canAccessPage('auditor', ACCESS_CONTROL_PAGE), false);
+});
+
+test('Auditor navigation follows assigned Admin workspace permissions', () => {
+  const auditor = {
+    role: 'auditor',
+    roles: ['auditor'],
+    permissions: [
+      { action: 'read', subject: 'AuditLog', ownUserOnly: false },
+      { action: 'manage', subject: 'RFQ', ownUserOnly: false },
+      { action: 'read', subject: 'Supplier', ownUserOnly: false }
+    ]
+  };
+  const pages = roleNavigationGroupsForUser(auditor).flatMap((group) =>
+    group.links.map(({ name }) => name)
+  );
+
+  assert.ok(pages.includes('Audit logs'));
+  assert.ok(pages.includes('RFQs'));
+  assert.ok(pages.includes('Suppliers'));
+  assert.ok(pages.includes('Profile'));
+  assert.equal(canAccessPage(auditor, 'Users'), false);
+  assert.equal(canAccessPage(auditor, 'Stock Overview'), false);
 });
 
 test('Approver is the department approval role and cannot access procurement approvals', () => {

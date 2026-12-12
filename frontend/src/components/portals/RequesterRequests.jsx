@@ -10,6 +10,7 @@ import {
 import { dateLabel, dateTimeLabel, formatDate } from '../../utils/format.js';
 import { validateDateRange } from '../../utils/dates.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
+import { requestTypeLabel } from '../../utils/requestType.js';
 import {
   APPROVED_STATUS_FILTER, isDraft, isInformationRequired, isReturnedByHod, normalizeStatus, statusLabel
 } from '../../utils/status.js';
@@ -365,6 +366,7 @@ export default function RequesterRequests({
                       </td>
                       <td className={`${CELL_CLASS} min-w-0`}>
                         <div className="max-w-full truncate font-semibold leading-4" title={request.title}>{request.title || '—'}</div>
+                        {request.requestType && <div className="mt-0.5 text-[10px] font-bold text-black">Request Type: {requestTypeLabel(request.requestType)}</div>}
                         <div className="mt-1 flex min-w-0 items-center gap-1.5">
                           <span className="min-w-0 max-w-full truncate text-[11px] leading-4 text-black" title={itemsSummary}>{itemsSummary}</span>
                           <TextLink onClick={() => openRequest(request.id)} className="shrink-0 !text-[10px]">View items</TextLink>

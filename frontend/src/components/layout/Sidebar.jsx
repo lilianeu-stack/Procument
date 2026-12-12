@@ -75,11 +75,11 @@ export default function Sidebar({ user, portal, page, counts = {}, open, collaps
       .map((name) => ({ name, icon: pageIcons[name] || LayoutDashboard }))
   })).filter((group) => group.links.length);
   const isMultiRole = rolesForUser(user).length > 1;
-  // A user with several roles gets the same combined, permission-filtered menu
-  // in every portal shell: one Dashboard entry, one copy of each shared page,
-  // and the same order whichever layout is active.
+  const useRoleNavigation = isMultiRole || rolesForUser(user).includes('auditor');
+  // Multi-role users and permission-driven Auditors get the same permission-
+  // filtered role navigation in every portal shell.
   const knownIcons = new Map(groups.flatMap((group) => group.links.map((link) => [link.name, link.icon])));
-  const navigationGroups = isMultiRole
+  const navigationGroups = useRoleNavigation
     ? roleNavigationGroupsForUser(user)
     : [...groups, ...additionalGroups];
   const hasArchive = navigationGroups.some((group) => group.links.some((link) => link.name === DOCUMENT_ARCHIVE_PAGE));

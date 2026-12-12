@@ -810,6 +810,7 @@ const RECORD_QUERIES = {
       SELECT r.id, r.requester_id AS requesterId, r.reference, r.title, r.location,
         r.justification, r.budget_code AS budgetCode,
         r.priority, r.required_by AS requiredBy, r.status,
+        r.request_type AS requestType,
         r.submitted_at AS submittedAt, r.forwarded_at AS forwardedAt,
         r.supervisor_decision AS supervisorDecision,
         r.supervisor_decision_at AS supervisorDecisionAt,
@@ -1059,6 +1060,7 @@ const RECORD_QUERIES = {
 function recordMeta(row, definition) {
   const labelMap = {
     reference: 'Reference', title: 'Title', status: 'Status', requester: 'Requester',
+    requestType: 'Request type',
     department: 'Department', supervisorName: 'Supervisor', forwardedByName: 'Forwarded by',
     submittedAt: 'Submitted', forwardedAt: 'Forwarded', requiredBy: 'Required by',
     supervisorDecision: 'Supervisor decision', supervisorDecisionAt: 'Supervisor decision date',
@@ -1332,6 +1334,8 @@ async function drawRequisitionDocument(doc, record) {
   drawOfficialField(doc, 'Requesting Department:', row.department || row.supervisorDepartment, 40, y, columnWidth);
   drawOfficialField(doc, 'Location where the items are needed:', row.location, secondColumnX, y, columnWidth);
   y += 40;
+  drawOfficialField(doc, 'Request Type:', row.requestType || 'Not selected', 40, y, columnWidth);
+  y += 36;
 
   const itemRows = record.items.map((item, index) => ({
     number: String(index + 1),

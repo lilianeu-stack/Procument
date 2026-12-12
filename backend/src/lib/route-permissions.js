@@ -86,14 +86,9 @@ export function permissionsForApiRequest(method, requestPath) {
     return [actionForMethod(verb, has('Payment'), manage('Payment')), review('Requisition')];
   }
   if (isPath(path, '/documents/archive')) {
-    // The archive route itself filters every source by the caller's role and
-    // record scope. This gate only ensures the account has at least one
-    // document-bearing permission before any archive query runs.
-    return [
-      has('Payment'), has('Inventory'), has('Invoice'), has('Requisition'),
-      permission('read', 'Requisition', 'own'), review('Requisition'),
-      manage('RFQ'), review('Quotation'), manage('PurchaseOrder')
-    ];
+    // Document Archive is its own permission. The archive service then applies
+    // each source's role and record scope to every returned document.
+    return [has('DocumentArchive')];
   }
   if (isPath(path, '/procurement/received-requests')) return [review('ProcurementRequest')];
   if (isPath(path, '/procurement/departments')) return [has('Users')];

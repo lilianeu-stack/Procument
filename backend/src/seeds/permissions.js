@@ -30,5 +30,6 @@ export const permissions = [
   ['review_procurement_requests', 'review', 'ProcurementRequest', false, 'Review requests routed to Procurement.'],
   ['manage_requisition_decisions', 'manage', 'RequisitionDecision', false, 'Record Administrator-only legacy requisition decisions.'],
   ['approve_purchase_orders', 'approve', 'PurchaseOrderApproval', false, 'Approve or reject purchase orders.'],
-  ['read_department_users', 'read', 'DepartmentUser', false, 'View user directory entries in the assigned department.']
+  ['read_department_users', 'read', 'DepartmentUser', false, 'View user directory entries in the assigned department.'],
+  ['read_document_archive', 'read', 'DocumentArchive', false, 'View the Document Archive and documents shared with the user.']
 ];

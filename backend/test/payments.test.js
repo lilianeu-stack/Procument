@@ -151,8 +151,8 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   const [requisition] = await pool.execute(
     `INSERT INTO requisitions
       (reference, requester_id, department_id, title, location, justification, budget_code,
-       required_by, status, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', ?, ?, NOW(), ?)`,
+       required_by, status, request_type, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', 'SERVICE', ?, ?, NOW(), ?)`,
     [reference, requester.id, departmentId, 'QA payment request', 'Main office',
       'Purchase required Department equipment', 'QA-PAY-01', supervisor.id, supervisor.id, hod.id]
   );

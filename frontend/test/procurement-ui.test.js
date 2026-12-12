@@ -389,11 +389,21 @@ test('My Department hides the heading above department cards', () => {
   assert.match(overview, /View all Department users/);
 });
 
-test('Supervisor sidebar uses role navigation without a Create Purchase Request link', () => {
+test('Supervisor sidebar uses role navigation without removed or create links', () => {
   const sidebar = source('../src/components/portals/SupervisorSidebar.jsx');
-  const links = ROLE_NAVIGATION.supervisor[0].links.map(({ label, name }) => label || name);
+  const links = ROLE_NAVIGATION.supervisor[0].links.map(({ name }) => name);
   assert.ok(links.includes('My Procurement Requests'));
   assert.equal(links.includes('Create Purchase Request'), false);
+  for (const removed of [
+    'Department Overview',
+    'My Department',
+    'Department Users',
+    'Procurement Requests',
+    'Approvals',
+    'Department Messages'
+  ]) {
+    assert.equal(links.includes(removed), false);
+  }
   assert.match(sidebar, /roleNavigationGroupsForUser/);
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
 });
@@ -747,7 +757,9 @@ test('payment details hide payment reference and required payment date', () => {
   const paymentWorkspace = source('../src/components/portals/PaymentWorkspace.jsx');
 
   assert.doesNotMatch(paymentWorkspace, /\{ label: 'Payment reference'|\{ label: 'Required payment date'/);
-  assert.match(paymentWorkspace, /<label className="text-xs font-bold">Payment reference/);
+  // Petty Cash no longer types a reference or recipient: the backend generates
+  // the reference and the recipient comes from the Finance instruction.
+  assert.doesNotMatch(paymentWorkspace, /<label className="text-xs font-bold">(Payment reference|Recipient)\n/);
 });
 
 test('page containers fill the available width and stay left aligned everywhere', () => {

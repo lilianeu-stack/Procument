@@ -178,6 +178,14 @@ export const PROCUREMENT_PAGES = [
   DOCUMENT_ARCHIVE_PAGE
 ];
 
+const ADMIN_WORKSPACE_PAGES = new Set([
+  ...PROCUREMENT_PAGES,
+  'Users',
+  ACCESS_CONTROL_PAGE,
+  'Audit logs',
+  PROFILE_PAGE
+]);
+
 // Older notification links may use the longer stock page name.
 const PAGE_ALIASES = {
   'Department Requests': 'Requests from Supervisors',
@@ -328,11 +336,7 @@ const PAGE_PERMISSIONS = {
   'Finance Dashboard': [['read', 'Payment']],
   'Payment Requests': [['read', 'Payment']],
   'All Documents': [['read', 'Payment']],
-  [DOCUMENT_ARCHIVE_PAGE]: [
-    ['read', 'Payment'], ['read', 'Inventory'], ['read', 'Invoice'],
-    ['read', 'Requisition', 'own'], ['review', 'Requisition'],
-    ['manage', 'RFQ'], ['review', 'Quotation'], ['manage', 'PurchaseOrder']
-  ],
+  [DOCUMENT_ARCHIVE_PAGE]: [['read', 'DocumentArchive']],
   Reports: [['read', 'Payment']],
   'HOD Dashboard': [['review', 'Requisition'], ['read', 'Payment']],
   'Petty Cash Dashboard': [['read', 'Payment']],
@@ -471,7 +475,7 @@ export function canAccessPage(roleOrUser, page) {
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
       if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE].includes(target);
-      if (assignedRole === 'auditor') return target === 'Audit logs';
+      if (assignedRole === 'auditor') return ADMIN_WORKSPACE_PAGES.has(target);
       if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
       if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
       if (portal === PORTALS.STOCKKEEPER) return STOCKKEEPER_PAGES.includes(target);

@@ -11,6 +11,7 @@ import {
   PageHeader, PortalBadge, TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
+import { requestTypeLabel, normalizeRequestType } from '../../utils/requestType.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { filesToAttachments } from '../../utils/attachments.js';
 import { rolesForUser } from '../../utils/access.js';
@@ -41,12 +42,14 @@ export default function RequestDetail({
   const [clarificationResponse, setClarificationResponse] = useState('');
   const [shortfallNote, setShortfallNote] = useState('');
   const [submitDestination, setSubmitDestination] = useState('');
+  const [correctionRequestType, setCorrectionRequestType] = useState('');
 
   useEffect(() => {
     setRoutingComments('');
     setConfirmForwardDestination('');
     setClarificationResponse('');
     setShortfallNote('');
+    setCorrectionRequestType('');
     setSubmitDestination(requisition?.requestedDestination
       || (['Stock Keeper', 'Head of Department'].includes(requisition?.routingDestination) ? requisition.routingDestination : ''));
   }, [requisition?.id]);
@@ -177,6 +180,7 @@ export default function RequestDetail({
           <KeyValue label="Reference">{displayReference}</KeyValue>
           <KeyValue label="Requester">{requisition.requester || '—'}</KeyValue>
           <KeyValue label="Department">{requisition.department || '—'}</KeyValue>
+          <KeyValue label="Request Type">{requestTypeLabel(requisition.requestType)}</KeyValue>
           <KeyValue label="Location">{requisition.location || '—'}</KeyValue>
           <KeyValue label="Destination">{requisition.requestedDestination || requisition.routingDestination || '—'}</KeyValue>
           <KeyValue label="Requested At">{dateTimeLabel(requestedAt)}</KeyValue>
@@ -259,14 +263,29 @@ export default function RequestDetail({
             </label>)}
           </div>
         </fieldset>}
+        {needsResponse && !normalizeRequestType(requisition.requestType) && <label className="block text-xs font-bold">
+          Request Type (required correction)
+          <select required value={correctionRequestType} onChange={(event) => setCorrectionRequestType(event.target.value)} className="field mt-1">
+            <option value="">Select Goods or Service</option>
+            <option value="GOODS">Goods</option>
+            <option value="SERVICE">Service</option>
+          </select>
+          <span className="mt-1 block text-[10px] font-normal text-black">
+            This older request has no classification. Goods goes to Procurement after approval; Service goes to Finance.
+          </span>
+        </label>}
         <button type="button"
-          disabled={busy || (needsResponse && !response.trim()) || (canChooseDestination && !submitDestination)}
+          disabled={busy || (needsResponse && !response.trim()) || (canChooseDestination && !submitDestination)
+            || (needsResponse && !normalizeRequestType(requisition.requestType) && !correctionRequestType)}
           onClick={() => run(async () => {
             const attachments = files.length ? await filesToAttachments(files) : undefined;
             const destination = canChooseDestination ? submitDestination : undefined;
             return isDraft(status)
               ? portalApi.submitRequesterRequest(requisition.id, { attachments, destination })
-              : portalApi.resubmitRequesterRequest(requisition.id, { response: response.trim(), attachments, destination });
+              : portalApi.resubmitRequesterRequest(requisition.id, {
+                response: response.trim(), attachments, destination,
+                requestType: correctionRequestType || undefined
+              });
           }, isDraft(status) ? 'Request submitted to the selected recipient.' : 'Request resubmitted.')} className={primaryButtonClass()}>
           <Send size={14} />{busy ? 'Submitting…' : isDraft(status) ? 'Submit request' : 'Resubmit request'}
         </button>
@@ -288,7 +307,8 @@ export default function RequestDetail({
           placeholder="Add context for the next reviewer…" className="field mt-1.5 h-auto py-2" />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy}
+        <button type="button" disabled={busy || normalizeRequestType(requisition.requestType) === 'SERVICE'}
+          title={normalizeRequestType(requisition.requestType) === 'SERVICE' ? 'Service requests must go to the Head of Department.' : undefined}
           onClick={() => setConfirmForwardDestination('Stock Keeper')}
           className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">
           <Send size={14} />Send to Stock Keeper

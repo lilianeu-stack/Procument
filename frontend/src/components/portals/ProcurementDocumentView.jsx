@@ -14,6 +14,7 @@ import {
   DocumentField, DocumentInfo, DocumentNotes, DocumentSection
 } from '../documents/DocumentTemplate.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
+import { requestTypeLabel } from '../../utils/requestType.js';
 import { normalizeStatus } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
@@ -215,6 +216,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         <DocumentField label="Request reference" value={displayReference} />
         <DocumentField label="Current status" value={request.status} />
         <DocumentField label="Requesting department" value={request.department} />
+        <DocumentField label="Request Type" value={requestTypeLabel(request.requestType)} />
         <DocumentField label="Requester name" value={request.requester} />
         <DocumentField label="Requested At" value={dateTimeLabel(request.submittedAt || request.createdAt)} />
         <DocumentField label="Location where items are needed" value={request.location} />

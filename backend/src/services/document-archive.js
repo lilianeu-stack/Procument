@@ -17,6 +17,103 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
+// These labels are the controlled values saved in archived_documents. Keeping
+// the same labels in the frontend options makes filters and printed documents
+// readable without a second lookup table.
+export const ARCHIVE_DOCUMENT_TYPES = [
+  'RFQ',
+  'Purchase Order (PO)',
+  'Supplier Response / Quotation',
+  'Recommendation',
+  'Recommendation Justification / Reason',
+  'Goods / Supplies Delivery Document',
+  'Service Document',
+  'Other Procurement Document'
+];
+
+export const ARCHIVE_METADATA_LABELS = {
+  rfqReference: 'RFQ Reference',
+  relatedPurchaseRequest: 'Related Purchase Request',
+  rfqDate: 'RFQ Date',
+  submissionDeadline: 'Submission Deadline',
+  invitedSuppliers: 'Invited Suppliers',
+  poReference: 'PO Reference',
+  relatedRfq: 'Related RFQ',
+  supplier: 'Supplier',
+  poDate: 'PO Date',
+  totalAmount: 'Total Amount',
+  currency: 'Currency',
+  supplierName: 'Supplier Name',
+  quotationReference: 'Quotation Reference',
+  submissionDate: 'Submission Date',
+  quotedAmount: 'Quoted Amount',
+  recommendationTitle: 'Recommendation Title',
+  relatedReference: 'Related RFQ or Purchase Request',
+  recommendedSupplier: 'Recommended Supplier',
+  recommendedAmount: 'Recommended Amount',
+  relatedRecommendation: 'Related Recommendation',
+  reason: 'Reason / Justification',
+  preparedBy: 'Prepared By',
+  recommendationDate: 'Date',
+  relatedPurchaseOrder: 'Related Purchase Order',
+  deliveryDate: 'Delivery Date',
+  itemsDelivered: 'Items Delivered',
+  deliveredQuantities: 'Delivered Quantities',
+  serviceProvider: 'Service Provider',
+  serviceDescription: 'Service Description',
+  serviceDatePeriod: 'Service Date or Period',
+  serviceAcceptanceEvidence: 'Service Completion / Acceptance Evidence',
+  documentTitle: 'Document Title',
+  documentCategory: 'Document Category',
+  descriptionOther: 'Description'
+};
+
+export const ARCHIVE_METADATA_FIELDS = {
+  RFQ: ['rfqReference', 'relatedPurchaseRequest', 'rfqDate', 'submissionDeadline', 'invitedSuppliers'],
+  'Purchase Order (PO)': ['poReference', 'relatedRfq', 'supplier', 'poDate', 'totalAmount', 'currency'],
+  'Supplier Response / Quotation': ['supplierName', 'relatedRfq', 'quotationReference', 'submissionDate', 'quotedAmount', 'currency'],
+  Recommendation: ['recommendationTitle', 'relatedReference', 'recommendedSupplier', 'recommendedAmount', 'currency'],
+  'Recommendation Justification / Reason': ['relatedRecommendation', 'reason', 'preparedBy', 'recommendationDate'],
+  'Goods / Supplies Delivery Document': ['relatedPurchaseOrder', 'supplier', 'deliveryDate', 'itemsDelivered', 'deliveredQuantities'],
+  'Service Document': ['relatedReference', 'serviceProvider', 'serviceDescription', 'serviceDatePeriod', 'serviceAcceptanceEvidence'],
+  'Other Procurement Document': ['documentTitle', 'documentCategory', 'relatedReference', 'descriptionOther']
+};
+
+export const ARCHIVE_REQUIRED_METADATA = {
+  RFQ: ['rfqReference'],
+  'Purchase Order (PO)': ['poReference'],
+  'Supplier Response / Quotation': ['supplierName', 'quotationReference'],
+  Recommendation: ['recommendationTitle'],
+  'Recommendation Justification / Reason': ['relatedRecommendation', 'reason'],
+  'Goods / Supplies Delivery Document': ['relatedPurchaseOrder'],
+  'Service Document': ['relatedReference', 'serviceDescription'],
+  'Other Procurement Document': ['documentTitle', 'documentCategory']
+};
+
+const ARCHIVE_ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'image/jpeg',
+  'image/png'
+]);
+const MAX_ARCHIVE_ATTACHMENTS = 5;
+const MAX_ARCHIVE_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+// For these types the linked procurement record *is* the archived document, so
+// archiving the same RFQ, PO, quotation or recommendation twice under the same
+// type would only duplicate it. Delivery, service and other documents may
+// legitimately refer to one PO or request several times.
+const ONE_ARCHIVE_PER_LINKED_RECORD = new Set([
+  'RFQ',
+  'Purchase Order (PO)',
+  'Supplier Response / Quotation',
+  'Recommendation',
+  'Recommendation Justification / Reason'
+]);
+
 function rolesOf(user) {
   const assigned = Array.isArray(user?.roles) && user.roles.length ? user.roles : [user?.role];
   return new Set(assigned.filter(Boolean));
@@ -133,7 +230,9 @@ const SOURCES = [
         COALESCE(u.name, 'System') AS createdBy,
         r.created_at AS createdAt,
         r.status AS status,
-        LEFT(COALESCE(r.justification, ''), 500) AS summary,
+        LEFT(CONCAT(COALESCE(r.request_type, ''),
+          CASE WHEN r.request_type IS NULL THEN '' ELSE ' · ' END,
+          COALESCE(r.justification, '')), 500) AS summary,
         NULL AS amount
       FROM requisitions r
       JOIN users u ON u.id = r.requester_id
@@ -486,6 +585,30 @@ const SOURCES = [
       JOIN requisitions r ON r.id = f.requisition_id
       LEFT JOIN departments d ON d.id = r.department_id
       WHERE {{scope}}`
+  },
+  {
+    key: 'archivedDocument',
+    idColumn: 'ad.id',
+    dateColumn: 'COALESCE(ad.document_date, ad.archived_at)',
+    roles: ['admin', 'procurement', 'approver', 'supervisor', 'requestor',
+      'storekeeper', 'finance', 'petty_cash', 'committee'],
+    scope: all,
+    select: `
+      SELECT 'archivedDocument' AS sourceKey, ad.id AS recordId,
+        ad.reference AS reference,
+        ad.title AS title,
+        ad.document_type AS category,
+        ad.document_type AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        CAST(COALESCE(ad.document_date, ad.archived_at) AS DATETIME) AS createdAt,
+        ad.status AS status,
+        LEFT(COALESCE(ad.justification, ad.description, ''), 500) AS summary,
+        NULL AS amount
+      FROM archived_documents ad
+      LEFT JOIN departments d ON d.id = ad.department_id
+      LEFT JOIN users u ON u.id = ad.archived_by
+      WHERE {{scope}}`
   }
 ];
 
@@ -521,6 +644,13 @@ function monthRange(year, month) {
   return { start: format(start), end: format(end) };
 }
 
+function dayRange(year, month, day) {
+  const start = new Date(Date.UTC(year, month - 1, day));
+  const end = new Date(Date.UTC(year, month - 1, day + 1));
+  const format = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
+  return { start: format(start), end: format(end) };
+}
+
 function yearRange(year) {
   return { start: `${year}-01-01 00:00:00`, end: `${year + 1}-01-01 00:00:00` };
 }
@@ -545,26 +675,47 @@ function monthValue(value) {
   return Number.isInteger(month) && month >= 1 && month <= 12 ? month : null;
 }
 
+function dayValue(value, year, month) {
+  const day = Number(value);
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? day : null;
+}
+
 export async function archiveYears(user) {
   const sources = visibleSources(user);
   const currentYear = new Date().getUTCFullYear();
-  if (!sources.length) return [{ year: currentYear, total: 0, monthsWithDocuments: 0, current: true }];
-  const union = unionSql(sources);
-  const [rows] = await pool.query(
-    `SELECT YEAR(createdAt) AS archiveYear, COUNT(*) AS total, COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
-       FROM (${union.sql}) archive_documents
-      GROUP BY YEAR(createdAt)
-      ORDER BY archiveYear DESC`,
-    union.params
+  const [registryRows] = await pool.query(
+    'SELECT year, created_at AS createdAt, created_by AS createdBy FROM document_archive_years ORDER BY year DESC'
   );
-  const years = new Map(rows.map((row) => [Number(row.archiveYear), {
-    year: Number(row.archiveYear),
-    total: Number(row.total) || 0,
-    monthsWithDocuments: Number(row.monthsWithDocuments) || 0,
-    current: Number(row.archiveYear) === currentYear
+  const years = new Map(registryRows.map((row) => [Number(row.year), {
+    year: Number(row.year),
+    total: 0,
+    monthsWithDocuments: 0,
+    current: Number(row.year) === currentYear,
+    registered: true,
+    createdAt: row.createdAt
   }]));
-  if (!years.has(currentYear)) {
-    years.set(currentYear, { year: currentYear, total: 0, monthsWithDocuments: 0, current: true });
+  if (sources.length) {
+    const union = unionSql(sources);
+    const [rows] = await pool.query(
+      `SELECT YEAR(createdAt) AS archiveYear, COUNT(*) AS total, COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
+         FROM (${union.sql}) archive_documents
+        GROUP BY YEAR(createdAt)
+        ORDER BY archiveYear DESC`,
+      union.params
+    );
+    for (const row of rows) {
+      const year = Number(row.archiveYear);
+      years.set(year, {
+        ...(years.get(year) || { year, registered: false }),
+        year,
+        total: Number(row.total) || 0,
+        monthsWithDocuments: Number(row.monthsWithDocuments) || 0,
+        current: year === currentYear
+      });
+    }
   }
   return [...years.values()].sort((left, right) => right.year - left.year);
 }
@@ -579,25 +730,46 @@ export async function archiveMonths(user, yearInput) {
     const [rows] = await pool.query(
       `SELECT MONTH(createdAt) AS archiveMonth, COUNT(*) AS total
          FROM (${union.sql}) archive_documents
-        GROUP BY MONTH(createdAt)`,
+        GROUP BY MONTH(createdAt)
+        ORDER BY archiveMonth`,
       union.params
     );
     for (const row of rows) counts.set(Number(row.archiveMonth), Number(row.total) || 0);
   }
-  const months = buildMonthCards(year, counts);
+  const months = [...counts.entries()].map(([month, total]) => ({
+    month,
+    name: MONTH_NAMES[month - 1],
+    year,
+    total
+  }));
   return { year, months, total: months.reduce((sum, month) => sum + month.total, 0) };
 }
 
-// Every year always has twelve month cards, including months with no
-// documents. This is what keeps December 2026 and January 2027 in separate,
-// independently addressable archives after the calendar year changes.
-export function buildMonthCards(year, counts = new Map()) {
-  return MONTH_NAMES.map((name, index) => ({
-    month: index + 1,
-    name,
+export async function archiveDays(user, yearInput, monthInput) {
+  const year = yearValue(yearInput);
+  const month = monthValue(monthInput);
+  if (!year || !month) return null;
+  const sources = visibleSources(user);
+  const counts = new Map();
+  if (sources.length) {
+    const union = unionSql(sources, monthRange(year, month));
+    const [rows] = await pool.query(
+      `SELECT DAY(createdAt) AS archiveDay, COUNT(*) AS total
+         FROM (${union.sql}) archive_documents
+        GROUP BY DAY(createdAt)
+        ORDER BY archiveDay`,
+      union.params
+    );
+    for (const row of rows) counts.set(Number(row.archiveDay), Number(row.total) || 0);
+  }
+  const days = [...counts.entries()].map(([day, total]) => ({
+    day,
+    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
     year,
-    total: Number(counts.get(index + 1)) || 0
+    month,
+    total
   }));
+  return { year, month, monthName: MONTH_NAMES[month - 1], days, total: days.reduce((sum, day) => sum + day.total, 0) };
 }
 
 function text(value, limit = 200) {
@@ -608,11 +780,17 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   const year = yearValue(yearInput);
   const month = monthValue(monthInput);
   if (!year || !month) return null;
+  const requestedDay = filters.day === undefined || filters.day === null || filters.day === '' ? null : filters.day;
+  const day = requestedDay === null ? null : dayValue(requestedDay, year, month);
+  if (requestedDay !== null && !day) return null;
   const sources = visibleSources(user);
   if (!sources.length) {
-    return { year, month, monthName: MONTH_NAMES[month - 1], documents: [], total: 0, page: 1, pageSize: 25, filters: { categories: [], departments: [], creators: [], statuses: [] } };
+    return {
+      year, month, day, monthName: MONTH_NAMES[month - 1], documents: [], total: 0,
+      page: 1, pageSize: 25, filters: { categories: [], departments: [], creators: [], statuses: [] }
+    };
   }
-  const union = unionSql(sources, monthRange(year, month));
+  const union = unionSql(sources, day ? dayRange(year, month, day) : monthRange(year, month));
   const params = [...union.params];
   const conditions = ['1 = 1'];
 
@@ -661,6 +839,7 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   return {
     year,
     month,
+    day,
     monthName: MONTH_NAMES[month - 1],
     documents: documents.map((row) => ({
       ...row,
@@ -876,6 +1055,63 @@ export async function archiveDocument(user, sourceKey, recordIdInput) {
     model.columns = columns;
     model.rows = items;
   }
+
+  let attachments = [];
+  let related = null;
+  if (sourceKey === 'archivedDocument') {
+    const [[entry]] = await pool.execute(
+      `SELECT ad.*, d.name AS departmentName, u.name AS archivedByName
+         FROM archived_documents ad
+         LEFT JOIN departments d ON d.id = ad.department_id
+         LEFT JOIN users u ON u.id = ad.archived_by
+        WHERE ad.id = ? LIMIT 1`,
+      [recordId]
+    );
+    if (entry) {
+      const metadata = parseMetadataObject(entry.metadata);
+      const stamped = (value) => value
+        ? (value instanceof Date ? value.toISOString().slice(0, 16).replace('T', ' ') : String(value).slice(0, 16).replace('T', ' '))
+        : '';
+      model.fields = Object.entries(metadata)
+        .filter(([, value]) => value !== null && value !== undefined && String(value).trim() !== '')
+        .map(([key, value]) => ({ label: ARCHIVE_METADATA_LABELS[key] || key, value }));
+      if (entry.related_reference) {
+        model.fields.push({ label: 'Linked Procurement Record', value: entry.related_reference });
+      }
+      model.notes = entry.justification || entry.description || '';
+      model.notesLabel = entry.justification ? 'Reason / justification' : 'Description';
+      model.signatures = [
+        { label: 'Prepared by', name: metadata.preparedBy || entry.archivedByName || '', date: metadata.recommendationDate || '' },
+        { label: 'Archived by', name: entry.archivedByName || '', date: stamped(entry.archived_at) }
+      ];
+      related = entry.related_source_key && entry.related_record_id ? {
+        sourceKey: entry.related_source_key,
+        recordId: Number(entry.related_record_id),
+        reference: entry.related_reference || ''
+      } : null;
+    }
+    const [files] = await pool.execute(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize,
+          created_at AS createdAt
+         FROM archived_document_attachments
+        WHERE archived_document_id = ? ORDER BY id`,
+      [recordId]
+    );
+    attachments = files.map((file) => ({
+      ...file, id: Number(file.id), fileSize: Number(file.fileSize) || 0
+    }));
+    if (attachments.length) {
+      model.columns = [
+        { key: 'fileName', label: 'Attachment', weight: 2.4 },
+        { key: 'mimeType', label: 'File type', weight: 1.2 },
+        {
+          key: 'fileSize', label: 'Size', weight: 0.7, align: 'right',
+          render: (file) => `${Math.max(1, Math.round((Number(file.fileSize) || 0) / 1024))} KB`
+        }
+      ];
+      model.rows = attachments;
+    }
+  }
   return {
     document: {
       sourceKey,
@@ -891,6 +1127,8 @@ export async function archiveDocument(user, sourceKey, recordIdInput) {
     },
     official: model,
     activity,
+    attachments,
+    related,
     download: { available: true, format: 'pdf' }
   };
 }
@@ -916,14 +1154,18 @@ export async function archiveDocumentRecord(user, sourceKey, recordId) {
   };
 }
 
-export async function archiveSelection(user, yearInput, monthInput = null) {
+export async function archiveSelection(user, yearInput, monthInput = null, dayInput = null) {
   const year = yearValue(yearInput);
   const month = monthInput === null || monthInput === undefined || monthInput === ''
     ? null : monthValue(monthInput);
   if (!year || (monthInput !== null && monthInput !== undefined && monthInput !== '' && !month)) return null;
+  const requestedDay = dayInput === null || dayInput === undefined || dayInput === '' ? null : dayInput;
+  const day = requestedDay === null ? null : (month ? dayValue(requestedDay, year, month) : null);
+  if (requestedDay !== null && !day) return null;
   const sources = visibleSources(user);
-  if (!sources.length) return { year, month, documents: [], total: 0 };
-  const union = unionSql(sources, month ? monthRange(year, month) : yearRange(year));
+  if (!sources.length) return { year, month, day, documents: [], total: 0 };
+  const union = unionSql(sources,
+    day ? dayRange(year, month, day) : month ? monthRange(year, month) : yearRange(year));
   const [rows] = await pool.query(
     `SELECT sourceKey, recordId, reference, title, category, documentType,
         department, createdBy, createdAt, status, summary, amount
@@ -934,6 +1176,7 @@ export async function archiveSelection(user, yearInput, monthInput = null) {
   return {
     year,
     month,
+    day,
     documents: rows.map((row) => ({
       ...row,
       recordId: Number(row.recordId),
@@ -941,6 +1184,303 @@ export async function archiveSelection(user, yearInput, monthInput = null) {
     })),
     total: rows.length
   };
+}
+
+function normalizeArchiveType(value) {
+  const type = text(value, 80);
+  return ARCHIVE_DOCUMENT_TYPES.includes(type) ? type : null;
+}
+
+function parseMetadataObject(value) {
+  if (!value) return {};
+  if (typeof value === 'object' && !Array.isArray(value)) return value;
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+
+function archiveMetadata(type, raw) {
+  const allowed = ARCHIVE_METADATA_FIELDS[type] || [];
+  const input = parseMetadataObject(raw);
+  const metadata = {};
+  for (const key of allowed) {
+    const value = text(input[key], 2000);
+    if (value) metadata[key] = value;
+  }
+  for (const key of ARCHIVE_REQUIRED_METADATA[type] || []) {
+    if (!metadata[key]) throw archiveError(400, `${ARCHIVE_METADATA_LABELS[key] || key} is required for ${type}.`);
+  }
+  if (metadata.reason && metadata.reason.length < 10) {
+    throw archiveError(400, 'Enter a meaningful recommendation justification of at least 10 characters.');
+  }
+  return metadata;
+}
+
+function parseArchiveAttachments(value) {
+  if (!value) return [];
+  let attachments = value;
+  if (typeof attachments === 'string') {
+    try { attachments = JSON.parse(attachments); }
+    catch { throw archiveError(400, 'Archive attachments are not valid JSON.'); }
+  }
+  if (!Array.isArray(attachments)) throw archiveError(400, 'Archive attachments must be a list.');
+  if (attachments.length > MAX_ARCHIVE_ATTACHMENTS) {
+    throw archiveError(400, `A maximum of ${MAX_ARCHIVE_ATTACHMENTS} archive attachments is supported.`);
+  }
+  return attachments.map((attachment) => {
+    const fileName = text(attachment.fileName || attachment.name, 255);
+    const mimeType = text(attachment.mimeType || attachment.type, 150) || 'application/octet-stream';
+    const data = String(attachment.data || '').replace(/^data:[^;]+;base64,/, '');
+    if (!fileName || !data) throw archiveError(400, 'An archive attachment is missing its file name or contents.');
+    if (!ARCHIVE_ALLOWED_MIME_TYPES.has(mimeType)) {
+      throw archiveError(400, `Unsupported archive attachment type: ${mimeType}. Upload PDF, DOC, DOCX, XLS, XLSX, JPG, JPEG or PNG.`);
+    }
+    let buffer;
+    try { buffer = Buffer.from(data, 'base64'); }
+    catch { throw archiveError(400, 'An archive attachment could not be decoded.'); }
+    if (!buffer.length || buffer.length > MAX_ARCHIVE_ATTACHMENT_BYTES) {
+      throw archiveError(400, 'Each archive attachment must be smaller than 5 MB.');
+    }
+    return { fileName, mimeType, buffer };
+  });
+}
+
+function archiveDate(value) {
+  const raw = text(value, 10);
+  if (!raw) return new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw archiveError(400, 'Document date must be a valid date.');
+  const date = new Date(`${raw}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== raw) {
+    throw archiveError(400, 'Document date must be a valid date.');
+  }
+  return raw;
+}
+
+export async function searchLinkableDocuments(user, sourceKeysInput, searchInput = '', limitInput = 25) {
+  const requested = Array.isArray(sourceKeysInput)
+    ? sourceKeysInput : String(sourceKeysInput || '').split(',');
+  const keys = [...new Set(requested.map((key) => String(key || '').trim()).filter(Boolean))];
+  const sources = keys
+    .map((key) => {
+      const source = SOURCES.find((entry) => entry.key === key);
+      return source ? sourceForUser(source, user) : null;
+    })
+    .filter(Boolean);
+  if (!sources.length) return [];
+  const union = unionSql(sources);
+  const search = text(searchInput, 120);
+  const limit = Math.min(50, Math.max(1, Number(limitInput) || 25));
+  const params = [...union.params];
+  let where = '1 = 1';
+  if (search) {
+    const pattern = `%${search}%`;
+    where = '(reference LIKE ? OR title LIKE ? OR department LIKE ? OR documentType LIKE ? OR createdBy LIKE ?)';
+    params.push(pattern, pattern, pattern, pattern, pattern);
+  }
+  const [rows] = await pool.query(
+    `SELECT sourceKey, recordId, reference, title, category, documentType,
+        department, createdBy, createdAt, status, summary, amount
+       FROM (${union.sql}) archive_documents
+      WHERE ${where}
+      ORDER BY createdAt DESC, sourceKey, recordId DESC
+      LIMIT ?`,
+    [...params, limit]
+  );
+  return rows.map((row) => ({
+    ...row,
+    recordId: Number(row.recordId),
+    amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
+    createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt
+  }));
+}
+
+// Validates and normalizes one archive submission without touching the
+// database, so every document type's rules can be exercised on their own.
+// Throws a 400 archiveError describing the first problem found.
+export function prepareArchivedDocument(payload = {}) {
+  const documentType = normalizeArchiveType(payload.documentType);
+  if (!documentType) throw archiveError(400, 'Select a valid Document Type.');
+  const title = text(payload.title, 255);
+  const reference = text(payload.reference, 190);
+  if (!title) throw archiveError(400, 'Document Title is required.');
+  if (!reference) throw archiveError(400, 'Document Reference is required.');
+  const metadata = archiveMetadata(documentType, payload.metadata);
+  return {
+    documentType,
+    title,
+    reference,
+    description: text(payload.description, 5000),
+    remarks: text(payload.remarks, 2000),
+    metadata,
+    justification: text(metadata.reason || payload.justification, 5000),
+    documentDate: archiveDate(payload.documentDate),
+    attachments: parseArchiveAttachments(payload.attachments),
+    relatedReference: text(payload.relatedReference, 190)
+  };
+}
+
+export async function createArchivedDocument(user, payload = {}) {
+  const input = prepareArchivedDocument(payload);
+  const {
+    documentType, title, reference, description, remarks, metadata, justification, documentDate, attachments
+  } = input;
+
+  let related = null;
+  if (payload.relatedSourceKey && payload.relatedRecordId) {
+    const resolved = await resolveArchiveDocuments(user, [{
+      sourceKey: payload.relatedSourceKey,
+      recordId: payload.relatedRecordId
+    }]);
+    related = resolved[0] || null;
+    if (!related) throw archiveError(403, 'The linked procurement record is not available in your archive scope.');
+    if (ONE_ARCHIVE_PER_LINKED_RECORD.has(documentType)) {
+      const [[existing]] = await pool.execute(
+        `SELECT id, reference FROM archived_documents
+          WHERE document_type = ? AND related_source_key = ? AND related_record_id = ? LIMIT 1`,
+        [documentType, related.sourceKey, related.recordId]
+      );
+      if (existing) {
+        throw archiveError(409, `${related.reference} is already archived as ${documentType} ${existing.reference}. Open that archive entry instead of creating a duplicate.`);
+      }
+    }
+  }
+  const relatedReference = text(related?.reference || input.relatedReference, 190);
+  const departmentId = Number(payload.departmentId) > 0
+    ? Number(payload.departmentId) : (Number(user.departmentId) || null);
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [result] = await connection.execute(
+      `INSERT INTO archived_documents
+         (document_type, title, reference, description, justification, department_id,
+          document_date, related_source_key, related_record_id, related_reference,
+          remarks, metadata, archived_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [documentType, title, reference, description || null, justification || null, departmentId,
+        documentDate, related?.sourceKey || null, related?.recordId || null, relatedReference || null,
+        remarks || null, JSON.stringify(metadata), user.id]
+    );
+    const archivedId = Number(result.insertId);
+    for (const attachment of attachments) {
+      await connection.execute(
+        `INSERT INTO archived_document_attachments
+           (archived_document_id, uploaded_by, file_name, mime_type, file_size, file_data)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [archivedId, user.id, attachment.fileName, attachment.mimeType,
+          attachment.buffer.length, attachment.buffer]
+      );
+    }
+    await writeAudit(connection, user.id, 'document_archived', 'archived_document', archivedId, {
+      documentType, reference, documentDate, attachmentCount: attachments.length,
+      relatedSourceKey: related?.sourceKey || null, relatedRecordId: related?.recordId || null
+    }, { newStatus: 'Archived' });
+    await connection.commit();
+    return {
+      id: archivedId, reference, documentType, documentDate,
+      attachmentCount: attachments.length,
+      relatedReference: relatedReference || null
+    };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    if (error.code === 'ER_DUP_ENTRY') {
+      throw archiveError(409, `An archived ${documentType} with reference ${reference} already exists.`);
+    }
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+export async function archivedDocumentAttachment(user, documentIdInput, attachmentIdInput, inline = false) {
+  const documentId = Number(documentIdInput);
+  const attachmentId = Number(attachmentIdInput);
+  if (!Number.isSafeInteger(documentId) || documentId <= 0
+    || !Number.isSafeInteger(attachmentId) || attachmentId <= 0) return null;
+  const resolved = await resolveArchiveDocuments(user, [{ sourceKey: 'archivedDocument', recordId: documentId }]);
+  if (!resolved.length) return null;
+  const [[attachment]] = await pool.execute(
+    `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, file_data AS fileData
+       FROM archived_document_attachments
+      WHERE id = ? AND archived_document_id = ? LIMIT 1`,
+    [attachmentId, documentId]
+  );
+  if (!attachment) return null;
+  return { ...attachment, inline };
+}
+
+export async function createArchiveYear(user, yearInput) {
+  const year = yearValue(yearInput);
+  if (!year) throw archiveError(400, 'Enter a valid four-digit archive year.');
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [existing] = await connection.execute(
+      'SELECT year FROM document_archive_years WHERE year = ? FOR UPDATE', [year]
+    );
+    if (existing.length) {
+      throw archiveError(409, `The ${year} archive year already exists.`);
+    }
+    await connection.execute(
+      'INSERT INTO document_archive_years (year, created_by) VALUES (?, ?)', [year, user.id]
+    );
+    await writeAudit(connection, user.id, 'document_archive_year_created',
+      'document_archive_year', year, { year }, { newStatus: 'Created' });
+    await connection.commit();
+    return { year, createdBy: user.id };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    if (error.code === 'ER_DUP_ENTRY') throw archiveError(409, `The ${year} archive year already exists.`);
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+export async function deleteArchiveYear(user, yearInput) {
+  const year = yearValue(yearInput);
+  if (!year) throw archiveError(400, 'Enter a valid four-digit archive year.');
+  const sources = visibleSources(user);
+  if (sources.length) {
+    const union = unionSql(sources, yearRange(year));
+    const [[countRow]] = await pool.query(
+      `SELECT COUNT(*) AS total FROM (${union.sql}) archive_documents`, union.params
+    );
+    const total = Number(countRow?.total) || 0;
+    if (total > 0) {
+      throw archiveError(409,
+        `The ${year} archive contains ${total} document${total === 1 ? '' : 's'}. Move or resolve those documents before deleting the year.`);
+    }
+  }
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [existing] = await connection.execute(
+      'SELECT year FROM document_archive_years WHERE year = ? FOR UPDATE', [year]
+    );
+    if (!existing.length) throw archiveError(404, `The ${year} archive year is not registered.`);
+    await connection.execute('DELETE FROM document_archive_years WHERE year = ?', [year]);
+    await writeAudit(connection, user.id, 'document_archive_year_deleted',
+      'document_archive_year', year, { year, documentCount: 0 },
+      { previousStatus: 'Registered', newStatus: 'Deleted' });
+    await connection.commit();
+    return { year, deleted: true };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
 }
 
 function requestedDocumentKeys(documents) {
@@ -995,6 +1535,15 @@ const RECIPIENT_SQL = `
   LEFT JOIN user_roles ur ON ur.user_id = u.id
   LEFT JOIN roles r ON r.id = ur.role_id
   WHERE u.active = TRUE AND u.id <> ?
+    AND (
+      EXISTS (SELECT 1 FROM user_roles ur2
+        JOIN role_permissions rp2 ON rp2.role_id = ur2.role_id
+        JOIN permissions p2 ON p2.id = rp2.permission_id
+        WHERE ur2.user_id = u.id AND p2.action_slug = 'read_document_archive')
+      OR EXISTS (SELECT 1 FROM user_permissions up2
+        JOIN permissions p2 ON p2.id = up2.permission_id
+        WHERE up2.user_id = u.id AND p2.action_slug = 'read_document_archive')
+    )
   GROUP BY u.id, u.name, u.email, u.role, d.name`;
 
 function recipientFromRow(row) {

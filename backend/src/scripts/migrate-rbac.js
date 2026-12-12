@@ -126,6 +126,20 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-permissions-v1')"
       );
     }
+    const [[auditorAuditLogPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-auditor-audit-log-permission-v2'"
+    );
+    if (!auditorAuditLogPermissionSeed) {
+      await connection.execute(
+        `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+         SELECT r.id, p.id FROM roles r
+         JOIN permissions p ON p.action_slug = 'read_audit_logs'
+         WHERE r.slug = 'auditor'`
+      );
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-audit-log-permission-v2')"
+      );
+    }
     const [[pettyCashPermissionSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-petty-cash-permissions-v1'"
     );
@@ -163,6 +177,28 @@ export async function migrateRbac(database = pool) {
       }
       await connection.execute(
         "INSERT INTO schema_migrations (name) VALUES ('rbac-feature-access-v1')"
+      );
+    }
+    // Document Archive is a new independent permission. Earlier RBAC seeds have
+    // already been marked complete, so this marker-guarded migration grants the
+    // documented default (Administrator only) without touching Finance or any
+    // other role that must receive it explicitly from Access Control.
+    const [[documentArchivePermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-document-archive-permission-v1'"
+    );
+    if (!documentArchivePermissionSeed) {
+      for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
+        if (!actionSlugs.includes('read_document_archive')) continue;
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p
+             ON p.action_slug = 'read_document_archive'
+           WHERE r.slug = ?`,
+          [roleSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-document-archive-permission-v1')"
       );
     }
     const [[procurementRequestAccessSeed]] = await connection.execute(
