@@ -138,7 +138,8 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
     finally { submitting.current = false; setBusy(false); }
   }
 
-  const eligibleRequests = requisitions.filter((request) => ['Forwarded to Procurement', 'Under Procurement Review'].includes(request.status));
+  const eligibleRequests = requisitions.filter((request) => ['Forwarded to Procurement', 'HOD Approved - Sent to Procurement', 'Under Procurement Review', 'In procurement'].includes(request.status));
+
   const selectedRequisitionId = Number(initialRequisitionId || form.requisitionId);
   const rfqDepartment = department
     || requisitions.find((request) => Number(request.id) === selectedRequisitionId)?.department

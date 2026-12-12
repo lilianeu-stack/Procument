@@ -52,8 +52,10 @@ function positiveInt(value, fallback) {
 // its workflow stage once and records that transition in its own history.
 async function markRequisitionInProcurement(connection, requisition, userId, rfqReference) {
   const nextStatus = [
-    REQUISITION_STATUS.FORWARDED, REQUISITION_STATUS.APPROVED, REQUISITION_STATUS.UNDER_REVIEW
+    REQUISITION_STATUS.FORWARDED, REQUISITION_STATUS.APPROVED, REQUISITION_STATUS.UNDER_REVIEW,
+    REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT
   ].includes(requisition.status) ? REQUISITION_STATUS.UNDER_REVIEW : 'In procurement';
+
   await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [nextStatus, requisition.id]);
   await connection.execute(
     `INSERT INTO requisition_activity
