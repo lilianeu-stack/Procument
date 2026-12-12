@@ -9,6 +9,7 @@ import {
 } from './PortalUi.jsx';
 import { dateLabel } from '../../utils/format.js';
 import { toDateInputValue } from '../../utils/dates.js';
+import { REQUEST_TYPE_OPTIONS, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
 import { isDraft } from '../../utils/status.js';
 
 const UNITS = ['unit', 'box', 'kg', 'litre', 'hour', 'day', 'set', 'piece'];
@@ -25,6 +26,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   });
   const [items, setItems] = useState([emptyItem()]);
   const [destination, setDestination] = useState('');
+  const [requestType, setRequestType] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [department, setDepartment] = useState(user.department || user.departmentName || '');
@@ -63,6 +65,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
         setEditingId(draftId);
         setDepartment(request.department || user.department || '');
         setDestination(request.requestedDestination || '');
+        setRequestType(normalizeRequestType(request.requestType));
         const requestedDate = request.requiredBy ? toDateInputValue(request.requiredBy) : '';
         setForm({
           title: request.title || '',
@@ -94,7 +97,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   const locationMissing = !form.location.trim();
   const needsAdministrator = /no active supervisor|contact an administrator/i.test(error);
   const hasUnsavedChanges = Boolean(
-    form.title || form.justification || form.location || form.requiredBy || destination ||
+    form.title || form.justification || form.location || form.requiredBy || destination || requestType ||
     items.some((item) => item.itemName || item.description || item.remarks || item.quantity !== '1' || item.unit !== 'unit')
   );
 
@@ -112,6 +115,10 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     if (!form.title.trim()) return 'A request title is required.';
     if (!form.justification.trim()) return 'A justification is required.';
     if (!form.location.trim()) return 'A location where the items are needed is required.';
+    if (!requestType) return 'Select Goods or Service as the request type.';
+    if (requestType === 'SERVICE' && destination === 'Stock Keeper') {
+      return 'Service requests must be sent to the Head of Department for approval.';
+    }
     if (!destination) return 'Choose where to send this request: Stock Keeper or Head of Department.';
     if (form.requiredBy && form.requiredBy < today) return 'Requested date cannot be in the past.';
     if (!items.length) return 'Add at least one item.';
@@ -135,6 +142,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       justification: form.justification.trim(),
       location: form.location.trim(),
       destination: destination || undefined,
+      requestType: requestType || undefined,
       requiredBy: form.requiredBy || undefined,
       items: items.filter((item) => item.itemName.trim()).map((item) => ({
         ...(item.id ? { id: Number(item.id) } : {}),
@@ -238,9 +246,32 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           </label>
 
           <fieldset className="sm:col-span-2">
+            <legend className="text-xs font-bold">Request Type *</legend>
+            <p className="mt-1 text-[10px] font-normal leading-4 text-black">
+              Select Goods for physical items or Service for non-physical work. The Approver routes Goods to
+              Procurement and Services to Finance.
+            </p>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              {REQUEST_TYPE_OPTIONS.map((option) => <label key={option.value}
+                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${requestType === option.value
+                  ? 'border-brand bg-accent-tint ring-2 ring-brand' : 'border-gray-300 bg-white hover:border-brand'}`}>
+                <input type="radio" name="requestType" value={option.value} required
+                  checked={requestType === option.value}
+                  onChange={() => setRequestType(option.value)}
+                  className="mt-1 h-4 w-4 shrink-0" />
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-black">{option.label}</span>
+                  <span className="mt-1 block text-[10px] font-normal leading-4 text-black">{option.description}</span>
+                </span>
+              </label>)}
+            </div>
+          </fieldset>
+
+          <fieldset className="sm:col-span-2">
             <legend className="text-xs font-bold">Send this request to *</legend>
             <p className="mt-1 text-[10px] font-normal leading-4 text-black">
               Choose one recipient. The request is delivered only to the portal you select.
+              Service requests must be sent to the Head of Department.
             </p>
             <div className="mt-2 grid gap-3 sm:grid-cols-2">
               {[
@@ -340,6 +371,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       <PageCard title="Review your request" description="Check the details below before saving or submitting.">
         <dl className="grid gap-5 p-5 sm:grid-cols-2">
           <KeyValue label="Requesting department">{department || '—'}</KeyValue>
+          <KeyValue label="Request Type">{requestTypeLabel(requestType)}</KeyValue>
           <KeyValue label="Title">{form.title}</KeyValue>
           <KeyValue label="Location">{form.location}</KeyValue>
           <KeyValue label="Send this request to">{destination || '—'}</KeyValue>

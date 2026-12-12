@@ -97,6 +97,7 @@ async function submitRequest(user, suffix, extra = {}) {
       justification: 'Replace worn-out department equipment.',
       budgetCode: `QA-${suffix}`,
       priority: 'High',
+      requestType: 'GOODS',
       action: 'submit',
       items: [{ itemName: `QA item ${suffix}`, description: 'Test line', quantity: 2, unit: 'unit', estimatedUnitCost: 25 }],
       ...extra

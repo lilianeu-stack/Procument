@@ -133,7 +133,9 @@ const SOURCES = [
         COALESCE(u.name, 'System') AS createdBy,
         r.created_at AS createdAt,
         r.status AS status,
-        LEFT(COALESCE(r.justification, ''), 500) AS summary,
+        LEFT(CONCAT(COALESCE(r.request_type, ''),
+          CASE WHEN r.request_type IS NULL THEN '' ELSE ' · ' END,
+          COALESCE(r.justification, '')), 500) AS summary,
         NULL AS amount
       FROM requisitions r
       JOIN users u ON u.id = r.requester_id

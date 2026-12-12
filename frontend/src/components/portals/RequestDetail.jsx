@@ -11,6 +11,7 @@ import {
   PageHeader, PortalBadge, TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
+import { requestTypeLabel, normalizeRequestType } from '../../utils/requestType.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { filesToAttachments } from '../../utils/attachments.js';
 import { rolesForUser } from '../../utils/access.js';
@@ -177,6 +178,7 @@ export default function RequestDetail({
           <KeyValue label="Reference">{displayReference}</KeyValue>
           <KeyValue label="Requester">{requisition.requester || '—'}</KeyValue>
           <KeyValue label="Department">{requisition.department || '—'}</KeyValue>
+          <KeyValue label="Request Type">{requestTypeLabel(requisition.requestType)}</KeyValue>
           <KeyValue label="Location">{requisition.location || '—'}</KeyValue>
           <KeyValue label="Destination">{requisition.requestedDestination || requisition.routingDestination || '—'}</KeyValue>
           <KeyValue label="Requested At">{dateTimeLabel(requestedAt)}</KeyValue>
@@ -288,7 +290,8 @@ export default function RequestDetail({
           placeholder="Add context for the next reviewer…" className="field mt-1.5 h-auto py-2" />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy}
+        <button type="button" disabled={busy || normalizeRequestType(requisition.requestType) === 'SERVICE'}
+          title={normalizeRequestType(requisition.requestType) === 'SERVICE' ? 'Service requests must go to the Head of Department.' : undefined}
           onClick={() => setConfirmForwardDestination('Stock Keeper')}
           className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-black hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">
           <Send size={14} />Send to Stock Keeper

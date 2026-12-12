@@ -107,11 +107,12 @@ test('Petty Cash payment submission sends the entered recipient', () => {
   assert.match(paymentWorkspace, /recordPettyCashPayment\(detail\.id,\s*\{\s*amount,\s*paymentDate,\s*paymentReference,\s*recipientName:\s*recipient,/);
 });
 
-test('HOD requisition decisions can route to Procurement or Finance', () => {
-  assert.ok(paymentWorkspace.includes('Approve to Procurement'));
-  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Procurement'"));
-  assert.ok(paymentWorkspace.includes('Send to Finance'));
-  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Finance', reason"));
+test('HOD requisition decisions route automatically from the saved request type', () => {
+  assert.ok(paymentWorkspace.includes('Request Type'));
+  assert.ok(paymentWorkspace.includes('Recommended Destination'));
+  assert.ok(paymentWorkspace.includes('Approve and send to'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approve', reason"));
+  assert.doesNotMatch(paymentWorkspace, /destination: 'Procurement'|destination: 'Finance'/);
   assert.doesNotMatch(paymentWorkspace, /Payment amount \(required for Finance\)|financeCurrency/);
   assert.ok(paymentWorkspace.includes('Payment amount (required for Finance review)'));
   assert.ok(paymentWorkspace.includes("decision: 'Approved', reason, amount"));

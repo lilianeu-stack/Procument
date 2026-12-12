@@ -138,6 +138,7 @@ async function submitRequest(user, suffix, extra = {}) {
       justification: 'Replace worn-out department equipment.',
       budgetCode: `QA-${suffix}`,
       priority: 'High',
+      requestType: 'GOODS',
       action: 'submit',
       items: [{ itemName: `QA item ${suffix}`, description: 'Test line', quantity: 2, unit: 'unit', estimatedUnitCost: 25 }],
       ...extra
@@ -1444,6 +1445,7 @@ test('draft requests can be corrected in place without changing workflow history
     body: {
       title: 'QA draft before edit', location: 'Old store',
       justification: 'Old purpose', budgetCode: 'QA-DRAFT-EDIT', action: 'draft',
+      requestType: 'GOODS',
       items: [{
         itemName: 'Old item', description: 'Old detail', quantity: 1,
         unit: 'unit', estimatedUnitCost: 10, remarks: 'old remark'

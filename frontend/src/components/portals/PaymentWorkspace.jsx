@@ -5,6 +5,7 @@ import PrintButton from '../ui/PrintButton.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
+import { destinationForRequestType, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
 import { canAccessPage } from '../../utils/access.js';
 import { EmptyState, ErrorState, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
 
@@ -550,6 +551,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const remaining = Math.max(0, authorized - paid);
   const isPartial = detail.instructionStatus === 'Partially Paid'
     || detail.paymentStatus === 'Partially Paid' || detail.status === 'Partially Paid';
+  const hodRequestType = normalizeRequestType(detail.requestType);
+  const hodDestination = destinationForRequestType(hodRequestType);
   const officialReference = detailKind === 'petty'
     ? detail.instructionReference : detail.reference;
   const officialDocument = buildRecordDocument({
@@ -610,7 +613,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       { label: 'Purpose', value: detail.purpose || detail.justification },
       { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
       { label: 'Finance officer', value: detail.financeName },
-      { label: 'Payment method', value: detail.paymentMethod }
+      { label: 'Payment method', value: detail.paymentMethod },
+      ...(detailKind === 'hod-requisition' ? [
+        { label: 'Request Type', value: requestTypeLabel(detail.requestType) },
+        { label: 'Recommended destination', value: hodDestination || 'No classification' }
+      ] : [])
     ]} />
     {['finance', 'hod-payment', 'petty'].includes(detailKind) && <section>
       <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Approval and routing details</h3>
@@ -710,12 +717,24 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
     {detailKind === 'hod-requisition' && ['Forwarded to Head of Department', 'Pending HOD Review'].includes(detail.status) && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Head of Department decision</h3>
+      <dl className="grid gap-3 text-xs sm:grid-cols-2">
+        <div><dt className="font-bold text-black">Request Type</dt><dd className="mt-1">{requestTypeLabel(detail.requestType)}</dd></div>
+        <div><dt className="font-bold text-black">Recommended Destination</dt><dd className="mt-1 font-extrabold">{hodDestination || 'No classification'}</dd></div>
+      </dl>
+      <p className="border border-brand bg-white px-3 py-2 text-[11px] leading-5 text-black">
+        {hodDestination
+          ? `${requestTypeLabel(detail.requestType)} requests are routed automatically to ${hodDestination} after approval.`
+          : 'This request has no Goods or Service classification. Ask the Supervisor to correct it before approval.'}
+      </p>
       <label className="block text-xs font-bold">Decision note
         <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={2000} />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Procurement', reason }))} className={primaryButtonClass()}>Approve to Procurement</button>
-        <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Finance', reason }))} className={primaryButtonClass()}>Send to Finance</button>
+        <button disabled={busy || !hodDestination} type="button"
+          onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', reason }))}
+          className={primaryButtonClass('disabled:opacity-40')}>
+          Approve and send to {hodDestination || 'destination'}
+        </button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Reject', reason }))} className={secondaryButtonClass()}>Reject</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Return', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
       </div>

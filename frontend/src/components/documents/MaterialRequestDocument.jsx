@@ -1,4 +1,5 @@
 import { dateLabel } from '../../utils/format.js';
+import { requestTypeLabel } from '../../utils/requestType.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo,
@@ -96,6 +97,7 @@ export default function MaterialRequestDocument({ requisition = {} }) {
 
     <DocumentInfo>
       <DocumentField label="Requesting Department:" value={requisition.department || '—'} />
+      <DocumentField label="Request Type:" value={requestTypeLabel(requisition.requestType)} />
       <DocumentField label="Location where the items are needed:" value={requisition.location || '—'} />
       <DocumentField label="Send to:" value={destination} />
       <DocumentField label="Requested At:" value={requestedAt ? dateLabel(requestedAt) : '—'} />

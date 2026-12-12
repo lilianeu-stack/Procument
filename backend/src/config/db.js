@@ -303,6 +303,10 @@ export async function applySchemaMigrations() {
     // Destination chosen on the request creation form before the request is
     // submitted. `routing_destination` records the destination actually applied.
     { table: 'requisitions', column: 'requested_destination', ddl: "ALTER TABLE requisitions ADD COLUMN requested_destination ENUM('Stock Keeper','Head of Department') NULL AFTER forwarded_by_supervisor" },
+    // Goods/Service classification. It is chosen by the Supervisor on the
+    // request form and is the only input to the Approver's routing decision:
+    // GOODS -> Procurement, SERVICE -> Finance.
+    { table: 'requisitions', column: 'request_type', ddl: "ALTER TABLE requisitions ADD COLUMN request_type ENUM('GOODS','SERVICE') NULL AFTER requested_destination" },
     // Supervisor routing decision metadata. The destination is independent of
     // the legacy approval decision; `Split` records a controlled partial issue.
     { table: 'requisitions', column: 'routing_destination', ddl: "ALTER TABLE requisitions ADD COLUMN routing_destination ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL AFTER forwarded_by_supervisor" },
@@ -631,6 +635,7 @@ export async function applySchemaMigrations() {
     { table: 'users', column: 'role', values: USER_ROLES, required: "'storekeeper'", definition: `ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'supervisor'` },
     { table: 'requisitions', column: 'status', values: REQUISITION_STATUSES, required: "'Awaiting Stock Issue'", definition: `ENUM(${REQUISITION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
+    { table: 'requisitions', column: 'request_type', values: ['GOODS', 'SERVICE'], required: "'GOODS'", definition: "ENUM('GOODS','SERVICE') NULL" },
     { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }
   ];
   for (const update of enumUpdates) {

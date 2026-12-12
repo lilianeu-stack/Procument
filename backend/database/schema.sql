@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS requisitions (
   forwarded_at DATETIME NULL,
   forwarded_by_supervisor INT UNSIGNED NULL,
   routing_destination ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL,
+  request_type ENUM('GOODS','SERVICE') NULL,
   routing_comments TEXT NULL,
   routed_by_supervisor INT UNSIGNED NULL,
   routed_at DATETIME NULL,
