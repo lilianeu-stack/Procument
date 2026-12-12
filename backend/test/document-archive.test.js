@@ -2,32 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  MONTH_NAMES, SOURCES, buildMonthCards, archiveSelection, createDocumentShare,
-  documentShareDetail, listDocumentShares, resolveArchiveDocuments, shareRecipients
+  MONTH_NAMES, SOURCES, archiveDays, archiveSelection, createArchiveYear,
+  createDocumentShare, deleteArchiveYear, documentShareDetail, listDocumentShares,
+  resolveArchiveDocuments, shareRecipients
 } from '../src/services/document-archive.js';
 import { permissionsForApiRequest } from '../src/lib/route-permissions.js';
+import { permissions } from '../src/seeds/permissions.js';
+import { rolePermissions } from '../src/seeds/role_permissions.js';
 
-test('document archive always exposes twelve calendar months', () => {
+test('document archive uses the twelve calendar month names', () => {
   assert.deepEqual(MONTH_NAMES, [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'
   ]);
-});
-
-test('year transitions keep all twelve months and never merge two years', () => {
-  const december = buildMonthCards(2026, new Map([[12, 7]]));
-  assert.equal(december.length, 12);
-  assert.equal(december[11].total, 7);
-  assert.equal(december[0].total, 0);
-  assert.equal(december[0].name, 'January');
-  assert.equal(december[0].year, 2026);
-
-  const january = buildMonthCards(2027, new Map([[1, 3]]));
-  assert.equal(january.length, 12);
-  assert.equal(january[0].name, 'January');
-  assert.equal(january[0].year, 2027);
-  assert.equal(january[0].total, 3);
-  assert.equal(january[11].total, 0);
 });
 
 test('every archive source is a read-only projection of an existing document table', () => {
@@ -37,6 +24,7 @@ test('every archive source is a read-only projection of an existing document tab
     assert.match(source.select, /\{\{scope\}\}/, `${source.key} must apply an authorization scope`);
     assert.match(source.select, /createdAt/, `${source.key} must expose its creation date`);
     assert.match(source.select, /reference/, `${source.key} must expose a document reference`);
+    assert.match(source.dateColumn, /\./, `${source.key} must expose a real date column`);
     assert.ok(source.roles.length, `${source.key} must declare the roles that can see it`);
     assert.doesNotMatch(source.select, /INSERT|UPDATE|DELETE/i, `${source.key} must never modify a document`);
   }
@@ -47,11 +35,32 @@ test('every archive source is a read-only projection of an existing document tab
   }
 });
 
-test('the archive API is permission-gated but never requires a second document store', () => {
-  const requirements = permissionsForApiRequest('GET', '/documents/archive/years/2026/months/12/documents');
-  assert.ok(Array.isArray(requirements) && requirements.length, 'archive requests need a permission gate');
-  assert.ok(permissionsForApiRequest('POST', '/documents/archive/shares'), 'share requests need a permission gate');
+test('Document Archive is an independent permission, not an automatic Finance grant', () => {
+  const permission = permissions.find((entry) => entry[0] === 'read_document_archive');
+  assert.ok(permission, 'read_document_archive must be seeded');
+  assert.equal(permission[1], 'read');
+  assert.equal(permission[2], 'DocumentArchive');
+  assert.ok(rolePermissions.admin.includes('read_document_archive'));
+  assert.ok(!(rolePermissions.finance || []).includes('read_document_archive'),
+    'Finance must receive Document Archive only through an explicit grant');
+
+  const requirements = permissionsForApiRequest('GET', '/documents/archive/years');
+  assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
+  assert.ok(permissionsForApiRequest('POST', '/documents/archive/shares'));
   assert.equal(permissionsForApiRequest('GET', '/unrelated'), null);
+});
+
+test('archive year registry stores only years; months and days stay document-derived', () => {
+  const schema = readFileSync(new URL('../database/schema.sql', import.meta.url), 'utf8');
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS document_archive_years \(/);
+  assert.match(schema, /year SMALLINT UNSIGNED NOT NULL PRIMARY KEY/);
+  assert.doesNotMatch(schema, /document_archive_months|document_archive_days/);
+
+  for (const fn of [archiveDays, archiveSelection, createArchiveYear, deleteArchiveYear,
+    createDocumentShare, documentShareDetail, listDocumentShares,
+    resolveArchiveDocuments, shareRecipients]) {
+    assert.equal(typeof fn, 'function');
+  }
 });
 
 test('document sharing stores references and snapshots, never another file copy', () => {
@@ -66,9 +75,4 @@ test('document sharing stores references and snapshots, never another file copy'
   const itemTable = schema.slice(schema.indexOf('CREATE TABLE IF NOT EXISTS document_share_items'),
     schema.indexOf('CREATE TABLE IF NOT EXISTS store_requests'));
   assert.doesNotMatch(itemTable, /file_data|LONGBLOB|MEDIUMBLOB/);
-
-  for (const fn of [archiveSelection, createDocumentShare, documentShareDetail,
-    listDocumentShares, resolveArchiveDocuments, shareRecipients]) {
-    assert.equal(typeof fn, 'function');
-  }
 });

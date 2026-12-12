@@ -20,6 +20,7 @@ const rolePermissions = {
   supervisor: [
     { action: 'read', subject: 'DepartmentUser', ownUserOnly: false },
     { action: 'read', subject: 'Inventory', ownUserOnly: false },
+    { action: 'read', subject: 'DocumentArchive', ownUserOnly: false },
     { action: 'read', subject: 'Message', ownUserOnly: false },
     { action: 'read', subject: 'Notification', ownUserOnly: true },
     { action: 'review', subject: 'Requisition', ownUserOnly: false }
@@ -32,6 +33,7 @@ const rolePermissions = {
   ],
   approver: [
     { action: 'read', subject: 'Payment', ownUserOnly: false },
+    { action: 'read', subject: 'DocumentArchive', ownUserOnly: false },
     { action: 'review', subject: 'Requisition', ownUserOnly: false },
     { action: 'read', subject: 'Message', ownUserOnly: false },
     { action: 'read', subject: 'Notification', ownUserOnly: true }
@@ -67,9 +69,8 @@ const approved = {
     section: 'SUPERVISOR WORKSPACE',
     portal: 'supervisor',
     links: [
-      'Supervisor Dashboard', 'Department Overview', 'My Department', 'Department Users',
-      'Procurement Requests', 'Approvals', 'My Procurement Requests', 'My Request History',
-      'Stock Overview', 'Department Messages', 'Notifications', 'Document Archive', 'Profile'
+      'Supervisor Dashboard', 'My Procurement Requests', 'My Request History',
+      'Stock Overview', 'Notifications', 'Document Archive', 'Profile'
     ]
   },
   approver: {

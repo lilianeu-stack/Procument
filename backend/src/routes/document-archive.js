@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import {
-  archiveDocument, archiveDocumentRecord, archiveDocuments, archiveMonths, archiveSelection,
-  archiveYears, createDocumentShare, documentShareDetail, listDocumentShares, shareRecipients
+  archiveDays, archiveDocument, archiveDocumentRecord, archiveDocuments, archiveMonths, archiveSelection,
+  archiveYears, createArchiveYear, createDocumentShare, deleteArchiveYear, documentShareDetail,
+  listDocumentShares, shareRecipients
 } from '../services/document-archive.js';
 import { renderRecordPdf } from '../services/exports.js';
 
@@ -18,6 +19,15 @@ function forbidSharing(res) {
   return res.status(403).json({ message: 'Only Finance can share archived documents.' });
 }
 
+function isAdmin(user) {
+  const roles = Array.isArray(user?.roles) && user.roles.length ? user.roles : [user?.role];
+  return roles.includes('admin');
+}
+
+function forbidYearManagement(res) {
+  return res.status(403).json({ message: 'Only an authorized Administrator can create or delete archive years.' });
+}
+
 function safeFileName(value) {
   return String(value || 'document').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'document';
 }
@@ -28,10 +38,41 @@ router.get('/documents/archive/years', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+router.post('/documents/archive/years', async (req, res, next) => {
+  try {
+    if (!isAdmin(req.user)) return forbidYearManagement(res);
+    return res.status(201).json(await createArchiveYear(req.user, req.body?.year));
+  } catch (error) { return next(error); }
+});
+
+router.delete('/documents/archive/years/:year', async (req, res, next) => {
+  try {
+    if (!isAdmin(req.user)) return forbidYearManagement(res);
+    return res.json(await deleteArchiveYear(req.user, req.params.year));
+  } catch (error) { return next(error); }
+});
+
 router.get('/documents/archive/years/:year/months', async (req, res, next) => {
   try {
     const result = await archiveMonths(req.user, req.params.year);
     if (!result) return res.status(400).json({ message: 'Select a valid four-digit archive year.' });
+    return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/years/:year/months/:month/days', async (req, res, next) => {
+  try {
+    const result = await archiveDays(req.user, req.params.year, req.params.month);
+    if (!result) return res.status(400).json({ message: 'Select a valid archive year and month.' });
+    return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/years/:year/months/:month/days/:day/documents', async (req, res, next) => {
+  try {
+    const result = await archiveDocuments(req.user, req.params.year, req.params.month,
+      { ...req.query, day: req.params.day });
+    if (!result) return res.status(400).json({ message: 'Select a valid archive year, month and day.' });
     return res.json(result);
   } catch (error) { return next(error); }
 });
@@ -56,6 +97,14 @@ router.get('/documents/archive/years/:year/months/:month/selection', async (req,
   try {
     const result = await archiveSelection(req.user, req.params.year, req.params.month);
     if (!result) return res.status(400).json({ message: 'Select a valid archive year and month.' });
+    return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/years/:year/months/:month/days/:day/selection', async (req, res, next) => {
+  try {
+    const result = await archiveSelection(req.user, req.params.year, req.params.month, req.params.day);
+    if (!result) return res.status(400).json({ message: 'Select a valid archive year, month and day.' });
     return res.json(result);
   } catch (error) { return next(error); }
 });

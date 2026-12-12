@@ -521,6 +521,13 @@ function monthRange(year, month) {
   return { start: format(start), end: format(end) };
 }
 
+function dayRange(year, month, day) {
+  const start = new Date(Date.UTC(year, month - 1, day));
+  const end = new Date(Date.UTC(year, month - 1, day + 1));
+  const format = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
+  return { start: format(start), end: format(end) };
+}
+
 function yearRange(year) {
   return { start: `${year}-01-01 00:00:00`, end: `${year + 1}-01-01 00:00:00` };
 }
@@ -545,26 +552,47 @@ function monthValue(value) {
   return Number.isInteger(month) && month >= 1 && month <= 12 ? month : null;
 }
 
+function dayValue(value, year, month) {
+  const day = Number(value);
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? day : null;
+}
+
 export async function archiveYears(user) {
   const sources = visibleSources(user);
   const currentYear = new Date().getUTCFullYear();
-  if (!sources.length) return [{ year: currentYear, total: 0, monthsWithDocuments: 0, current: true }];
-  const union = unionSql(sources);
-  const [rows] = await pool.query(
-    `SELECT YEAR(createdAt) AS archiveYear, COUNT(*) AS total, COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
-       FROM (${union.sql}) archive_documents
-      GROUP BY YEAR(createdAt)
-      ORDER BY archiveYear DESC`,
-    union.params
+  const [registryRows] = await pool.query(
+    'SELECT year, created_at AS createdAt, created_by AS createdBy FROM document_archive_years ORDER BY year DESC'
   );
-  const years = new Map(rows.map((row) => [Number(row.archiveYear), {
-    year: Number(row.archiveYear),
-    total: Number(row.total) || 0,
-    monthsWithDocuments: Number(row.monthsWithDocuments) || 0,
-    current: Number(row.archiveYear) === currentYear
+  const years = new Map(registryRows.map((row) => [Number(row.year), {
+    year: Number(row.year),
+    total: 0,
+    monthsWithDocuments: 0,
+    current: Number(row.year) === currentYear,
+    registered: true,
+    createdAt: row.createdAt
   }]));
-  if (!years.has(currentYear)) {
-    years.set(currentYear, { year: currentYear, total: 0, monthsWithDocuments: 0, current: true });
+  if (sources.length) {
+    const union = unionSql(sources);
+    const [rows] = await pool.query(
+      `SELECT YEAR(createdAt) AS archiveYear, COUNT(*) AS total, COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
+         FROM (${union.sql}) archive_documents
+        GROUP BY YEAR(createdAt)
+        ORDER BY archiveYear DESC`,
+      union.params
+    );
+    for (const row of rows) {
+      const year = Number(row.archiveYear);
+      years.set(year, {
+        ...(years.get(year) || { year, registered: false }),
+        year,
+        total: Number(row.total) || 0,
+        monthsWithDocuments: Number(row.monthsWithDocuments) || 0,
+        current: year === currentYear
+      });
+    }
   }
   return [...years.values()].sort((left, right) => right.year - left.year);
 }
@@ -579,25 +607,46 @@ export async function archiveMonths(user, yearInput) {
     const [rows] = await pool.query(
       `SELECT MONTH(createdAt) AS archiveMonth, COUNT(*) AS total
          FROM (${union.sql}) archive_documents
-        GROUP BY MONTH(createdAt)`,
+        GROUP BY MONTH(createdAt)
+        ORDER BY archiveMonth`,
       union.params
     );
     for (const row of rows) counts.set(Number(row.archiveMonth), Number(row.total) || 0);
   }
-  const months = buildMonthCards(year, counts);
+  const months = [...counts.entries()].map(([month, total]) => ({
+    month,
+    name: MONTH_NAMES[month - 1],
+    year,
+    total
+  }));
   return { year, months, total: months.reduce((sum, month) => sum + month.total, 0) };
 }
 
-// Every year always has twelve month cards, including months with no
-// documents. This is what keeps December 2026 and January 2027 in separate,
-// independently addressable archives after the calendar year changes.
-export function buildMonthCards(year, counts = new Map()) {
-  return MONTH_NAMES.map((name, index) => ({
-    month: index + 1,
-    name,
+export async function archiveDays(user, yearInput, monthInput) {
+  const year = yearValue(yearInput);
+  const month = monthValue(monthInput);
+  if (!year || !month) return null;
+  const sources = visibleSources(user);
+  const counts = new Map();
+  if (sources.length) {
+    const union = unionSql(sources, monthRange(year, month));
+    const [rows] = await pool.query(
+      `SELECT DAY(createdAt) AS archiveDay, COUNT(*) AS total
+         FROM (${union.sql}) archive_documents
+        GROUP BY DAY(createdAt)
+        ORDER BY archiveDay`,
+      union.params
+    );
+    for (const row of rows) counts.set(Number(row.archiveDay), Number(row.total) || 0);
+  }
+  const days = [...counts.entries()].map(([day, total]) => ({
+    day,
+    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
     year,
-    total: Number(counts.get(index + 1)) || 0
+    month,
+    total
   }));
+  return { year, month, monthName: MONTH_NAMES[month - 1], days, total: days.reduce((sum, day) => sum + day.total, 0) };
 }
 
 function text(value, limit = 200) {
@@ -608,11 +657,17 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   const year = yearValue(yearInput);
   const month = monthValue(monthInput);
   if (!year || !month) return null;
+  const requestedDay = filters.day === undefined || filters.day === null || filters.day === '' ? null : filters.day;
+  const day = requestedDay === null ? null : dayValue(requestedDay, year, month);
+  if (requestedDay !== null && !day) return null;
   const sources = visibleSources(user);
   if (!sources.length) {
-    return { year, month, monthName: MONTH_NAMES[month - 1], documents: [], total: 0, page: 1, pageSize: 25, filters: { categories: [], departments: [], creators: [], statuses: [] } };
+    return {
+      year, month, day, monthName: MONTH_NAMES[month - 1], documents: [], total: 0,
+      page: 1, pageSize: 25, filters: { categories: [], departments: [], creators: [], statuses: [] }
+    };
   }
-  const union = unionSql(sources, monthRange(year, month));
+  const union = unionSql(sources, day ? dayRange(year, month, day) : monthRange(year, month));
   const params = [...union.params];
   const conditions = ['1 = 1'];
 
@@ -661,6 +716,7 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   return {
     year,
     month,
+    day,
     monthName: MONTH_NAMES[month - 1],
     documents: documents.map((row) => ({
       ...row,
@@ -916,14 +972,18 @@ export async function archiveDocumentRecord(user, sourceKey, recordId) {
   };
 }
 
-export async function archiveSelection(user, yearInput, monthInput = null) {
+export async function archiveSelection(user, yearInput, monthInput = null, dayInput = null) {
   const year = yearValue(yearInput);
   const month = monthInput === null || monthInput === undefined || monthInput === ''
     ? null : monthValue(monthInput);
   if (!year || (monthInput !== null && monthInput !== undefined && monthInput !== '' && !month)) return null;
+  const requestedDay = dayInput === null || dayInput === undefined || dayInput === '' ? null : dayInput;
+  const day = requestedDay === null ? null : (month ? dayValue(requestedDay, year, month) : null);
+  if (requestedDay !== null && !day) return null;
   const sources = visibleSources(user);
-  if (!sources.length) return { year, month, documents: [], total: 0 };
-  const union = unionSql(sources, month ? monthRange(year, month) : yearRange(year));
+  if (!sources.length) return { year, month, day, documents: [], total: 0 };
+  const union = unionSql(sources,
+    day ? dayRange(year, month, day) : month ? monthRange(year, month) : yearRange(year));
   const [rows] = await pool.query(
     `SELECT sourceKey, recordId, reference, title, category, documentType,
         department, createdBy, createdAt, status, summary, amount
@@ -934,6 +994,7 @@ export async function archiveSelection(user, yearInput, monthInput = null) {
   return {
     year,
     month,
+    day,
     documents: rows.map((row) => ({
       ...row,
       recordId: Number(row.recordId),
@@ -941,6 +1002,76 @@ export async function archiveSelection(user, yearInput, monthInput = null) {
     })),
     total: rows.length
   };
+}
+
+export async function createArchiveYear(user, yearInput) {
+  const year = yearValue(yearInput);
+  if (!year) throw archiveError(400, 'Enter a valid four-digit archive year.');
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [existing] = await connection.execute(
+      'SELECT year FROM document_archive_years WHERE year = ? FOR UPDATE', [year]
+    );
+    if (existing.length) {
+      throw archiveError(409, `The ${year} archive year already exists.`);
+    }
+    await connection.execute(
+      'INSERT INTO document_archive_years (year, created_by) VALUES (?, ?)', [year, user.id]
+    );
+    await writeAudit(connection, user.id, 'document_archive_year_created',
+      'document_archive_year', year, { year }, { newStatus: 'Created' });
+    await connection.commit();
+    return { year, createdBy: user.id };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    if (error.code === 'ER_DUP_ENTRY') throw archiveError(409, `The ${year} archive year already exists.`);
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+export async function deleteArchiveYear(user, yearInput) {
+  const year = yearValue(yearInput);
+  if (!year) throw archiveError(400, 'Enter a valid four-digit archive year.');
+  const sources = visibleSources(user);
+  if (sources.length) {
+    const union = unionSql(sources, yearRange(year));
+    const [[countRow]] = await pool.query(
+      `SELECT COUNT(*) AS total FROM (${union.sql}) archive_documents`, union.params
+    );
+    const total = Number(countRow?.total) || 0;
+    if (total > 0) {
+      throw archiveError(409,
+        `The ${year} archive contains ${total} document${total === 1 ? '' : 's'}. Move or resolve those documents before deleting the year.`);
+    }
+  }
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [existing] = await connection.execute(
+      'SELECT year FROM document_archive_years WHERE year = ? FOR UPDATE', [year]
+    );
+    if (!existing.length) throw archiveError(404, `The ${year} archive year is not registered.`);
+    await connection.execute('DELETE FROM document_archive_years WHERE year = ?', [year]);
+    await writeAudit(connection, user.id, 'document_archive_year_deleted',
+      'document_archive_year', year, { year, documentCount: 0 },
+      { previousStatus: 'Registered', newStatus: 'Deleted' });
+    await connection.commit();
+    return { year, deleted: true };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
 }
 
 function requestedDocumentKeys(documents) {
@@ -995,6 +1126,15 @@ const RECIPIENT_SQL = `
   LEFT JOIN user_roles ur ON ur.user_id = u.id
   LEFT JOIN roles r ON r.id = ur.role_id
   WHERE u.active = TRUE AND u.id <> ?
+    AND (
+      EXISTS (SELECT 1 FROM user_roles ur2
+        JOIN role_permissions rp2 ON rp2.role_id = ur2.role_id
+        JOIN permissions p2 ON p2.id = rp2.permission_id
+        WHERE ur2.user_id = u.id AND p2.action_slug = 'read_document_archive')
+      OR EXISTS (SELECT 1 FROM user_permissions up2
+        JOIN permissions p2 ON p2.id = up2.permission_id
+        WHERE up2.user_id = u.id AND p2.action_slug = 'read_document_archive')
+    )
   GROUP BY u.id, u.name, u.email, u.role, d.name`;
 
 function recipientFromRow(row) {

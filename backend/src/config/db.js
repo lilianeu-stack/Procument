@@ -1334,6 +1334,14 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_payment_doc_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
       INDEX idx_payment_doc_request (payment_request_id, document_type)
     )`,
+    // A year can be registered before it contains documents. Months and days
+    // are never stored here: they are derived from actual document dates.
+    `CREATE TABLE IF NOT EXISTS document_archive_years (
+      year SMALLINT UNSIGNED NOT NULL PRIMARY KEY,
+      created_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_document_archive_year_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    )`,
     // A share stores references to existing documents, never another copy of
     // their files. Items keep a small snapshot so the recipient still sees what
     // was shared if a source record is later archived or removed.

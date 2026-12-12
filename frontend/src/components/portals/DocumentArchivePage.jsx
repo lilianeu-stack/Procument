@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, CalendarDays, ChevronRight, Download, Eye, FileSearch,
-  FolderArchive, Inbox, Printer, Search, Send, Share2, X
+  FolderArchive, Inbox, Plus, Printer, Search, Send, Share2, Trash2, X
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
@@ -23,6 +23,15 @@ function periodLabel(year, monthName) {
   return monthName ? `${monthName} ${year}` : String(year || '');
 }
 
+function dayLabel(entry) {
+  if (!entry) return '';
+  const date = new Date(`${entry.date || `${entry.year}-${String(entry.month).padStart(2, '0')}-${String(entry.day).padStart(2, '0')}`}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return String(entry.day || '');
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'
+  }).format(date);
+}
+
 function documentKey(row) {
   return `${row.sourceKey}:${row.recordId}`;
 }
@@ -41,7 +50,7 @@ function SelectAllCheckbox({ checked, indeterminate, onChange, label }) {
   return <input ref={ref} type="checkbox" checked={checked} onChange={onChange} aria-label={label} />;
 }
 
-function YearCard({ entry, onOpen, onSelectAll, selectBusy }) {
+function YearCard({ entry, onOpen, onSelectAll, onDelete, selectBusy, deleteBusy }) {
   return <div className="flex min-h-40 flex-col justify-between rounded-xl border border-brand bg-white transition-colors hover:bg-hover">
     <button type="button" onClick={() => onOpen(entry.year)}
       className="flex flex-1 flex-col justify-between p-5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
@@ -62,12 +71,16 @@ function YearCard({ entry, onOpen, onSelectAll, selectBusy }) {
         </span>
       </span>
     </button>
-    {onSelectAll && <div className="border-t border-subtle px-5 py-2">
-      <button type="button" disabled={selectBusy || !entry.total} onClick={() => onSelectAll(entry.year)}
+    {(onSelectAll || onDelete) && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-5 py-2">
+      {onSelectAll ? <button type="button" disabled={selectBusy || !entry.total} onClick={() => onSelectAll(entry.year)}
         title="Select All Documents in This Year"
         className="text-[10px] font-bold text-black hover:underline disabled:opacity-40">
         Select All in Year
-      </button>
+      </button> : <span />}
+      {onDelete ? <button type="button" disabled={deleteBusy} onClick={() => onDelete(entry.year)}
+        className="inline-flex items-center gap-1 text-[10px] font-bold text-black hover:underline disabled:opacity-40">
+        <Trash2 size={11} />Delete Year
+      </button> : null}
     </div>}
   </div>;
 }
@@ -94,6 +107,33 @@ function MonthCard({ entry, onOpen, onSelectAll, selectBusy }) {
         title="Select All in Month"
         className="text-[10px] font-bold text-black hover:underline disabled:opacity-40">
         Select All in Month
+      </button>
+      <span className="text-[10px] text-black">{entry.total}</span>
+    </div>}
+  </div>;
+}
+
+function DayCard({ entry, onOpen, onSelectAll, selectBusy }) {
+  return <div className="flex min-h-28 flex-col justify-between rounded-xl border border-brand bg-white transition-colors hover:bg-hover">
+    <button type="button" onClick={() => onOpen(entry.day)}
+      className="flex flex-1 flex-col justify-between p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
+      <span className="flex items-start justify-between gap-2">
+        <span>
+          <span className="block text-sm font-extrabold text-black">{dayLabel(entry)}</span>
+          <span className="mt-1 block text-[11px] text-black">
+            {entry.total} document{entry.total === 1 ? '' : 's'}
+          </span>
+        </span>
+        <CalendarDays size={18} className="shrink-0 text-black" aria-hidden="true" />
+      </span>
+      <span className="mt-4 inline-flex items-center gap-1 text-[10px] font-bold text-black">
+        Open day <ChevronRight size={12} />
+      </span>
+    </button>
+    {onSelectAll && <div className="flex items-center justify-between gap-2 border-t border-subtle px-4 py-2">
+      <button type="button" disabled={selectBusy || !entry.total} onClick={() => onSelectAll(entry)}
+        className="text-[10px] font-bold text-black hover:underline disabled:opacity-40">
+        Select All in Day
       </button>
       <span className="text-[10px] text-black">{entry.total}</span>
     </div>}
@@ -150,6 +190,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [monthsLoading, setMonthsLoading] = useState(false);
   const [monthsError, setMonthsError] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(null);
+  const [days, setDays] = useState([]);
+  const [daysLoading, setDaysLoading] = useState(false);
+  const [daysError, setDaysError] = useState('');
+  const [selectedDay, setSelectedDay] = useState(null);
   const [listing, setListing] = useState(null);
   const [listingLoading, setListingLoading] = useState(false);
   const [listingError, setListingError] = useState('');
@@ -169,8 +213,13 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [feedback, setFeedback] = useState(null);
   const [sharesBox, setSharesBox] = useState(null);
   const [initialShareId, setInitialShareId] = useState(null);
+  const [yearDialog, setYearDialog] = useState(null);
+  const [yearInput, setYearInput] = useState('');
+  const [yearError, setYearError] = useState('');
+  const [yearBusy, setYearBusy] = useState(false);
 
   const canShare = useMemo(() => rolesForUser(user).some((role) => ['finance', 'admin'].includes(role)), [user]);
+  const canManageYears = useMemo(() => rolesForUser(user).includes('admin'), [user]);
 
   const loadYears = useCallback(async () => {
     setYearsLoading(true);
@@ -196,10 +245,12 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   useEffect(() => {
     const year = Number(query.year);
     const month = Number(query.month);
+    const day = Number(query.day);
     if (!Number.isInteger(year) || year < 1900) return;
     setSelectedYear(year);
     if (Number.isInteger(month) && month >= 1 && month <= 12) setSelectedMonth(month);
-  }, [query.year, query.month]);
+    if (Number.isInteger(day) && day >= 1 && day <= 31) setSelectedDay(day);
+  }, [query.year, query.month, query.day]);
 
   useEffect(() => {
     if (!query.shared) return;
@@ -220,7 +271,19 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   }, [selectedYear]);
 
   useEffect(() => {
-    if (!selectedYear || !selectedMonth) { setListing(null); return undefined; }
+    if (!selectedYear || !selectedMonth) { setDays([]); return undefined; }
+    let active = true;
+    setDaysLoading(true);
+    setDaysError('');
+    api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days`)
+      .then((response) => { if (active) setDays(response.days || []); })
+      .catch((exception) => { if (active) setDaysError(exception.message || 'The daily archive could not be loaded.'); })
+      .finally(() => { if (active) setDaysLoading(false); });
+    return () => { active = false; };
+  }, [selectedYear, selectedMonth]);
+
+  useEffect(() => {
+    if (!selectedYear || !selectedMonth || !selectedDay) { setListing(null); return undefined; }
     let active = true;
     const timer = window.setTimeout(() => {
       setListingLoading(true);
@@ -229,13 +292,13 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       for (const [key, value] of Object.entries(filters)) {
         if (value !== '' && value !== null && value !== undefined) params.set(key, String(value));
       }
-      api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/documents?${params}`)
+      api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents?${params}`)
         .then((response) => { if (active) setListing(response); })
-        .catch((exception) => { if (active) setListingError(exception.message || 'The monthly documents could not be loaded.'); })
+        .catch((exception) => { if (active) setListingError(exception.message || 'The documents for this day could not be loaded.'); })
         .finally(() => { if (active) setListingLoading(false); });
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [selectedYear, selectedMonth, filters]);
+  }, [selectedYear, selectedMonth, selectedDay, filters]);
 
   useEffect(() => {
     if (!autoPrint || !detail) return;
@@ -248,6 +311,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     () => months.find((entry) => entry.month === selectedMonth)?.name || MONTH_FALLBACK[selectedMonth - 1] || '',
     [months, selectedMonth]
   );
+  const selectedDayEntry = useMemo(
+    () => days.find((entry) => entry.day === selectedDay)
+      || { day: selectedDay, month: selectedMonth, year: selectedYear },
+    [days, selectedDay, selectedMonth, selectedYear]
+  );
 
   function showFeedback(type, message) {
     setFeedback({ type, message });
@@ -256,12 +324,20 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   function openYear(year) {
     setSelectedYear(year);
     setSelectedMonth(null);
+    setSelectedDay(null);
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
   }
 
   function openMonth(month) {
     setSelectedMonth(month);
+    setSelectedDay(null);
+    setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
+    setNotice('');
+  }
+
+  function openDay(day) {
+    setSelectedDay(day);
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
   }
@@ -320,6 +396,20 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     }
   }
 
+  async function selectAllInDay(entry) {
+    setBulkBusy(`day-${entry.year}-${entry.month}-${entry.day}`);
+    setNotice('');
+    try {
+      const response = await api(`/documents/archive/years/${entry.year}/months/${entry.month}/days/${entry.day}/selection`);
+      selectDocuments(response.documents || []);
+      setNotice(`${response.total || 0} document${response.total === 1 ? '' : 's'} selected from ${dayLabel(entry)}.`);
+    } catch (exception) {
+      showFeedback('error', exception.message || 'The documents for this day could not be selected.');
+    } finally {
+      setBulkBusy('');
+    }
+  }
+
   async function selectAllInYear(year) {
     setBulkBusy(`year-${year}`);
     setNotice('');
@@ -331,6 +421,54 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       showFeedback('error', exception.message || 'The documents in this year could not be selected.');
     } finally {
       setBulkBusy('');
+    }
+  }
+
+  function openCreateYear() {
+    if (!canManageYears) return;
+    setYearDialog({ mode: 'create' });
+    setYearInput(String(new Date().getUTCFullYear() + 1));
+    setYearError('');
+  }
+
+  function openDeleteYear(year) {
+    if (!canManageYears) return;
+    setYearDialog({ mode: 'delete', year });
+    setYearInput(String(year));
+    setYearError('');
+  }
+
+  async function submitYearAction() {
+    if (!yearDialog) return;
+    const year = Number(yearInput);
+    if (!Number.isInteger(year) || year < 1900 || year > 9999) {
+      setYearError('Enter a valid four-digit year between 1900 and 9999.');
+      return;
+    }
+    const mode = yearDialog.mode;
+    setYearBusy(true);
+    setYearError('');
+    try {
+      if (mode === 'create') {
+        await api('/documents/archive/years', { method: 'POST', body: JSON.stringify({ year }) });
+        showFeedback('success', `Archive year ${year} was created. It has no months until documents are filed under it.`);
+      } else {
+        await api(`/documents/archive/years/${year}`, { method: 'DELETE' });
+        showFeedback('success', `Empty archive year ${year} was deleted.`);
+        if (Number(selectedYear) === year) {
+          setSelectedYear(null);
+          setSelectedMonth(null);
+          setSelectedDay(null);
+        }
+      }
+      setYearDialog(null);
+      await loadYears();
+    } catch (exception) {
+      const message = exception.message || `The archive year could not be ${mode === 'create' ? 'created' : 'deleted'}.`;
+      setYearError(message);
+      showFeedback('error', message);
+    } finally {
+      setYearBusy(false);
     }
   }
 
@@ -406,6 +544,42 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     ? <SelectionBar selected={selectedDocuments} onClear={() => setSelectedDocuments(new Map())}
       onShare={() => setShareOpen(true)} onRemoveMonth={removeMonth} onRemoveYear={removeYear} />
     : null;
+
+  const yearDialogNode = yearDialog ? <Modal
+    title={yearDialog.mode === 'create' ? 'Create archive year' : `Delete archive year ${yearDialog.year}`}
+    onClose={() => { if (!yearBusy) { setYearDialog(null); setYearError(''); } }}>
+    <div className="space-y-4 text-xs text-black">
+      {yearDialog.mode === 'create' ? <>
+        <p className="leading-5">
+          Register a year in the Document Archive. Months and days are created only when documents
+          actually exist for those dates.
+        </p>
+        <label className="block text-[10px] font-bold text-black">Year
+          <input type="number" min="1900" max="9999" step="1" value={yearInput}
+            onChange={(event) => setYearInput(event.target.value)} className="field mt-1 w-full" autoFocus />
+        </label>
+      </> : <>
+        <p className="leading-5">
+          Delete the empty year <strong>{yearDialog.year}</strong>? This removes only the year entry.
+          Archived documents are never deleted by this action.
+        </p>
+        <p className="border border-brand bg-white px-3 py-2 leading-5">
+          If the year contains documents, deletion is blocked until those documents are safely handled.
+        </p>
+      </>}
+      {yearError && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 font-semibold text-black">{yearError}</p>}
+      <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-3">
+        <button type="button" disabled={yearBusy} onClick={() => { setYearDialog(null); setYearError(''); }}
+          className={secondaryButtonClass('disabled:opacity-40')}>Cancel</button>
+        <button type="button" disabled={yearBusy} onClick={submitYearAction}
+          className={yearDialog.mode === 'create'
+            ? 'inline-flex items-center gap-1.5 border border-brand bg-brand px-3 py-1.5 text-[11px] font-bold text-black hover:bg-accent-tint disabled:opacity-40'
+            : 'inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover disabled:opacity-40'}>
+          {yearBusy ? 'Saving…' : yearDialog.mode === 'create' ? 'Create Year' : 'Confirm Delete'}
+        </button>
+      </div>
+    </div>
+  </Modal> : null;
 
   const detailNode = (detailLoading || detail || detailError) ? <Modal
     title={detail?.document?.reference ? `Archive document · ${detail.document.reference}` : 'Archive document'} size="xl"
@@ -483,19 +657,28 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
           <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Document control</p>
           <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">Document Archive</h1>
           <p className="mt-2 max-w-3xl text-xs leading-5 text-black">
-            Every stored business document is filed automatically under the year and month of its creation date.
-            Select a year to open its twelve monthly archives.
+            Every stored business document is filed automatically under its creation year, month and day.
+            Select a year to open the months that actually contain documents.
           </p>
         </div>
-        {sharedActions}
+        <div className="flex flex-wrap gap-2">
+          {canManageYears && <button type="button" onClick={openCreateYear}
+            className="inline-flex items-center gap-1.5 border border-brand bg-brand px-3 py-1.5 text-[11px] font-bold text-black hover:bg-accent-tint">
+            <Plus size={13} />Create Year
+          </button>}
+          {sharedActions}
+        </div>
       </header>
       {selectionNode}
       {yearsLoading ? <LoadingState label="Loading archive years…" />
         : yearsError ? <ErrorState message={yearsError} onRetry={loadYears} />
           : years.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {years.map((entry) => <YearCard key={entry.year} entry={entry} onOpen={openYear}
-              onSelectAll={canShare ? selectAllInYear : undefined} selectBusy={bulkBusy === `year-${entry.year}`} />)}
-          </div> : <EmptyState title="No archive years" description="Documents appear automatically after they are created." />}
+              onSelectAll={canShare ? selectAllInYear : undefined}
+              onDelete={canManageYears ? openDeleteYear : undefined}
+              selectBusy={bulkBusy === `year-${entry.year}`}
+              deleteBusy={yearBusy && yearDialog?.mode === 'delete' && Number(yearDialog?.year) === entry.year} />)}
+          </div> : <EmptyState title="No archive years" description="Years appear automatically when documents are created, or an Administrator can register one." />}
     </>;
   } else if (!selectedMonth) {
     content = <>
@@ -507,12 +690,17 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
         <div>
           <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Year archive</p>
           <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{selectedYear}</h1>
-          <p className="mt-2 text-xs leading-5 text-black">All twelve months of {selectedYear}. Months without documents remain visible with a zero count.</p>
+          <p className="mt-2 text-xs leading-5 text-black">Months of {selectedYear} that contain documents. Empty months are not generated.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {canShare && <button type="button" disabled={bulkBusy === `year-${selectedYear}`} onClick={() => selectAllInYear(selectedYear)}
             className={secondaryButtonClass('disabled:opacity-40')}>
             Select All in Year
+          </button>}
+          {canManageYears && <button type="button"
+            onClick={() => openDeleteYear(selectedYear)}
+            className={secondaryButtonClass()}>
+            <Trash2 size={13} />Delete Year
           </button>}
           {sharedActions}
         </div>
@@ -521,27 +709,67 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       {selectionNode}
       {monthsLoading ? <LoadingState label="Loading monthly archive…" />
         : monthsError ? <ErrorState message={monthsError} onRetry={() => setSelectedYear(selectedYear)} />
-          : <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          : months.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
             {months.map((entry) => <MonthCard key={entry.month} entry={entry} onOpen={openMonth}
               onSelectAll={canShare ? selectAllInMonth : undefined}
               selectBusy={bulkBusy === `month-${entry.year}-${entry.month}`} />)}
-          </div>}
+          </div> : <EmptyState title="No months available"
+            description={`No documents have been filed under ${selectedYear} yet. Months appear only when documents exist.`} />}
     </>;
-  } else {
+  } else if (!selectedDay) {
     content = <>
-      <button type="button" onClick={() => setSelectedMonth(null)}
+      <button type="button" onClick={() => { setSelectedMonth(null); setSelectedDay(null); }}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
         <ArrowLeft size={14} />All months of {selectedYear}
       </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Monthly archive</p>
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Daily archive</p>
           <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{periodLabel(selectedYear, monthName)}</h1>
           <p className="mt-2 text-xs leading-5 text-black">
-            {listing?.total ?? 0} document{listing?.total === 1 ? '' : 's'} created in {periodLabel(selectedYear, monthName)}.
+            Days of {periodLabel(selectedYear, monthName)} that contain documents. Empty days are not generated.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {canShare && <button type="button" disabled={bulkBusy === `month-${selectedYear}-${selectedMonth}`}
+            onClick={() => selectAllInMonth({ year: selectedYear, month: selectedMonth, name: monthName })}
+            className={secondaryButtonClass('disabled:opacity-40')}>
+            Select All in Month
+          </button>}
+          {sharedActions}
+        </div>
+      </header>
+      {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</p>}
+      {selectionNode}
+      {daysLoading ? <LoadingState label="Loading daily archive…" />
+        : daysError ? <ErrorState message={daysError} onRetry={() => setSelectedMonth(selectedMonth)} />
+          : days.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+            {days.map((entry) => <DayCard key={entry.day} entry={entry} onOpen={openDay}
+              onSelectAll={canShare ? selectAllInDay : undefined}
+              selectBusy={bulkBusy === `day-${entry.year}-${entry.month}-${entry.day}`} />)}
+          </div> : <EmptyState title="No days available"
+            description={`No documents have been filed under ${periodLabel(selectedYear, monthName)}. Days appear only when documents exist.`} />}
+    </>;
+  } else {
+    content = <>
+      <button type="button" onClick={() => setSelectedDay(null)}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
+        <ArrowLeft size={14} />All days of {periodLabel(selectedYear, monthName)}
+      </button>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Day archive</p>
+          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{dayLabel(selectedDayEntry)}</h1>
+          <p className="mt-2 text-xs leading-5 text-black">
+            {listing?.total ?? 0} document{listing?.total === 1 ? '' : 's'} created on {dayLabel(selectedDayEntry)}.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {canShare && <button type="button" disabled={bulkBusy === `day-${selectedYear}-${selectedMonth}-${selectedDay}`}
+            onClick={() => selectAllInDay(selectedDayEntry)}
+            className={secondaryButtonClass('disabled:opacity-40')}>
+            Select All in Day
+          </button>}
           {canShare && <button type="button" disabled={bulkBusy === `month-${selectedYear}-${selectedMonth}`}
             onClick={() => selectAllInMonth({ year: selectedYear, month: selectedMonth, name: monthName })}
             className={secondaryButtonClass('disabled:opacity-40')}>
@@ -588,11 +816,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
         </label>
       </div>
 
-      {listingLoading && !documentRows.length ? <LoadingState label="Loading monthly documents…" />
+      {listingLoading && !documentRows.length ? <LoadingState label="Loading documents for this day…" />
         : listingError ? <ErrorState message={listingError} onRetry={() => setFilters((current) => ({ ...current }))} />
           : <section className="overflow-hidden border border-brand bg-white">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle px-4 py-3">
-              <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">Documents created in {periodLabel(selectedYear, monthName)}</h2>
+              <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">Documents created on {dayLabel(selectedDayEntry)}</h2>
               <span className="text-[10px] font-bold text-black">{listing?.total ?? 0} result{listing?.total === 1 ? '' : 's'}</span>
             </div>
             {documentRows.length ? <TableScroll minWidth={canShare ? 1180 : 1120}>
@@ -649,7 +877,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 </tbody>
               </table>
             </TableScroll> : <EmptyState title="No documents available"
-              description={`No documents were created in ${periodLabel(selectedYear, monthName)}${filters.search || filters.category || filters.department || filters.createdBy || filters.status ? ' matching these filters' : ''}.`} />}
+              description={`No documents were created on ${dayLabel(selectedDayEntry)}${filters.search || filters.category || filters.department || filters.createdBy || filters.status ? ' matching these filters' : ''}.`} />}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-4 py-3">
               <span className="text-[10px] text-black">
                 Page {listing?.page || 1} of {totalPages}
@@ -668,6 +896,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   return <div className="space-y-5">
     {content}
     {feedbackNode}
+    {yearDialogNode}
     {detailNode}
     {shareNode}
     {sharesNode}

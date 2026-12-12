@@ -328,11 +328,7 @@ const PAGE_PERMISSIONS = {
   'Finance Dashboard': [['read', 'Payment']],
   'Payment Requests': [['read', 'Payment']],
   'All Documents': [['read', 'Payment']],
-  [DOCUMENT_ARCHIVE_PAGE]: [
-    ['read', 'Payment'], ['read', 'Inventory'], ['read', 'Invoice'],
-    ['read', 'Requisition', 'own'], ['review', 'Requisition'],
-    ['manage', 'RFQ'], ['review', 'Quotation'], ['manage', 'PurchaseOrder']
-  ],
+  [DOCUMENT_ARCHIVE_PAGE]: [['read', 'DocumentArchive']],
   Reports: [['read', 'Payment']],
   'HOD Dashboard': [['review', 'Requisition'], ['read', 'Payment']],
   'Petty Cash Dashboard': [['read', 'Payment']],

@@ -165,6 +165,28 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-feature-access-v1')"
       );
     }
+    // Document Archive is a new independent permission. Earlier RBAC seeds have
+    // already been marked complete, so this marker-guarded migration grants the
+    // documented default (Administrator only) without touching Finance or any
+    // other role that must receive it explicitly from Access Control.
+    const [[documentArchivePermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-document-archive-permission-v1'"
+    );
+    if (!documentArchivePermissionSeed) {
+      for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
+        if (!actionSlugs.includes('read_document_archive')) continue;
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p
+             ON p.action_slug = 'read_document_archive'
+           WHERE r.slug = ?`,
+          [roleSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-document-archive-permission-v1')"
+      );
+    }
     const [[procurementRequestAccessSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-procurement-request-access-v1'"
     );

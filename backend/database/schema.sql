@@ -942,6 +942,15 @@ CREATE TABLE IF NOT EXISTS payment_documents (
   INDEX idx_payment_doc_request (payment_request_id, document_type)
 );
 
+-- A year can be registered before it contains documents. Months and days are
+-- derived from actual document dates, never stored as empty rows.
+CREATE TABLE IF NOT EXISTS document_archive_years (
+  year SMALLINT UNSIGNED NOT NULL PRIMARY KEY,
+  created_by INT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_document_archive_year_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
 -- Sharing keeps document references and a small display snapshot only. The
 -- original document and its file remain in its own source table.
 CREATE TABLE IF NOT EXISTS document_shares (
