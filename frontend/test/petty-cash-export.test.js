@@ -12,7 +12,7 @@ test('Petty Cash payment records can be downloaded as PDF or Excel', () => {
   assert.ok(workspace.includes('<DownloadButton type="pettyCashInstruction" id={detail.id} format="xlsx" label="Download Excel" />'));
 });
 
-test('the Petty Cash export covers the request, its items and the full activity trail', () => {
+test('the Petty Cash export shows the item details and when the payment was confirmed', () => {
   const definition = exportsService.slice(
     exportsService.indexOf('  pettyCashInstruction: {'),
     exportsService.indexOf('  storeRequest: {')
@@ -20,6 +20,9 @@ test('the Petty Cash export covers the request, its items and the full activity 
   assert.ok(definition.includes("roles: ['admin', 'finance', 'petty_cash']"));
   assert.ok(definition.includes('${REQUISITION_DISPLAY_SQL}'));
   assert.ok(definition.includes('FROM requisition_items ri'));
-  assert.ok(definition.includes('WHERE pa.instruction_id = i.id OR pa.payment_request_id = i.payment_request_id'));
+  assert.ok(definition.includes('AS confirmedAt'));
+  assert.ok(!definition.includes('activitySql'));
+  assert.ok(exportsService.includes('confirmedAt: localDateTime(row.confirmedAt)'));
+  assert.ok(exportsService.includes("confirmedAt: 'Payment confirmed on'"));
   assert.ok(exportsService.includes("Number(row.assignedToId) !== Number(user.id)"));
 });
