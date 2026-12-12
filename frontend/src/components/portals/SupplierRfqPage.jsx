@@ -114,21 +114,23 @@ export default function SupplierRfqPage({ token }) {
         />
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-black">View RFQ & Submit Quotation</p>
-              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">RFQ {rfq.reference}</h1>
-              <p className="mt-1 text-sm text-black">{rfq.title || 'Procurement request'}</p>
-            </div>
-            <div className="rounded-lg bg-slate-50 px-4 py-3 text-right text-xs">
-              <div className="font-bold text-black">RFQ date</div>
+            <div className="rounded-lg bg-slate-50 px-4 py-3 text-left text-xs">
+              {rfq.supplier.company && <div className="display-font text-2xl font-extrabold text-emerald-700">{rfq.supplier.company}</div>}
+              <div className={`${rfq.supplier.company ? 'mt-1' : ''} text-sm font-bold text-black`}>Invited supplier: {rfq.supplier.name}</div>
+              <div className="mt-3 font-bold text-black">RFQ date</div>
               <div className="mt-1 text-black">{dateTimeLabel(rfq.createdAt)}</div>
               <div className="mt-2 font-bold text-black">Submission deadline</div>
               <div className="mt-1 text-base font-extrabold text-black">{dateTimeLabel(rfq.dueDate)}</div>
               <div className="mt-2 text-black">Purchasing organization contact</div>
               <div className="mt-1 font-bold text-black">{rfq.senderName || 'Procurement Office'}</div>
-              <div className="mt-2 text-black">Invited supplier: {rfq.supplier.name}{rfq.supplier.company ? ` · ${rfq.supplier.company}` : ''}</div>
+            </div>
+            <div className="text-right">
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black">View RFQ & Submit Quotation</p>
+              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">RFQ {rfq.reference}</h1>
+              <p className="mt-1 text-sm text-black">{rfq.title || 'Procurement request'}</p>
             </div>
           </div>
+
           {rfq.message && <div className="mt-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-5 shadow-sm">
             <strong className="block text-sm font-extrabold uppercase tracking-wide text-black">Message from Procurement</strong>
             <p className="mt-2 whitespace-pre-wrap text-base font-bold leading-relaxed text-black">{rfq.message}</p>
