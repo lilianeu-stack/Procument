@@ -613,7 +613,7 @@ export async function createMessage(user, payload, connection = pool) {
          WHERE hda.user_id = ? AND hda.department_id = requisitions.department_id))`;
       params = [requisitionId, departmentId, user.id];
     } else {
-      where = "id = ? AND hod_destination = 'Finance' AND finance_forwarded_at IS NOT NULL";
+      where = "id = ? AND finance_forwarded_at IS NOT NULL";
       params = [requisitionId];
     }
     const [requests] = await connection.execute(
@@ -689,7 +689,7 @@ export async function createMessage(user, payload, connection = pool) {
         );
         return assignments.length > 0;
       }
-      if (person.role === 'finance') return request.hodDestination === 'Finance' && Boolean(request.financeForwardedAt);
+      if (person.role === 'finance') return Boolean(request.financeForwardedAt);
       return false;
     };
     if (!participant || !(await canView(user)) || !(await canView({ id: participant.id, role: participant.role }))) {

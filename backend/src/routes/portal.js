@@ -416,7 +416,7 @@ async function loadRequisition(connection, id, req, accessRole = null) {
       params.push(...hodIds);
     }
     if (roles.has('finance')) {
-      scopes.push("(r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL)");
+      scopes.push("(r.finance_forwarded_at IS NOT NULL)");
     }
     if (scopes.length) {
       where += ` AND (${scopes.join(' OR ')})`;
@@ -2051,7 +2051,7 @@ router.get('/finance/summary', allowRoles('finance'), async (req, res, next) => 
          COALESCE(SUM(status = ?), 0) AS underReview,
          COALESCE(SUM(status = ?), 0) AS completed
        FROM requisitions
-       WHERE hod_destination = 'Finance' AND finance_forwarded_at IS NOT NULL`,
+       WHERE finance_forwarded_at IS NOT NULL`,
       [REQUISITION_STATUS.HOD_APPROVED_FINANCE, REQUISITION_STATUS.UNDER_FINANCE_REVIEW, REQUISITION_STATUS.COMPLETED]
     );
     return res.json({

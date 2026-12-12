@@ -302,7 +302,7 @@ router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, ne
           COALESCE(SUM(pr.status = 'Payment Completed'), 0) AS completed,
           COALESCE(SUM(pr.status = 'Finance Rejected'), 0) AS rejected
          FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
-        WHERE r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL`,
+        WHERE r.finance_forwarded_at IS NOT NULL`,
     );
     return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
   } catch (error) { return next(error); }
@@ -312,7 +312,7 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
   try {
     const status = text(req.query.status, 80);
     const search = text(req.query.search, 120);
-    const conditions = ["r.hod_destination = 'Finance'", 'r.finance_forwarded_at IS NOT NULL'];
+    const conditions = ['r.finance_forwarded_at IS NOT NULL'];
     const params = [];
     if (status && status.toLowerCase() !== 'all') {
       const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
@@ -627,7 +627,7 @@ router.get('/finance/documents', allowRoles(...FINANCE_ROLES), async (req, res, 
           d.name AS department, r.id AS requisitionId
        FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
        LEFT JOIN departments d ON d.id = pr.department_id
-       WHERE r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL
+       WHERE r.finance_forwarded_at IS NOT NULL
        ORDER BY pr.created_at DESC`
     );
     const [purchaseOrders] = await pool.execute(
@@ -1103,7 +1103,7 @@ router.get('/documents/:documentId', allowRoles('finance', 'petty_cash'), async 
       Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
     );
     const canReadFinanceDocument = assignedRoles.has('finance')
-      && doc.hodDestination === 'Finance' && Boolean(doc.financeForwardedAt);
+      && Boolean(doc.financeForwardedAt);
     let canReadPettyCashDocument = false;
     if (assignedRoles.has('petty_cash') && doc.instructionId && doc.instructionStatus) {
       const [assignments] = await pool.execute(

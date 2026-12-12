@@ -24,7 +24,6 @@ test('every phone entry field uses the shared ten-digit limit', () => {
     '../src/pages/ProcurementCommitteePage.jsx',
     '../src/pages/SuppliersPage.jsx',
     '../src/components/portals/PortalProfile.jsx',
-    '../src/components/portals/ProcurementDocumentView.jsx',
     '../src/components/portals/SettingsPage.jsx'
   ];
   for (const path of files) {

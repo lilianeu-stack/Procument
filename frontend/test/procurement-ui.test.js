@@ -692,43 +692,46 @@ test('forwarded request can send requested items to another user', () => {
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
   const app = source('../src/App.jsx');
 
+  const api = source('../../backend/src/routes/api.js');
+  const payments = source('../../backend/src/routes/payments.js');
+
   assert.match(documentView, /const \[sendOpen, setSendOpen\] = useState\(false\)/);
   assert.match(documentView, /function openSendModal\(\)/);
-  assert.match(documentView, /function sendToAnotherUser\(event\)/);
-  assert.match(documentView, /<Send size=\{14\} \/>Send to another user \(Peticash\)/);
-  assert.match(documentView, /<Modal title="Send requested items to another user"/);
-  assert.match(documentView, /portalApi\.sendRequisitionEmail\(id, \{/);
-  assert.match(documentView, /to: recipientEmail/);
-  assert.match(documentView, /recipientPhone: recipientPhone\.trim\(\)/);
-  assert.match(documentView, /senderName: senderName\.trim\(\)/);
-  assert.match(documentView, /senderSignature/);
-  assert.match(documentView, /<SignatureUpload/);
-  assert.match(documentView, /Your name \*/);
-  assert.match(documentView, /message: senderNote\.trim\(\)/);
-  assert.match(documentView, /!senderName\.trim\(\) \|\| !senderSignature/);
-  assert.match(documentView, /\{busy \? 'Sending…' : 'Send by email'\}/);
+  assert.match(documentView, /async function sendToFinance\(event\)/);
+  assert.match(documentView, /<Send size=\{14\} \/>Send to Finance/);
+  assert.match(documentView, /<Modal title="Send request to Finance"/);
+  assert.match(documentView, /portalApi\.sendReceivedRequestToFinance\(id, \{/);
+  assert.match(documentView, /amount: financeAmount\.trim\(\)/);
+  assert.match(documentView, /comments: financeComment\.trim\(\)/);
+  assert.match(documentView, /\{busy \? 'Sending…' : 'Send to Finance'\}/);
+  assert.doesNotMatch(documentView, /Peticash|sendRequisitionEmail|SignatureUpload/);
 
-  const modalStart = documentView.indexOf('<Modal title="Send requested items to another user"');
+  const modalStart = documentView.indexOf('<Modal title="Send request to Finance"');
   const modal = documentView.slice(modalStart, documentView.indexOf('</Modal>', modalStart));
   const itemsAt = modal.indexOf('<Section title={`Requested items');
-  const nameAt = modal.indexOf('Your name *');
-  const messageAt = modal.indexOf('Message to recipient (optional)');
-  assert.ok(itemsAt > -1 && nameAt > itemsAt && messageAt > nameAt,
-    'name, signature and message must appear below the requested items table');
+  const amountAt = modal.indexOf('Amount to pay (RWF)');
+  const commentAt = modal.indexOf('Comment to Finance (optional)');
+  assert.ok(itemsAt > -1 && amountAt > itemsAt && commentAt > amountAt,
+    'amount and comment must appear below the requested items table');
 
   assert.match(documentView, /<Link2 size=\{14\} \/>Response links/);
-  assert.match(app, /sendRequisitionEmail: \(id, payload\) => api\(`\/email\/requisitions\/\$\{id\}\/send`, \{ method: 'POST', body: JSON\.stringify\(payload\) \}\)/);
+  assert.match(app, /sendReceivedRequestToFinance: \(id, payload\) => post\(`\/procurement\/received-requests\/\$\{id\}\/send-to-finance`, payload\)/);
+  assert.match(api, /router\.post\('\/procurement\/received-requests\/:id\/send-to-finance', allowRoles\(\.\.\.procurementRoles\)/);
+  assert.match(api, /'Procurement sent a request to Finance'/);
+  assert.match(api, /This request has already been sent to Finance\./);
+  // Finance sees everything forwarded to it, whether by the HOD or by Procurement.
+  assert.match(payments, /const conditions = \['r\.finance_forwarded_at IS NOT NULL'\];/);
 });
 
-test('completed requests disable procurement processing and sending to another user', () => {
+test('completed requests disable procurement processing and sending to Finance', () => {
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
 
   assert.match(documentView, /import \{ normalizeStatus \} from '\.\.\/\.\.\/utils\/status\.js'/);
   assert.match(documentView, /const requestCompleted = normalizeStatus\(request\?\.status\) === 'Completed'/);
   assert.match(documentView, /function continueProcessing\(\) \{\s*if \(requestCompleted\) return;/);
   assert.match(documentView, /function openSendModal\(\) \{\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /async function sendToAnotherUser\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /disabled=\{busy \|\| requestCompleted\}[\s\S]*?<Send size=\{14\} \/>Send to another user \(Peticash\)/);
+  assert.match(documentView, /async function sendToFinance\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);
+  assert.match(documentView, /disabled=\{busy \|\| requestCompleted\}[\s\S]*?<Send size=\{14\} \/>Send to Finance/);
   assert.match(documentView, /disabled=\{requestCompleted\}[\s\S]*?<FileCheck2 size=\{14\} \/>Continue Procurement Processing/);
   assert.equal(documentView.split("title={requestCompleted ? 'This request is completed.' : undefined}").length - 1, 2);
 });
@@ -792,7 +795,6 @@ test('all signature uploads require removal before a replacement', () => {
   const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
   const receipts = source('../src/components/ui/SupplierGRNForm.jsx');
   const rfqs = source('../src/pages/RfqsPage.jsx');
-  const procurementRequest = source('../src/components/portals/ProcurementDocumentView.jsx');
   const publicApproval = source('../src/components/portals/PurchaseOrderApprovalPage.jsx');
 
   assert.match(upload, /!value && <button/);
@@ -803,7 +805,7 @@ test('all signature uploads require removal before a replacement', () => {
   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
   assert.doesNotMatch(upload, /ml-auto/);
-  for (const [name, source] of Object.entries({ purchaseOrders, receipts, rfqs, procurementRequest, publicApproval })) {
+  for (const [name, source] of Object.entries({ purchaseOrders, receipts, rfqs, publicApproval })) {
     assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
   }
 });

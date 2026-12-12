@@ -718,6 +718,7 @@ export default function App() {
       getReceivedRequestStats: () => api('/procurement/received-requests/stats'),
       getReceivedRequest: (id) => api(`/procurement/received-requests/${id}`),
       reviewReceivedRequest: (id) => post(`/procurement/received-requests/${id}/review`),
+      sendReceivedRequestToFinance: (id, payload) => post(`/procurement/received-requests/${id}/send-to-finance`, payload),
       sendEmail: (payload) => api('/email/send', { method: 'POST', body: JSON.stringify(payload) }),
       sendRequisitionEmail: (id, payload) => api(`/email/requisitions/${id}/send`, { method: 'POST', body: JSON.stringify(payload) }),
       getRequisitionForms: (id) => api(`/email/requisitions/${id}/forms`),

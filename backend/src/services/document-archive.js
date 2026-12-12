@@ -168,7 +168,7 @@ function paymentRequestScope(user) {
   const assigned = rolesOf(user);
   if (assigned.has('admin')) return all();
   if (assigned.has('finance')) {
-    return { sql: "(r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL)", params: [] };
+    return { sql: "(r.finance_forwarded_at IS NOT NULL)", params: [] };
   }
   if (assigned.has('approver')) {
     const department = hodDepartmentScope(user, 'pr.department_id');

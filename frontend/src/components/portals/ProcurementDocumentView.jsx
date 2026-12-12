@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Copy, FileCheck2, FileText, Link2, RefreshCw, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
-import SignatureUpload from '../ui/SignatureUpload.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
@@ -14,7 +13,6 @@ import { requestTypeLabel } from '../../utils/requestType.js';
 import { normalizeStatus } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
-import { limitPhoneInput, phoneInputProps } from '../../utils/phone.js';
 
 function hasValue(value) {
   return value !== null && value !== undefined && String(value).trim() !== '';
@@ -37,11 +35,8 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
-  const [recipientEmail, setRecipientEmail] = useState('');
-  const [recipientPhone, setRecipientPhone] = useState('');
-  const [senderName, setSenderName] = useState('');
-  const [senderSignature, setSenderSignature] = useState(null);
-  const [senderNote, setSenderNote] = useState('');
+  const [financeAmount, setFinanceAmount] = useState('');
+  const [financeComment, setFinanceComment] = useState('');
   const [sendError, setSendError] = useState('');
   const [linksOpen, setLinksOpen] = useState(false);
   const [sentForms, setSentForms] = useState([]);
@@ -92,11 +87,8 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
 
   function openSendModal() {
     if (requestCompleted) return;
-    setRecipientEmail('');
-    setRecipientPhone('');
-    setSenderName('');
-    setSenderSignature(null);
-    setSenderNote('');
+    setFinanceAmount('');
+    setFinanceComment('');
     setSendError('');
     setSendOpen(true);
   }
@@ -141,23 +133,20 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
     } finally { setLinkBusy(false); }
   }
 
-  async function sendToAnotherUser(event) {
+  async function sendToFinance(event) {
     event.preventDefault();
     if (requestCompleted) return;
     setBusy(true); setSendError(''); setNotice('');
     try {
-      const result = await portalApi.sendRequisitionEmail(id, {
-        to: recipientEmail,
-        recipientPhone: recipientPhone.trim(),
-        senderName: senderName.trim(),
-        senderSignature,
-        message: senderNote.trim()
+      const result = await portalApi.sendReceivedRequestToFinance(id, {
+        amount: financeAmount.trim(),
+        comments: financeComment.trim()
       });
-      setNotice(result.message || 'Request sent successfully.');
+      setNotice(result.message || 'Request sent to Finance.');
       setSendOpen(false);
       await load();
     } catch (exception) {
-      setSendError(exception.message || 'The request could not be sent.');
+      setSendError(exception.message || 'The request could not be sent to Finance.');
     } finally { setBusy(false); }
   }
 
@@ -190,7 +179,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         <button type="button" onClick={openSendModal} disabled={busy || requestCompleted}
           title={requestCompleted ? 'This request is completed.' : undefined}
           className={secondaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
-          <Send size={14} />Send to another user (Peticash)
+          <Send size={14} />Send to Finance
         </button>
         <button type="button" onClick={openLinksModal} disabled={busy} className={secondaryButtonClass('disabled:opacity-50')}>
           <Link2 size={14} />Response links
@@ -273,22 +262,12 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
       </section>
     </div>
 
-    {sendOpen && <Modal title="Send requested items to another user" size="lg" onClose={() => !busy && setSendOpen(false)}>
-      <form onSubmit={sendToAnotherUser} className="space-y-5">
+    {sendOpen && <Modal title="Send request to Finance" size="lg" onClose={() => !busy && setSendOpen(false)}>
+      <form onSubmit={sendToFinance} className="space-y-5">
         {sendError && <p role="alert" className="rounded-lg border border-brand bg-white px-3 py-2 text-xs text-black">{sendError}</p>}
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="block text-xs font-bold">
-            Email address *
-            <input type="email" required value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)}
-              placeholder="recipient@example.com" className="field" />
-          </label>
-          <label className="block text-xs font-bold">
-            Phone number
-            <input {...phoneInputProps} value={recipientPhone}
-              onChange={(event) => setRecipientPhone(limitPhoneInput(event.target.value))}
-              placeholder="Phone number" className="field" />
-          </label>
-        </div>
+        <p className="text-xs text-black">
+          Finance will receive {displayReference} in its Payment Requests queue, review it and choose the payment method.
+        </p>
         <Section title={`Requested items (${items.length})`} icon={FileText}>
           {items.length ? <TableScroll minWidth={700}>
             <table className="w-full text-left text-xs">
@@ -307,37 +286,25 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
             </table>
           </TableScroll> : <EmptyState title="No items recorded" />}
         </Section>
-
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-xs font-bold">
-            Your name *
-            <input required maxLength={150} value={senderName} onChange={(event) => setSenderName(event.target.value)}
-              placeholder="Name of sender" className="field" />
+            Amount to pay (RWF)
+            <input type="number" min="0" step="0.01" value={financeAmount} onChange={(event) => setFinanceAmount(event.target.value)}
+              placeholder="Leave empty for Finance to fill in" className="field" />
           </label>
-          <SignatureUpload
-            label="Sender signature"
-            value={senderSignature}
-            onChange={setSenderSignature}
-            disabled={busy}
-          />
         </div>
         <label className="block text-xs font-bold">
-          Message to recipient (optional)
-          <textarea rows="3" maxLength={2000} value={senderNote} onChange={(event) => setSenderNote(event.target.value)}
-            placeholder="Add a short note, for example: Please confirm the quantities and comment if anything needs changing."
+          Comment to Finance (optional)
+          <textarea rows="3" maxLength={3000} value={financeComment} onChange={(event) => setFinanceComment(event.target.value)}
+            placeholder="Add a short note for the Finance officer, for example the supplier or quotation to pay."
             className="field h-auto py-2" />
         </label>
-
-        <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black">
-          The recipient will receive this as a table with quantities, your name, your signature and a private response link.
-        </div>
-
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" disabled={busy} onClick={() => setSendOpen(false)} className={secondaryButtonClass('disabled:opacity-50')}>
             Cancel
           </button>
-          <button type="submit" disabled={busy || !recipientEmail.trim() || !senderName.trim() || !senderSignature} className={primaryButtonClass()}>
-            <Send size={14} />{busy ? 'Sending…' : 'Send by email'}
+          <button type="submit" disabled={busy} className={primaryButtonClass('disabled:opacity-50')}>
+            <Send size={14} />{busy ? 'Sending…' : 'Send to Finance'}
           </button>
         </div>
       </form>
