@@ -343,6 +343,7 @@ test('legacy Requester navigation uses the merged Supervisor links without a cre
   assert.equal(ROLE_NAVIGATION.requestor, undefined);
   assert.ok(supervisorLinks.includes('My Procurement Requests'));
   assert.equal(supervisorLinks.includes('Create Purchase Request'), false);
+  assert.ok(supervisorLinks.includes('Document Archive'));
   assert.ok(!REQUESTER_PAGES.includes(PROFILE_PAGE));
   const sidebarFrame = readFileSync(new URL('../src/components/portals/PortalSidebarFrame.jsx', import.meta.url), 'utf8');
   assert.match(sidebarFrame, /roleNavigationGroupsForUser\(user\)/);
@@ -396,12 +397,13 @@ test('public committee decision links remain outside the staff portals', () => {
   assert.equal(tokenPathRoute.query.token, token);
 });
 
-test('Stock Keepers have a dedicated inventory workspace with all eleven pages', () => {
+test('Stock Keepers have a dedicated inventory workspace with all twelve pages', () => {
   assert.equal(portalForRole('storekeeper'), 'stockkeeper');
   assert.equal(defaultPageForPortal('stockkeeper'), 'Dashboard');
   assert.deepEqual(STOCKKEEPER_PAGES, [
     'Dashboard', 'Requests from Supervisors', 'Stock Overview', 'Stock In',
-    'Stock Out', 'Display before delivery', 'Bin Card', 'Inventory Reports', 'Messages', 'Notifications', PROFILE_PAGE
+    'Stock Out', 'Display before delivery', 'Bin Card', 'Inventory Reports', 'Messages', 'Notifications',
+    'Document Archive', PROFILE_PAGE
   ]);
   for (const page of STOCKKEEPER_PAGES) {
     assert.equal(canAccessPage('storekeeper', page), true, `Stock Keeper should see ${page}`);
@@ -439,7 +441,7 @@ test('Finance sidebar contains only the four approved pages in order', () => {
   assert.doesNotMatch(finance.links.map(({ name }) => name).join(' '), /Messages|Notifications|Profile/);
 });
 
-test('HOD sidebar contains only the six approved pages under Department Workspace', () => {
+test('HOD sidebar contains only the seven approved pages under Department Workspace', () => {
   const hod = ROLE_NAVIGATION.approver[0];
   assert.deepEqual(HOD_PAGES, [
     'HOD Dashboard',
@@ -447,6 +449,7 @@ test('HOD sidebar contains only the six approved pages under Department Workspac
     'Payment Requests',
     'Messages',
     'Notifications',
+    'Document Archive',
     PROFILE_PAGE
   ]);
   assert.equal(hod.section, 'DEPARTMENT WORKSPACE');
@@ -548,8 +551,8 @@ test('each portal sidebar has one Profile link and Administrator has no Settings
   const finance = read('../src/components/portals/FinanceSidebar.jsx');
   const hod = read('../src/components/portals/HODSidebar.jsx');
   const pettyCash = read('../src/components/portals/PettyCashSidebar.jsx');
-  assert.match(stockkeeper, /Profile: UserRound/);
-  assert.match(supervisor, /PROFILE_PAGE/);
+  assert.match(stockkeeper, /roleNavigationGroupsForUser/);
+  assert.match(supervisor, /roleNavigationGroupsForUser/);
   assert.doesNotMatch(supervisor, /Create Purchase Request/);
   assert.match(hod, /roleNavigationGroupsForUser/);
   assert.match(pettyCash, /roleNavigationGroupsForUser/);

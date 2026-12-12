@@ -10,12 +10,10 @@
   --pims-surface: #FFFFFF;
   --pims-ink: var(--text-primary);
 
-  /* Neutral border scale. A future dark theme only needs to override the RGB
-     channel token; every default border and divider resolves through it. */
-  --pims-border-rgb: 0 0 0;
-  --pims-border-subtle: rgb(var(--pims-border-rgb) / 0.08);
-  --pims-border: rgb(var(--pims-border-rgb) / 0.12);
-  --pims-border-strong: rgb(var(--pims-border-rgb) / 0.2);
+  /* Shared line color used by borders, dividers, and table rules. */
+  --pims-border-subtle: #C8E6C9;
+  --pims-border: #C8E6C9;
+  --pims-border-strong: #C8E6C9;
   --pims-hover: rgba(0, 0, 0, 0.04);
   --pims-disabled-surface: rgba(0, 0, 0, 0.06);
 
@@ -28,7 +26,7 @@
   --pims-interaction-row-tint: rgb(var(--pims-interaction-green-rgb) / 0.07);
   --pims-interaction-row-solid: #F6FAF2;
   --pims-interaction-field-tint: rgb(var(--pims-interaction-green-rgb) / 0.06);
-  --pims-interaction-border: rgb(var(--pims-interaction-green-rgb) / 0.55);
+  --pims-interaction-border: #C8E6C9;
   --pims-interaction-focus: rgb(var(--pims-interaction-green-rgb) / 0.85);
   --pims-interaction-ring: rgb(var(--pims-interaction-green-rgb) / 0.28);
 
@@ -38,7 +36,7 @@
   --pims-document-teal: #123D3A;
   --pims-document-navy: #172A39;
   --pims-document-muted: #475569;
-  --pims-document-rule: #CFD0D1;
+  --pims-document-rule: #C8E6C9;
   --pims-document-stripe: #F8FAFC;
   --pims-document-stripe-strong: #F1F5F9;
 
@@ -407,6 +405,58 @@ label:hover:where(:has(input, select, textarea), [class*='hover:bg-'], [class*='
 .official-po-signature-line .official-signature-line { border-bottom: 1px solid var(--pims-document-rule); }
 .official-po-signature-date { font-size: 8pt; color: var(--pims-document-muted); }
 
+/* ---------------------------------------------------------------------------
+   Modern Corporate Business Document template (shared primitives).
+   These classes are used by every official document type — requests,
+   requisitions, purchase orders, RFQs, quotations, GRNs, stock movements, bin
+   cards, petty cash, payment/approval records and document bundles.
+   --------------------------------------------------------------------------- */
+.business-document { display: flow-root; }
+
+.official-title-block { margin: 0 0 18px; text-align: center; }
+.official-title { margin: 0; }
+.official-subtitle { margin: 6px 0 0; font-size: 9pt; font-weight: 600; letter-spacing: .04em; color: var(--pims-document-muted); text-align: center; }
+
+.official-info-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 14mm; margin-bottom: 14px; }
+.official-info-grid .official-field { grid-template-columns: 42mm 1fr; border-bottom: 1px solid var(--pims-border); }
+.official-field-wide { grid-column: 1 / -1; }
+.official-info-grid .official-field-wide { grid-template-columns: 42mm 1fr; }
+
+.official-section { margin-top: 16px; }
+.official-section-title { margin: 0 0 8px; padding: 0 0 4px; border-bottom: 1px solid var(--pims-document-rule); font-size: 10pt; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--pims-document-navy); }
+.official-section-body { font-size: 9.5pt; }
+.official-keep { break-inside: avoid; page-break-inside: avoid; }
+
+.official-empty { padding: 14px 8px !important; font-style: italic; font-weight: 400; color: var(--pims-document-muted); }
+
+.official-notes { margin-top: 14px; padding: 8px 10px; border: 1px solid var(--pims-border); background: var(--pims-document-stripe); }
+.official-notes .official-label { margin-bottom: 4px; }
+.official-notes p { margin: 0; white-space: pre-wrap; font-size: 9.5pt; color: var(--pims-document-navy); }
+
+.official-signature-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin-top: 20px; padding-top: 14px; border-top: 2px solid var(--pims-document-teal); break-inside: avoid; page-break-inside: avoid; }
+.official-signature-block { display: flex; min-height: 92px; flex-direction: column; gap: 3px; padding: 8px 10px; border-left: 3px solid var(--pims-document-teal); background: var(--pims-document-stripe); }
+.official-signature-role { font-size: 8.5pt; font-weight: 800; color: var(--pims-document-navy); }
+.official-signature-image { display: flex; min-height: 44px; align-items: flex-end; }
+.official-signature-image img { max-height: 44px; max-width: 100%; object-fit: contain; object-position: left bottom; }
+.official-signature-rule { display: block; border-bottom: 1px solid var(--pims-document-rule); height: 1px; }
+.official-signature-name { font-size: 9pt; font-weight: 700; color: var(--pims-document-navy); }
+.official-signature-meta { font-size: 8pt; color: var(--pims-document-muted); }
+
+.official-footer { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: 22px; padding-top: 8px; border-top: 1px solid var(--pims-document-rule); font-size: 8pt; color: var(--pims-document-muted); break-inside: avoid; page-break-inside: avoid; }
+.official-footer strong { display: block; font-size: 8.5pt; color: var(--pims-document-navy); }
+.official-footer span { display: block; }
+.official-footer-meta { text-align: right; }
+
+/* Document bundle: several related documents in one printed procurement file. */
+.document-bundle { display: flex; flex-direction: column; gap: 0; }
+.document-bundle-item { break-before: page; page-break-before: always; }
+.document-bundle-item:first-child { break-before: auto; page-break-before: auto; }
+.document-bundle-separator { display: none; }
+
+/* Landscape documents (wide evaluation/quote tables). */
+.official-landscape { page: landscape-page; }
+@page landscape-page { size: A4 landscape; margin: 12mm 12mm; }
+
 @media print {
   /* When an official form modal is open, only its print copy reaches the PDF. */
   body:has(.official-print-root) > :not(.official-print-root) { display: none !important; }
@@ -422,8 +472,16 @@ label:hover:where(:has(input, select, textarea), [class*='hover:bg-'], [class*='
   body:has(.official-print-root) { background: var(--pims-document-page) !important; }
   .official-print-root { padding: 8mm; background: var(--pims-document-page); }
   .official-document th, .official-document td { border: 1px solid var(--pims-document-rule); }
-  .official-document tr, .official-document .official-purpose, .official-document .official-approval-grid > div { break-inside: avoid; page-break-inside: avoid; }
-  .official-title { break-after: avoid; page-break-after: avoid; }
+  .official-document tr, .official-document .official-purpose, .official-document .official-approval-grid > div,
+  .official-document .official-info-grid .official-field, .official-document .official-signature-block,
+  .official-document .official-notes, .official-document .official-footer { break-inside: avoid; page-break-inside: avoid; }
+  .official-title, .official-section-title { break-after: avoid; page-break-after: avoid; }
+  .official-table thead { display: table-header-group; }
+  .official-table tr { break-inside: avoid; page-break-inside: avoid; }
+  .document-bundle-item { break-before: page; page-break-before: always; }
+  .document-bundle-item:first-child { break-before: auto; page-break-before: auto; }
+  .official-print-root .official-notes, .official-print-root .official-signature-block { background: var(--pims-document-stripe) !important; }
+  .official-print-root + .official-print-root { break-before: page; page-break-before: always; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -530,4 +588,11 @@ input::placeholder, textarea::placeholder {
 #root [role='button'] .pims-notification-unread-label {
   color: var(--pims-reference) !important;
   -webkit-text-fill-color: var(--pims-reference) !important;
+}
+
+/* Keep every UI border and separator on the shared line-color token. */
+*:not(.login-shell):not(.login-shell *),
+*:not(.login-shell):not(.login-shell *)::before,
+*:not(.login-shell):not(.login-shell *)::after {
+  border-color: #C8E6C9 !important;
 }

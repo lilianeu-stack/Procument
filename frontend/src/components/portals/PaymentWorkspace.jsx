@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
+import Modal from '../ui/Modal.jsx';
+import PrintButton from '../ui/PrintButton.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
+import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
 import { canAccessPage } from '../../utils/access.js';
 import { EmptyState, ErrorState, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
@@ -114,6 +117,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [preview, setPreview] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const [officialOpen, setOfficialOpen] = useState(false);
   const [loadingDocumentId, setLoadingDocumentId] = useState('');
   const submissionKey = useRef(idempotencyKey());
   const previewFrame = useRef(null);
@@ -546,6 +550,49 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const remaining = Math.max(0, authorized - paid);
   const isPartial = detail.instructionStatus === 'Partially Paid'
     || detail.paymentStatus === 'Partially Paid' || detail.status === 'Partially Paid';
+  const officialReference = detailKind === 'petty'
+    ? detail.instructionReference : detail.reference;
+  const officialDocument = buildRecordDocument({
+    type: detailKind === 'petty' ? 'pettyCash' : 'payment',
+    record: {
+      reference: officialReference,
+      displayReference: detail.originalDocumentRef || detail.requisitionReference || detail.reference,
+      date: detail.forwardedAt || detail.receivedAt || detail.createdAt,
+      department: detail.department || detail.departmentName,
+      status: detail.instructionStatus || detail.status || detail.paymentStatus,
+      requester: detail.requesterName || detail.requester,
+      requesterName: detail.requesterName,
+      items: detail.items || []
+    },
+    extra: {
+      subtitle: detail.title || detail.requisitionTitle,
+      fields: [
+        { label: 'Original request', value: detail.originalDocumentRef || detail.requisitionReference || detail.reference },
+        { label: 'Document title', value: detail.title || detail.requisitionTitle },
+        { label: 'Department', value: detail.department || detail.departmentName },
+        { label: 'Requested by', value: detail.requesterName || detail.requester },
+        { label: 'Recipient', value: detail.recipientName },
+        { label: 'Finance officer', value: detail.financeName },
+        { label: 'Payment method', value: detail.paymentMethod },
+        { label: 'Purpose', value: detail.purpose || detail.justification, wide: true },
+        { label: 'Finance comments', value: detail.financeReason || detail.financeNotes, wide: true },
+        { label: 'Petty Cash remarks', value: detail.remarks, wide: true }
+      ],
+      notes: detail.purpose || detail.justification,
+      notesLabel: 'Purpose',
+      totals: [
+        { label: 'Approved amount', value: currency(authorized) },
+        { label: 'Amount disbursed', value: currency(paid) },
+        { label: 'Balance due', value: currency(remaining), strong: true }
+      ],
+      signatures: [
+        { label: 'Prepared by', name: detail.requesterName || detail.requester, date: dateLabel(detail.createdAt) },
+        { label: 'Approved by', name: detail.hodName || detail.financeName, date: dateLabel(detail.hodDecisionAt || detail.financeDecisionAt) },
+        { label: 'Paid by', name: detail.paidByName, date: dateLabel(detail.forwardedAt || detail.updatedAt) }
+      ],
+      footerNote: `Payment status: ${detail.instructionStatus || detail.status || detail.paymentStatus || 'Recorded'}`
+    }
+  });
 
   return <>
     <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
@@ -581,6 +628,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       ]} />
     </section>}
     <div className="flex flex-wrap gap-2">
+      <button type="button" onClick={() => setOfficialOpen(true)} className={secondaryButtonClass()}><FileText size={14} /> View official document</button>
       <button type="button" onClick={openMessages} className={secondaryButtonClass()}><MessageSquare size={14} /> Discuss this payment</button>
       {detailKind === 'finance' && detail.requisitionId && <button type="button" onClick={() => navigate('All Documents')} className={secondaryButtonClass()}><FileText size={14} /> All Documents</button>}
     </div>
@@ -745,6 +793,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       </li>)}</ol>
     </section>}
     </Detail>
+    {officialOpen && <Modal title={`Official document · ${officialReference || ''}`} size="xl" onClose={() => setOfficialOpen(false)}>
+      <div className="no-print mb-4 flex flex-wrap justify-end gap-2">
+        <PrintButton label="Print document" />
+      </div>
+      <RecordDocument document={officialDocument} />
+    </Modal>}
     {preview && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-3 sm:p-6">
       <section role="dialog" aria-modal="true" aria-labelledby="payment-document-preview-title"
         className="flex max-h-[95vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-brand bg-white shadow-xl">

@@ -24,6 +24,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     requiredBy: ''
   });
   const [items, setItems] = useState([emptyItem()]);
+  const [destination, setDestination] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [department, setDepartment] = useState(user.department || user.departmentName || '');
@@ -61,6 +62,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
         }
         setEditingId(draftId);
         setDepartment(request.department || user.department || '');
+        setDestination(request.requestedDestination || '');
         const requestedDate = request.requiredBy ? toDateInputValue(request.requiredBy) : '';
         setForm({
           title: request.title || '',
@@ -92,7 +94,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   const locationMissing = !form.location.trim();
   const needsAdministrator = /no active supervisor|contact an administrator/i.test(error);
   const hasUnsavedChanges = Boolean(
-    form.title || form.justification || form.location || form.requiredBy ||
+    form.title || form.justification || form.location || form.requiredBy || destination ||
     items.some((item) => item.itemName || item.description || item.remarks || item.quantity !== '1' || item.unit !== 'unit')
   );
 
@@ -110,6 +112,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     if (!form.title.trim()) return 'A request title is required.';
     if (!form.justification.trim()) return 'A justification is required.';
     if (!form.location.trim()) return 'A location where the items are needed is required.';
+    if (!destination) return 'Choose where to send this request: Stock Keeper or Head of Department.';
     if (form.requiredBy && form.requiredBy < today) return 'Requested date cannot be in the past.';
     if (!items.length) return 'Add at least one item.';
     for (const [index, item] of items.entries()) {
@@ -131,6 +134,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       title: form.title.trim(),
       justification: form.justification.trim(),
       location: form.location.trim(),
+      destination: destination || undefined,
       requiredBy: form.requiredBy || undefined,
       items: items.filter((item) => item.itemName.trim()).map((item) => ({
         ...(item.id ? { id: Number(item.id) } : {}),
@@ -161,7 +165,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       if (editingId) {
         // Draft edits use PATCH so the reference, status and history are kept.
         result = await portalApi.updateRequesterRequest(editingId, { ...payload, action: 'draft' });
-        if (action === 'submit') result = await portalApi.submitRequesterRequest(editingId, {});
+        if (action === 'submit') result = await portalApi.submitRequesterRequest(editingId, { destination: destination || undefined });
       } else {
         result = await portalApi.createRequesterRequest(payload);
       }
@@ -232,9 +236,42 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
               setForm({ ...form, requiredBy: value });
             }} className="field" />
           </label>
-          <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black sm:col-span-1">
+
+          <fieldset className="sm:col-span-2">
+            <legend className="text-xs font-bold">Send this request to *</legend>
+            <p className="mt-1 text-[10px] font-normal leading-4 text-black">
+              Choose one recipient. The request is delivered only to the portal you select.
+            </p>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              {[
+                {
+                  value: 'Stock Keeper',
+                  title: 'Send to Stock Keeper',
+                  description: 'The Stock Keeper verifies availability and accepts or rejects the request. It is not forwarded to the Head of Department.'
+                },
+                {
+                  value: 'Head of Department',
+                  title: 'Send to Head of Department',
+                  description: 'The Head of Department reviews and approves or rejects the request. It is not sent to the Stock Keeper.'
+                }
+              ].map((option) => <label key={option.value}
+                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${destination === option.value
+                  ? 'border-brand bg-accent-tint ring-2 ring-brand' : 'border-gray-300 bg-white hover:border-brand'}`}>
+                <input type="radio" name="destination" value={option.value} required
+                  checked={destination === option.value}
+                  onChange={() => setDestination(option.value)}
+                  className="mt-1 h-4 w-4 shrink-0" />
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-black">{option.title}</span>
+                  <span className="mt-1 block text-[10px] font-normal leading-4 text-black">{option.description}</span>
+                </span>
+              </label>)}
+            </div>
+          </fieldset>
+
+          <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black sm:col-span-2">
             <Info size={14} className="mb-1 text-black" />
-            Drafts stay with you until submitted. Once submitted, the request moves to your review queue so you can forward it to the Head of Department (Approver) or the Stock Keeper.
+            Drafts stay with you until submitted. On submit, the request goes straight to the recipient you chose above — no extra routing step is required.
           </div>
         </div>
       </PageCard>
@@ -305,6 +342,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           <KeyValue label="Requesting department">{department || '—'}</KeyValue>
           <KeyValue label="Title">{form.title}</KeyValue>
           <KeyValue label="Location">{form.location}</KeyValue>
+          <KeyValue label="Send this request to">{destination || '—'}</KeyValue>
           <KeyValue label="Requested date">{dateLabel(form.requiredBy)}</KeyValue>
           <KeyValue label="Justification" className="sm:col-span-2">{form.justification}</KeyValue>
         </dl>

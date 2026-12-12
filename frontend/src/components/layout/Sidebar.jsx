@@ -7,7 +7,7 @@ import {
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
+  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser, workspacePageGroupsForUser
 } from '../../utils/access.js';
 import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
@@ -82,6 +82,10 @@ export default function Sidebar({ user, portal, page, counts = {}, open, collaps
   const navigationGroups = isMultiRole
     ? roleNavigationGroupsForUser(user)
     : [...groups, ...additionalGroups];
+  const hasArchive = navigationGroups.some((group) => group.links.some((link) => link.name === DOCUMENT_ARCHIVE_PAGE));
+  const allNavigationGroups = !hasArchive && canAccessPage(user, DOCUMENT_ARCHIVE_PAGE)
+    ? [...navigationGroups, { section: 'DOCUMENT CONTROL', links: [{ name: DOCUMENT_ARCHIVE_PAGE, icon: Archive }] }]
+    : navigationGroups;
 
   return <>
     <aside className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-brand bg-white pb-4 pt-5 shadow-dashboard transition-transform ${collapsed ? 'px-4 lg:w-20 lg:px-2' : 'px-4'} lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
@@ -94,7 +98,7 @@ export default function Sidebar({ user, portal, page, counts = {}, open, collaps
         <button type="button" className="grid h-9 w-9 place-items-center rounded-lg text-black transition-colors hover:bg-accent-tint hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus lg:hidden" onClick={onClose} aria-label="Close navigation">×</button>
       </div>
       <nav aria-label="Main navigation" className="scrollbar-hide flex-1 space-y-6 overflow-y-auto px-1">
-        {navigationGroups.map((group) => {
+        {allNavigationGroups.map((group) => {
           const links = group.links.filter(({ name }) =>
             canAccessPage(user, name)
           );

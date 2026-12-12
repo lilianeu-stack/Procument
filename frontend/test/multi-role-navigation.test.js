@@ -67,19 +67,15 @@ const approved = {
     section: 'SUPERVISOR WORKSPACE',
     portal: 'supervisor',
     links: [
-      'Supervisor Dashboard', 'Department Overview', 'My Department', 'Requesters',
-      'Procurement Requests', 'Approvals', 'Stock Overview', 'Department Messages'
+      'Supervisor Dashboard', 'Department Overview', 'My Department', 'Department Users',
+      'Procurement Requests', 'Approvals', 'My Procurement Requests', 'My Request History',
+      'Stock Overview', 'Department Messages', 'Notifications', 'Document Archive', 'Profile'
     ]
   },
   approver: {
     section: 'DEPARTMENT WORKSPACE',
     portal: 'hod',
-    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'Messages', 'Notifications', 'Profile']
-  },
-  requestor: {
-    section: 'REQUESTER',
-    portal: 'requester',
-    links: ['Requester Dashboard', 'My Procurement Requests', 'Create Purchase Request', 'My Request History']
+    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'Messages', 'Notifications', 'Document Archive', 'Profile']
   },
   finance: {
     section: 'FINANCE WORKSPACE',
@@ -104,12 +100,12 @@ const scenarios = [
   {
     name: 'REQUESTER + SUPERVISOR',
     roles: ['requestor', 'supervisor'],
-    defaultPage: 'Requester Dashboard'
+    defaultPage: 'Supervisor Dashboard'
   },
   {
     name: 'REQUESTER + SUPERVISOR + APPROVER',
     roles: ['requestor', 'supervisor', 'approver'],
-    defaultPage: 'Requester Dashboard'
+    defaultPage: 'Supervisor Dashboard'
   },
   {
     name: 'FINANCE + PETTY CASH',
@@ -123,10 +119,13 @@ for (const scenario of scenarios) {
     const user = userFor(...scenario.roles);
     assert.deepEqual(rolesForUser(user), scenario.roles);
 
-    const expectedGroups = scenario.roles.map((role) => approved[role]);
+    const navigationRoles = [...new Set(scenario.roles.map((role) =>
+      role === 'requestor' ? 'supervisor' : role
+    ))];
+    const expectedGroups = navigationRoles.map((role) => approved[role]);
     const groups = roleNavigationGroupsForUser(user);
 
-    assert.deepEqual(groups.map((group) => group.role), scenario.roles);
+    assert.deepEqual(groups.map((group) => group.role), navigationRoles);
     assert.deepEqual(groups.map((group) => group.section), expectedGroups.map((group) => group.section));
     assert.deepEqual(groups.map((group) => group.portal), expectedGroups.map((group) => group.portal));
     assert.deepEqual(
@@ -135,7 +134,7 @@ for (const scenario of scenarios) {
     );
 
     for (const group of groups) {
-      assert.ok(scenario.roles.includes(group.role), `${group.section} belongs to an assigned role`);
+      assert.ok(navigationRoles.includes(group.role), `${group.section} belongs to an assigned role`);
       assert.equal(group.links.length > 0, true, `${group.section} must not be empty`);
       assert.equal(new Set(group.links.map((link) => link.name)).size, group.links.length,
         `${group.section} must not repeat a link`);
@@ -174,7 +173,7 @@ test('a removed portal recovers to a portal the account still owns', () => {
 
   const requesterSupervisorApprover = userFor('requestor', 'supervisor', 'approver');
   assert.deepEqual(recoveryTargetForUser(requesterSupervisorApprover, 'petty-cash'), {
-    portal: 'requester', page: 'Requester Dashboard'
+    portal: 'supervisor', page: 'Supervisor Dashboard'
   });
 
   const financeAndPettyCash = userFor('finance', 'petty_cash');

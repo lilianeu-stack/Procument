@@ -288,6 +288,7 @@ function requisitionQuery(where = '') {
       r.required_by AS requiredBy, r.priority, r.status, r.status AS statusLabel,
       r.submitted_at AS submittedAt, r.created_at AS createdAt, r.forwarded_at AS forwardedAt,
       r.forwarded_by_supervisor AS forwardedBySupervisor, fwd.name AS forwardedByName,
+      r.requested_destination AS requestedDestination,
       r.routing_destination AS routingDestination, r.routing_comments AS routingComments,
       r.routed_by_supervisor AS routedBySupervisor, r.routed_at AS routedAt,
       router.name AS routedByName,
@@ -700,7 +701,7 @@ async function saveAttachments(connection, table, ownerColumn, ownerId, uploader
   }
 }
 
-async function submitRequisition(connection, requisition, req, response = '', attachments = []) {
+async function submitRequisition(connection, requisition, req, response = '', attachments = [], destination = '') {
   const resubmittable = [REQUISITION_STATUS.DRAFT, REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD];
   if (!resubmittable.includes(requisition.status)) {
     throw httpError(409, 'Only a draft, a request needing information, or a request returned by the HOD can be submitted.');
@@ -723,6 +724,19 @@ async function submitRequisition(connection, requisition, req, response = '', at
     throw httpError(400, 'Complete the title, location, and description or purpose before submitting.');
   }
 
+  // A Reviewer (Supervisor) creating a request now chooses its destination on
+  // the creation form. The selection is required for the first submission and
+  // is applied immediately so the request reaches only the chosen recipient.
+  const selfReviewed = Number(supervisor.id) === Number(req.user.id);
+  const requestedDestination = normalizeRouteDestination(destination)
+    || normalizeRouteDestination(requisition.requestedDestination);
+  if (selfReviewed && requisition.status === REQUISITION_STATUS.DRAFT && !requestedDestination) {
+    throw httpError(400, 'Choose Stock Keeper or Head of Department as the request destination.');
+  }
+  const storedDestination = normalizeRouteDestination(requisition.routingDestination);
+  const routeDestination = requestedDestination
+    || (selfReviewed ? storedDestination : null);
+
   await connection.execute(
     `UPDATE requisitions
        SET status = ?, submitted_at = NOW(), supervisor_id = ?, supervisor_decision = NULL,
@@ -739,8 +753,17 @@ async function submitRequisition(connection, requisition, req, response = '', at
   await recordActivity(connection, requisition.id, req.user.id,
     requisition.status === REQUISITION_STATUS.INFORMATION ? 'resubmitted'
       : requisition.status === REQUISITION_STATUS.RETURNED_BY_HOD ? 'resubmitted_after_hod_return' : 'submitted',
-    { supervisorId: supervisor.id, supervisorName: supervisor.name, response: response || null },
+    {
+      supervisorId: supervisor.id, supervisorName: supervisor.name, response: response || null,
+      destination: routeDestination || null
+    },
     { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING });
+
+  if (selfReviewed && routeDestination) {
+    const routed = await loadRouteRequisition(connection, requisition.id);
+    return routeRequisition(connection, routed, req, routeDestination, '');
+  }
+
   const link = `#/supervisor/Approvals?request=${requisition.id}`;
   await createNotification(connection, supervisor.id, 'New request awaiting review',
     `${requisition.displayReference || requisitionDisplayReference(requisition)} was submitted by ${req.user.name} and routed to you for review.`, link);
@@ -753,6 +776,189 @@ async function submitRequisition(connection, requisition, req, response = '', at
     status: REQUISITION_STATUS.PENDING,
     statusLabel: statusLabel(REQUISITION_STATUS.PENDING),
     message: `Request routed to ${supervisor.name}.`
+  };
+}
+
+const ROUTE_DESTINATIONS = ['Stock Keeper', 'Head of Department'];
+
+function normalizeRouteDestination(value) {
+  const destination = text(value, 30);
+  return ROUTE_DESTINATIONS.includes(destination) ? destination : null;
+}
+
+// Loads the request fields needed by the routing workflow. Submission uses this
+// after saving the request so an in-form destination choice follows exactly the
+// same delivery path as routing from the review queue.
+async function loadRouteRequisition(connection, id) {
+  const [rows] = await connection.execute(
+    `SELECT r.id, r.reference, r.status, r.department_id AS departmentId,
+        r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
+        r.supervisor_decision AS supervisorDecision,
+        r.routing_destination AS routingDestination, r.routed_by_supervisor AS routedBySupervisor,
+        r.routed_at AS routedAt, r.forwarded_by_supervisor AS forwardedBySupervisor,
+        r.forwarded_at AS forwardedAt, r.title, r.justification, r.required_by AS requiredBy,
+        r.submitted_at AS submittedAt, u.name AS requesterName, d.name AS departmentName,
+        ${REQUISITION_DISPLAY_SQL}
+       FROM requisitions r
+       JOIN users u ON u.id = r.requester_id
+       LEFT JOIN departments d ON d.id = r.department_id
+      WHERE r.id = ?`,
+    [id]
+  );
+  const requisition = rows[0];
+  if (!requisition) throw httpError(404, 'Request not found.');
+  requisition.displayReference = requisitionDisplayReference(requisition);
+  return requisition;
+}
+
+// Delivers a request to exactly one recipient. Both the review-queue routing
+// endpoint and the creation form call this helper so the behaviour, history and
+// notifications can never diverge.
+async function routeRequisition(connection, requisition, req, destination, comments = '') {
+  const departmentId = Number(requisition.departmentId);
+
+  if (destination === 'Head of Department') {
+    const hod = await activeHod(connection, departmentId);
+    if (!hod) throw httpError(409, 'No active Head of Department is assigned to this Department.');
+    const stockVerification = await loadRoutingStock(connection, requisition.id, departmentId);
+    const stockSummary = routingStockSummary(stockVerification);
+    const stockShortages = stockVerification
+      .filter((line) => line.status !== 'Available')
+      .map(routingLineProblem);
+    await connection.execute(
+      `UPDATE requisitions
+          SET status = ?, supervisor_id = ?, supervisor_decision = NULL,
+              supervisor_decision_at = NULL, supervisor_signature = NULL,
+              supervisor_notes = ?, routing_destination = 'Head of Department',
+              routing_comments = ?, routed_by_supervisor = ?, routed_at = NOW(),
+              forwarded_to_hod_by = ?, forwarded_to_hod_at = NOW(), hod_id = ?
+        WHERE id = ?`,
+      [REQUISITION_STATUS.PENDING_HOD_REVIEW, req.user.id, comments || null, comments || null,
+        req.user.id, req.user.id, hod.id, requisition.id]
+    );
+    await recordActivity(connection, requisition.id, req.user.id, 'forwarded_to_hod', {
+      destination, reference: requisition.reference, supervisorId: req.user.id,
+      supervisorName: req.user.name, department: requisition.departmentName,
+      hodId: hod.id, hodName: hod.name, comments: comments || null,
+      stockVerification: stockVerification.map((line) => ({
+        requisitionItemId: line.requisitionItemId,
+        itemId: line.itemId,
+        itemName: line.itemName,
+        quantity: line.quantity,
+        unit: line.unit || line.itemUnit || 'unit',
+        availableQuantity: line.availableQuantity,
+        status: line.status
+      })),
+      stockSummary,
+      stockShortages
+    }, { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING_HOD_REVIEW });
+    await createNotification(connection, hod.id, 'Request from Supervisor',
+      `${requisition.displayReference} from ${requisition.departmentName} was forwarded by ${req.user.name} for your review.`
+        + (stockSummary ? ` Stock check — ${stockSummary}.` : ''),
+      `#/hod/Requests%20from%20Supervisors?request=${requisition.id}`);
+    await createNotification(connection, requisition.requesterId, 'Request forwarded to Head of Department',
+      `${requisition.displayReference} was forwarded to the Head of Department by ${req.user.name}.`,
+      `#/supervisor/My%20Procurement%20Requests?request=${requisition.id}`);
+    return {
+      id: requisition.id, reference: requisition.reference, destination,
+      status: REQUISITION_STATUS.PENDING_HOD_REVIEW,
+      statusLabel: statusLabel(REQUISITION_STATUS.PENDING_HOD_REVIEW),
+      routedBySupervisor: req.user.id, routedAt: new Date().toISOString(),
+      forwardedToHodBy: req.user.id, hodId: hod.id, hodName: hod.name,
+      message: `Request forwarded to ${hod.name}, Head of Department.`
+    };
+  }
+
+  const requestItems = await snapshotRoutingStock(connection, requisition.id, departmentId);
+
+  const stockkeepers = await eligibleStockkeepers(connection, departmentId);
+  if (!stockkeepers.length) {
+    throw httpError(409, 'No active Stock Keeper is assigned to this Department or central Stores.');
+  }
+
+  const allocations = requestItems.map((item) => ({ ...item, stockQuantity: item.quantity }));
+  const storeReference = `SR-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+  const [storeResult] = await connection.execute(
+    `INSERT INTO store_requests
+      (reference, requester_id, department_id, requisition_id, purpose, status,
+       stockkeeper_decision, routed_by_supervisor, routed_at, submitted_at, approved_at, required_by)
+     VALUES (?, ?, ?, ?, ?, 'Approved', 'Pending', ?, NOW(), ?, NOW(), ?)`,
+    [
+      storeReference, requisition.requesterId, departmentId, requisition.id,
+      requisition.justification || requisition.title || requisition.reference,
+      req.user.id, requisition.submittedAt, requisition.requiredBy
+    ]
+  );
+  const storeRequestId = Number(storeResult.insertId);
+  for (const item of allocations) {
+    await connection.execute(
+      `INSERT INTO requisition_routing_lines
+        (requisition_id, requisition_item_id, item_id, destination, quantity, available_quantity)
+       VALUES (?, ?, ?, 'Stock Keeper', ?, ?)`,
+      [requisition.id, item.requisitionItemId, item.itemId, item.stockQuantity, item.availableQuantity]
+    );
+    await connection.execute(
+      `INSERT INTO store_request_items
+        (store_request_id, item_id, requisition_item_id, requested_item_name, requested_unit, quantity)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        storeRequestId, item.itemId, item.requisitionItemId, item.itemName,
+        item.unit || 'unit', item.stockQuantity
+      ]
+    );
+  }
+  for (const stockkeeper of stockkeepers) {
+    await connection.execute(
+      'INSERT INTO store_request_assignments (store_request_id, user_id) VALUES (?, ?)',
+      [storeRequestId, stockkeeper.id]
+    );
+  }
+
+  const nextStatus = REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION;
+  await connection.execute(
+    `UPDATE requisitions
+        SET status = ?, routing_destination = ?, routing_comments = ?,
+            routed_by_supervisor = ?, routed_at = NOW(), supervisor_notes = ?,
+            supervisor_decision = NULL,
+            supervisor_decision_at = NULL, supervisor_signature = NULL
+      WHERE id = ?`,
+    [nextStatus, destination, comments || null, req.user.id, comments || null, requisition.id]
+  );
+
+  await recordActivity(connection, requisition.id, req.user.id, 'routed_to_stockkeeper', {
+    destination, reference: requisition.reference, supervisorId: req.user.id,
+    supervisorName: req.user.name, department: requisition.departmentName,
+    comments: comments || null, storeRequestId,
+    assignedStockkeepers: stockkeepers.map((user) => user.id),
+    stockSnapshot: requestItems.map((line) => ({
+      requisitionItemId: line.requisitionItemId,
+      itemId: line.itemId,
+      itemName: line.itemName,
+      quantity: line.quantity,
+      unit: line.unit || line.itemUnit || 'unit',
+      availableQuantity: line.availableQuantity,
+      status: line.status
+    }))
+  }, { previousStatus: requisition.status, newStatus: nextStatus });
+  for (const stockkeeper of stockkeepers) {
+    await createNotification(connection, stockkeeper.id, 'Supervisor request received',
+      `${requisition.displayReference} from ${requisition.departmentName} (${requisition.requesterName}) was routed to you by ${req.user.name}. Physically verify the stock and respond to the Supervisor.`,
+      `#/stockkeeper/Requests%20from%20Supervisors?request=${storeRequestId}`, 'stock_routing');
+  }
+  await createNotification(connection, requisition.requesterId, 'Request sent to Stock Keeper',
+    `${requisition.displayReference} was routed to the Stock Keeper by ${req.user.name}.`,
+    `#/supervisor/My%20Procurement%20Requests?request=${requisition.id}`);
+
+  return {
+    id: requisition.id,
+    reference: requisition.reference,
+    destination,
+    storeRequestId,
+    status: nextStatus,
+    statusLabel: statusLabel(nextStatus),
+    routedBySupervisor: req.user.id,
+    routedAt: new Date().toISOString(),
+    message: `Request ${requisition.displayReference} successfully sent to Stock Keeper for stock verification.`
   };
 }
 
@@ -1016,6 +1222,7 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
     const budgetCode = text(req.body.budgetCode, 60);
     const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
     const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
+    const requestedDestination = normalizeRouteDestination(req.body.destination);
     if (action === 'submit' && (!title || !location || !justification)) {
       return res.status(400).json({ message: 'Complete the title, location, and description or purpose before submitting.' });
     }
@@ -1023,10 +1230,10 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
       const reqReference = await reference();
       const [result] = await connection.execute(
         `INSERT INTO requisitions
-          (reference, requester_id, department_id, title, location, justification, budget_code, required_by, priority, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (reference, requester_id, department_id, title, location, justification, budget_code, required_by, priority, status, requested_destination)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [reqReference, req.user.id, department.id, title || null, location || null,
-          justification, budgetCode, requiredBy, priority, REQUISITION_STATUS.DRAFT]
+          justification, budgetCode, requiredBy, priority, REQUISITION_STATUS.DRAFT, requestedDestination]
       );
       const requisitionId = Number(result.insertId);
       for (const item of items) {
@@ -1042,7 +1249,7 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
       await recordActivity(connection, requisitionId, req.user.id, 'created', { action, itemCount: items.length });
       if (action === 'submit') {
         const created = await loadRequisition(connection, requisitionId, req, 'requestor');
-        const submitted = await submitRequisition(connection, created, req);
+        const submitted = await submitRequisition(connection, created, req, '', [], text(req.body.destination, 30));
         return { status: 201, body: submitted };
       }
       await createNotification(connection, req.user.id, 'Draft saved',
@@ -1079,6 +1286,7 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
       const budgetCode = text(req.body.budgetCode, 60);
       const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
       const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
+      const requestedDestination = normalizeRouteDestination(req.body.destination);
 
       const [currentRows] = await connection.execute(
         'SELECT id FROM requisition_items WHERE requisition_id = ?',
@@ -1094,10 +1302,10 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
       await connection.execute(
         `UPDATE requisitions
             SET title = ?, location = ?, justification = ?, budget_code = ?,
-              required_by = ?, priority = ?
+              required_by = ?, priority = ?, requested_destination = COALESCE(?, requested_destination)
           WHERE id = ? AND status = ?`,
         [title || null, location || null, justification, budgetCode, requiredBy, priority,
-          id, REQUISITION_STATUS.DRAFT]
+          requestedDestination, id, REQUISITION_STATUS.DRAFT]
       );
 
       const keptIds = [];
@@ -1153,7 +1361,7 @@ router.post('/requester/requisitions/:id/submit', allowRoles('requestor', 'super
   try {
     return await transaction(async (connection) => {
       const requisition = await loadRequisition(connection, id, req, 'requestor');
-      return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments)) };
+      return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments), text(req.body.destination, 30)) };
     }, res, next);
   } catch (error) { return next(error); }
 });
@@ -1167,7 +1375,7 @@ router.post('/requester/requisitions/:id/resubmit', allowRoles('requestor', 'sup
       if (![REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD].includes(requisition.status)) {
         throw httpError(409, 'This request is not waiting for additional information.');
       }
-      return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments)) };
+      return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments), text(req.body.destination, 30)) };
     }, res, next);
   } catch (error) { return next(error); }
 });
@@ -1283,153 +1491,7 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         throw httpError(409, 'Only a request awaiting Supervisor review can be routed.');
       }
 
-      if (destination === 'Head of Department') {
-        const hod = await activeHod(connection, department.id);
-        if (!hod) throw httpError(409, 'No active Head of Department is assigned to this Department.');
-        const stockVerification = await loadRoutingStock(connection, id, department.id);
-        const stockSummary = routingStockSummary(stockVerification);
-        const stockShortages = stockVerification
-          .filter((line) => line.status !== 'Available')
-          .map(routingLineProblem);
-        await connection.execute(
-          `UPDATE requisitions
-              SET status = ?, supervisor_id = ?, supervisor_decision = NULL,
-                  supervisor_decision_at = NULL, supervisor_signature = NULL,
-                  supervisor_notes = ?, routing_destination = 'Head of Department',
-                  routing_comments = ?, routed_by_supervisor = ?, routed_at = NOW(),
-                  forwarded_to_hod_by = ?, forwarded_to_hod_at = NOW(), hod_id = ?
-            WHERE id = ?`,
-          [REQUISITION_STATUS.PENDING_HOD_REVIEW, req.user.id, comments || null, comments || null,
-            req.user.id, req.user.id, hod.id, id]
-        );
-        await recordActivity(connection, id, req.user.id, 'forwarded_to_hod', {
-          destination, reference: requisition.reference, supervisorId: req.user.id,
-          supervisorName: req.user.name, department: requisition.departmentName,
-          hodId: hod.id, hodName: hod.name, comments: comments || null,
-          stockVerification: stockVerification.map((line) => ({
-            requisitionItemId: line.requisitionItemId,
-            itemId: line.itemId,
-            itemName: line.itemName,
-            quantity: line.quantity,
-            unit: line.unit || line.itemUnit || 'unit',
-            availableQuantity: line.availableQuantity,
-            status: line.status
-          })),
-          stockSummary,
-          stockShortages
-        }, { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING_HOD_REVIEW });
-        await createNotification(connection, hod.id, 'Request from Supervisor',
-          `${requisition.displayReference} from ${requisition.departmentName} was forwarded by ${req.user.name} for your review.`
-            + (stockSummary ? ` Stock check — ${stockSummary}.` : ''),
-          `#/hod/Requests%20from%20Supervisors?request=${id}`);
-        await createNotification(connection, requisition.requesterId, 'Request forwarded to Head of Department',
-          `${requisition.displayReference} was forwarded to the Head of Department by ${req.user.name}.`,
-          `#/supervisor/My%20Procurement%20Requests?request=${id}`);
-        return {
-          body: {
-            id, reference: requisition.reference, destination,
-            status: REQUISITION_STATUS.PENDING_HOD_REVIEW,
-            statusLabel: statusLabel(REQUISITION_STATUS.PENDING_HOD_REVIEW),
-            routedBySupervisor: req.user.id, routedAt: new Date().toISOString(),
-            forwardedToHodBy: req.user.id, hodId: hod.id, hodName: hod.name,
-            message: `Request forwarded to ${hod.name}, Head of Department.`
-          }
-        };
-      }
-
-      const requestItems = await snapshotRoutingStock(connection, id, department.id);
-
-      const stockkeepers = await eligibleStockkeepers(connection, department.id);
-      if (!stockkeepers.length) {
-        throw httpError(409, 'No active Stock Keeper is assigned to this Department or central Stores.');
-      }
-
-      const allocations = requestItems.map((item) => ({ ...item, stockQuantity: item.quantity }));
-      const storeReference = `SR-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
-      const [storeResult] = await connection.execute(
-        `INSERT INTO store_requests
-          (reference, requester_id, department_id, requisition_id, purpose, status,
-           stockkeeper_decision, routed_by_supervisor, routed_at, submitted_at, approved_at, required_by)
-         VALUES (?, ?, ?, ?, ?, 'Approved', 'Pending', ?, NOW(), ?, NOW(), ?)`,
-        [
-          storeReference, requisition.requesterId, department.id, id,
-          requisition.justification || requisition.title || requisition.reference,
-          req.user.id, requisition.submittedAt, requisition.requiredBy
-        ]
-      );
-      const storeRequestId = Number(storeResult.insertId);
-      for (const item of allocations) {
-        await connection.execute(
-          `INSERT INTO requisition_routing_lines
-            (requisition_id, requisition_item_id, item_id, destination, quantity, available_quantity)
-           VALUES (?, ?, ?, 'Stock Keeper', ?, ?)`,
-          [id, item.requisitionItemId, item.itemId, item.stockQuantity, item.availableQuantity]
-        );
-        await connection.execute(
-          `INSERT INTO store_request_items
-            (store_request_id, item_id, requisition_item_id, requested_item_name, requested_unit, quantity)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [
-            storeRequestId, item.itemId, item.requisitionItemId, item.itemName,
-            item.unit || 'unit', item.stockQuantity
-          ]
-        );
-      }
-      for (const stockkeeper of stockkeepers) {
-        await connection.execute(
-          'INSERT INTO store_request_assignments (store_request_id, user_id) VALUES (?, ?)',
-          [storeRequestId, stockkeeper.id]
-        );
-      }
-
-      const nextStatus = REQUISITION_STATUS.AWAITING_STOCK_VERIFICATION;
-      await connection.execute(
-        `UPDATE requisitions
-            SET status = ?, routing_destination = ?, routing_comments = ?,
-                routed_by_supervisor = ?, routed_at = NOW(), supervisor_notes = ?,
-                supervisor_decision = NULL,
-                supervisor_decision_at = NULL, supervisor_signature = NULL
-          WHERE id = ?`,
-        [nextStatus, destination, comments || null, req.user.id, comments || null, id]
-      );
-
-      await recordActivity(connection, id, req.user.id, 'routed_to_stockkeeper', {
-        destination, reference: requisition.reference, supervisorId: req.user.id,
-        supervisorName: req.user.name, department: requisition.departmentName,
-        comments: comments || null, storeRequestId,
-        assignedStockkeepers: stockkeepers.map((user) => user.id),
-        stockSnapshot: requestItems.map((line) => ({
-          requisitionItemId: line.requisitionItemId,
-          itemId: line.itemId,
-          itemName: line.itemName,
-          quantity: line.quantity,
-          unit: line.unit || line.itemUnit || 'unit',
-          availableQuantity: line.availableQuantity,
-          status: line.status
-        }))
-      }, { previousStatus: requisition.status, newStatus: nextStatus });
-      for (const stockkeeper of stockkeepers) {
-        await createNotification(connection, stockkeeper.id, 'Supervisor request received',
-          `${requisition.displayReference} from ${requisition.departmentName} (${requisition.requesterName}) was routed to you by ${req.user.name}. Physically verify the stock and respond to the Supervisor.`,
-          `#/stockkeeper/Requests%20from%20Supervisors?request=${storeRequestId}`, 'stock_routing');
-      }
-      await createNotification(connection, requisition.requesterId, 'Request sent to Stock Keeper',
-        `${requisition.displayReference} was routed to the Stock Keeper by ${req.user.name}.`,
-        `#/supervisor/My%20Procurement%20Requests?request=${id}`);
-
-      return {
-        body: {
-          id,
-          reference: requisition.reference,
-          destination,
-          storeRequestId,
-          status: nextStatus,
-          statusLabel: statusLabel(nextStatus),
-          routedBySupervisor: req.user.id,
-          routedAt: new Date().toISOString(),
-          message: `Request ${requisition.displayReference} successfully sent to Stock Keeper for stock verification.`
-        }
-      };
+      return { body: await routeRequisition(connection, requisition, req, destination, comments) };
     }, res, next);
   } catch (error) { return next(error); }
 });

@@ -300,6 +300,9 @@ export async function applySchemaMigrations() {
     // Authoritative marker that the request reached Procurement. A status alone
     // is not enough: this column is what the received-requests queries trust.
     { table: 'requisitions', column: 'forwarded_by_supervisor', ddl: 'ALTER TABLE requisitions ADD COLUMN forwarded_by_supervisor INT UNSIGNED NULL AFTER forwarded_at' },
+    // Destination chosen on the request creation form before the request is
+    // submitted. `routing_destination` records the destination actually applied.
+    { table: 'requisitions', column: 'requested_destination', ddl: "ALTER TABLE requisitions ADD COLUMN requested_destination ENUM('Stock Keeper','Head of Department') NULL AFTER forwarded_by_supervisor" },
     // Supervisor routing decision metadata. The destination is independent of
     // the legacy approval decision; `Split` records a controlled partial issue.
     { table: 'requisitions', column: 'routing_destination', ddl: "ALTER TABLE requisitions ADD COLUMN routing_destination ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL AFTER forwarded_by_supervisor" },
@@ -1331,6 +1334,37 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_payment_doc_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
       INDEX idx_payment_doc_request (payment_request_id, document_type)
     )`,
+    // A share stores references to existing documents, never another copy of
+    // their files. Items keep a small snapshot so the recipient still sees what
+    // was shared if a source record is later archived or removed.
+    `CREATE TABLE IF NOT EXISTS document_shares (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      sender_id INT UNSIGNED NOT NULL,
+      recipient_id INT UNSIGNED NOT NULL,
+      message VARCHAR(2000) NULL,
+      document_count INT UNSIGNED NOT NULL DEFAULT 0,
+      viewed_at DATETIME NULL,
+      downloaded_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_document_share_sender FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_document_share_recipient FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE,
+      INDEX idx_document_share_recipient (recipient_id, created_at),
+      INDEX idx_document_share_sender (sender_id, created_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS document_share_items (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      share_id BIGINT UNSIGNED NOT NULL,
+      source_key VARCHAR(60) NOT NULL,
+      record_id BIGINT UNSIGNED NOT NULL,
+      document_reference VARCHAR(190) NOT NULL,
+      document_title VARCHAR(255) NULL,
+      document_type VARCHAR(120) NULL,
+      document_department VARCHAR(180) NULL,
+      document_created_at DATETIME NULL,
+      UNIQUE KEY uq_document_share_item (share_id, source_key, record_id),
+      CONSTRAINT fk_document_share_item_share FOREIGN KEY (share_id) REFERENCES document_shares(id) ON DELETE CASCADE,
+      INDEX idx_document_share_item_document (source_key, record_id)
+    )`,
     // One instruction per payment request. The unique key is the database-level
     // guard against accidentally forwarding the same approved payment twice.
     `CREATE TABLE IF NOT EXISTS petty_cash_instructions (
@@ -1509,6 +1543,31 @@ export async function applySchemaMigrations() {
   }
   if (!(await indexExists('goods_receipt_items', 'idx_grn_item_po_line'))) {
     await pool.query('CREATE INDEX idx_grn_item_po_line ON goods_receipt_items (purchase_order_item_id, goods_receipt_id)');
+  }
+  // Document Archive groups every document by its own creation timestamp. A
+  // narrow created-at index per source table keeps year/month counts and the
+  // monthly listing bounded without duplicating any document data.
+  const archiveIndexes = [
+    ['requisitions', 'idx_archive_requisitions_created', 'created_at'],
+    ['store_requests', 'idx_archive_store_requests_created', 'created_at'],
+    ['rfqs', 'idx_archive_rfqs_created', 'created_at'],
+    ['quotations', 'idx_archive_quotations_created', 'created_at'],
+    ['purchase_order_pricing_requests', 'idx_archive_pricing_requests_created', 'created_at'],
+    ['purchase_order_pricing_responses', 'idx_archive_pricing_responses_created', 'created_at'],
+    ['purchase_orders', 'idx_archive_purchase_orders_created', 'created_at'],
+    ['goods_receipts', 'idx_archive_goods_receipts_received', 'received_at'],
+    ['invoices', 'idx_archive_invoices_created', 'created_at'],
+    ['payment_requests', 'idx_archive_payment_requests_created', 'created_at'],
+    ['petty_cash_instructions', 'idx_archive_petty_instructions_created', 'created_at'],
+    ['petty_cash_payments', 'idx_archive_petty_payments_created', 'created_at'],
+    ['inventory_movements', 'idx_archive_inventory_movements_created', 'created_at'],
+    ['purchase_order_approval_requests', 'idx_archive_po_approvals_created', 'created_at'],
+    ['rfq_committee_reviews', 'idx_archive_committee_reviews_created', 'created_at']
+  ];
+  for (const [table, index, column] of archiveIndexes) {
+    if (!(await indexExists(table, index))) {
+      await pool.query(`CREATE INDEX ${index} ON ${table} (${column})`);
+    }
   }
   await seedDepartmentHierarchy();
 

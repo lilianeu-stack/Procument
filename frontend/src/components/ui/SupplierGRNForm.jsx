@@ -2,6 +2,9 @@ import { useMemo, useState } from 'react';
 import Modal from './Modal.jsx';
 import { ErrorMessage, FormActions } from './PageCard.jsx';
 import SignatureUpload from './SignatureUpload.jsx';
+import {
+  DocumentField, DocumentHeader, DocumentInfo, DocumentTitle
+} from '../documents/DocumentTemplate.jsx';
 import { toDateInputValue } from '../../utils/dates.js';
 
 const TODAY = toDateInputValue();
@@ -88,42 +91,33 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
             : `The GRN was recorded, but the email was not delivered: ${result.emailDelivery?.error?.message || result.emailDelivery?.reason || 'unknown email error'}`}
         </p>
       </div>}
-      <section className="rounded-xl border border-brand bg-white p-4 sm:p-5">
-        <div className="border-b border-subtle pb-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-[.2em] text-black">Hope Haven</p>
-          <h3 className="display-font mt-1 text-lg font-extrabold text-black">GOOD RECEIVED NOTE</h3>
-        </div>
+      <section className="official-document business-document">
+        <DocumentHeader meta={[order.reference, order.departmentName, 'Goods receipt']} />
+        <DocumentTitle>GOOD RECEIVED NOTE</DocumentTitle>
 
-        <div className="grid gap-5 py-5 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Receiving Department</p>
-            <p className="mt-1 break-words text-xs font-bold text-black">{order.departmentName || '—'}</p>
-          </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Tel. No.</p>
-            <p className="mt-1 break-words text-xs font-bold text-black">—</p>
-          </div>
-          <div className="sm:col-span-2">
-            <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Supplied by</p>
-            <p className="mt-1 break-words text-xs font-bold leading-6 text-black">{supplierBlock(supplier) || '—'}</p>
-          </div>
-        </div>
+        <DocumentInfo>
+          <DocumentField label="Receiving Department" value={order.departmentName || '—'} />
+          <DocumentField label="Tel. No." value="—" />
+          <DocumentField label="Supplied by" value={supplierBlock(supplier) || '—'} wide />
+          <DocumentField label="Purchase order" value={order.reference} />
+          <DocumentField label="GRN date" value={form.grnDate} />
+        </DocumentInfo>
 
         {receivableLines.length ? <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] table-fixed text-left text-xs">
+          <table className="official-table">
             <colgroup>
               <col style={{ width: '12%' }} />
               <col style={{ width: '10%' }} />
               <col style={{ width: '48%' }} />
               <col style={{ width: '30%' }} />
             </colgroup>
-            <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
+            <thead>
               <tr>{['Quantity', 'Unit', 'Description item received', 'Comment'].map((cell) =>
-                <th key={cell} className="border border-brand px-3 py-3 font-extrabold">{cell}</th>)}</tr>
+                <th key={cell} className="font-extrabold">{cell}</th>)}</tr>
             </thead>
-            <tbody className="divide-y divide-subtle">
+            <tbody>
               {receivableLines.map((line, index) => <tr key={line.purchaseOrderItemId}>
-                <td className="border border-brand px-3 py-3 align-top">
+                <td className="align-top">
                   <input
                     aria-label={`Quantity for ${line.itemName}`}
                     required
@@ -135,15 +129,15 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
                     className="field min-h-8 py-1"
                   />
                 </td>
-                <td className="border border-brand px-3 py-3 align-top font-semibold">{line.unit || 'unit'}</td>
-                <td className="border border-brand px-3 py-3 align-top leading-6">
+                <td className="align-top font-semibold">{line.unit || 'unit'}</td>
+                <td className="align-top leading-6">
                   <span className="font-bold break-words">{line.itemName}</span>
                   {line.description && <span className="mt-1 block break-words text-[11px]">{line.description}</span>}
-                  <span className="mt-1 block text-[10px] text-black">
+                  <span className="mt-1 block text-[10px]">
                     {line.quantity} ordered · {line.receivedQuantity} on previous GRNs
                   </span>
                 </td>
-                <td className="border border-brand px-3 py-3 align-top">
+                <td className="align-top">
                   <input
                     aria-label={`Comment for ${line.itemName}`}
                     value={form.lines[index]?.comment ?? ''}

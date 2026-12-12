@@ -6,7 +6,7 @@ import {
   Users, UsersRound, Wallet
 } from 'lucide-react';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, FINANCE_PAGES, HOD_PAGES,
+  ACCESS_CONTROL_PAGE, canAccessPage, DOCUMENT_ARCHIVE_PAGE, FINANCE_PAGES, HOD_PAGES,
   PETTY_CASH_PAGES, portalForRole, PROCUREMENT_COMMITTEE_PAGE,
   PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
   RECEIVED_REQUESTS_PAGE, rolesForUser, STOCKKEEPER_PAGES
@@ -52,6 +52,7 @@ const ROLE_NAVIGATION = {
       ['Stock Overview', Boxes],
       ['Department Messages', MessageSquare],
       ['Notifications', Bell],
+      [DOCUMENT_ARCHIVE_PAGE, Archive],
       [PROFILE_PAGE, UserRound]
     ) }
   ],
@@ -62,7 +63,8 @@ const ROLE_NAVIGATION = {
       [HOD_PAGES[2], Wallet],
       [HOD_PAGES[3], MessageSquare],
       [HOD_PAGES[4], Bell],
-      [HOD_PAGES[5], UserRound]
+      [HOD_PAGES[5], Archive],
+      [HOD_PAGES[6], UserRound]
     ) }
   ],
   storekeeper: [
@@ -73,7 +75,9 @@ const ROLE_NAVIGATION = {
       [STOCKKEEPER_PAGES[4], PackageMinus],
       [STOCKKEEPER_PAGES[5], PackageCheck, 'Display Before Delivery'],
       [STOCKKEEPER_PAGES[6], PackageSearch],
-      [STOCKKEEPER_PAGES[7], FileBarChart]
+      [STOCKKEEPER_PAGES[7], FileBarChart],
+      [STOCKKEEPER_PAGES[10], Archive],
+      [STOCKKEEPER_PAGES[11], UserRound]
     ) }
   ],
   finance: [
