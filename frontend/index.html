@@ -7,9 +7,26 @@
     <meta name="description" content="Hope Haven Procurement Management System" />
     <link rel="icon" type="image/png" href="/procurement-logo.png" />
     <title>Procurement Management System | Hope Haven</title>
+    <style>
+      #app-fallback { font-family: system-ui, sans-serif; color: #111; padding: 48px 16px; text-align: center; }
+      #app-fallback p { margin: 0 0 12px; font-size: 15px; }
+      #app-fallback button { font: inherit; font-weight: 700; padding: 10px 18px; border: 1px solid #111; border-radius: 8px; background: #fff; cursor: pointer; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="app-fallback" data-placeholder="true"><p>Opening Hope Haven Procurement…</p></div></div>
+    <script>
+      // Public links are served through a tunnel that can pause for a few
+      // seconds. If the application has not started by then (its script could
+      // not be fetched), show a message instead of an empty white page.
+      setTimeout(function () {
+        var placeholder = document.querySelector('#root > #app-fallback[data-placeholder]');
+        if (!placeholder) return;
+        placeholder.innerHTML = '<p>The page could not be loaded. Please check your connection and try again.</p>'
+          + '<button type="button" onclick="window.location.reload()">Reload the page</button>';
+      }, 15000);
+    </script>
     <script type="module" src="/src/main.jsx"></script>
+
   </body>
 </html>
