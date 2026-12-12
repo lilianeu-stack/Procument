@@ -18,6 +18,7 @@ import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../utils/dates.js
 import { reportForPage } from '../utils/reportFields.js';
 import { canAccessPermission, roleLabel, rolesForUser } from '../utils/access.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
+import { useSavedSignature } from '../utils/savedSignature.js';
 
 function newIdempotencyKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -95,7 +96,8 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
     message: ''
   });
   const [supplierIds, setSupplierIds] = useState([]);
-  const [senderSignature, setSenderSignature] = useState(null);
+  // Saved on the account: uploaded once, shown again on every RFQ, replaceable.
+  const [senderSignature, setSenderSignature] = useSavedSignature();
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);

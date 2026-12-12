@@ -40,10 +40,16 @@ export default function SignatureUpload({ label, value, onChange, disabled = fal
   return <div className="rounded-lg border border-brand bg-white p-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-[10px] font-extrabold uppercase tracking-wide text-black">{label}</span>
-      {value && <button type="button" disabled={disabled} onClick={() => onChange(null)}
-        className="inline-flex items-center gap-1 text-[10px] font-bold text-black disabled:opacity-50">
-        <Trash2 size={12} />Remove
-      </button>}
+      {value && <span className="flex items-center gap-3">
+        <button type="button" disabled={disabled || busy} onClick={() => inputRef.current?.click()}
+          className="inline-flex items-center gap-1 text-[10px] font-bold text-black disabled:opacity-50">
+          <ImagePlus size={12} />{busy ? 'Reading…' : 'Change image'}
+        </button>
+        <button type="button" disabled={disabled} onClick={() => onChange(null)}
+          className="inline-flex items-center gap-1 text-[10px] font-bold text-black disabled:opacity-50">
+          <Trash2 size={12} />Remove
+        </button>
+      </span>}
     </div>
     <div className="mt-2 rounded-lg border border-dashed border-brand bg-white px-3 py-2">
       <div className="flex min-h-[64px] min-w-0 items-center">
