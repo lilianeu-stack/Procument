@@ -16,7 +16,10 @@ pid=''
 
 start_tunnel() {
   : > "$LOG"
-  cloudflared tunnel --url http://frontend:5173 >"$LOG" 2>&1 &
+  # HTTP/2 over TCP: the default QUIC transport (UDP) times out on networks
+  # that block or throttle UDP, which drops every public link.
+  cloudflared tunnel --protocol http2 --edge-ip-version 4 --url http://frontend:5173 >"$LOG" 2>&1 &
+
   pid=$!
 }
 
