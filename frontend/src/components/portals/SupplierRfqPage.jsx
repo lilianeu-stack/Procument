@@ -5,7 +5,7 @@ import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { api } from '../../services/api.js';
 
-const blankForm = { notes: '', prices: {}, deliveryDate: '' };
+const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '' };
 
 function todayInputValue() {
   const now = new Date();
@@ -35,6 +35,7 @@ export default function SupplierRfqPage({ token }) {
       setForm({
         notes: quotation?.notes || '',
         prices,
+        company: quotation?.company || response.rfq.supplier?.company || '',
         deliveryDate: quotation?.deliveryDate || ''
       });
     } catch (exception) {
@@ -68,6 +69,7 @@ export default function SupplierRfqPage({ token }) {
         method: 'POST',
         body: JSON.stringify({
           notes: form.notes.trim(),
+          company: form.company.trim(),
           deliveryDate: form.deliveryDate,
           items
         })
@@ -124,7 +126,7 @@ export default function SupplierRfqPage({ token }) {
               <div className="mt-1 text-base font-extrabold text-black">{dateTimeLabel(rfq.dueDate)}</div>
               <div className="mt-2 text-black">Purchasing organization contact</div>
               <div className="mt-1 font-bold text-black">{rfq.senderName || 'Procurement Office'}</div>
-              <div className="mt-2 text-black">Invited supplier: {rfq.supplier.name}</div>
+              <div className="mt-2 text-black">Invited supplier: {rfq.supplier.name}{rfq.supplier.company ? ` · ${rfq.supplier.company}` : ''}</div>
             </div>
           </div>
           {rfq.message && <div className="mt-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-5 shadow-sm">
@@ -183,6 +185,7 @@ export default function SupplierRfqPage({ token }) {
             </div>
             <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-4">
               <strong className="text-xs font-extrabold uppercase tracking-wide text-black">Your quotation terms</strong>
+              {rfq.quotation.company && <p className="mt-2 text-xs text-black">Company: {rfq.quotation.company}</p>}
               <p className="mt-2 text-xs text-black">Delivery date: {rfq.quotation.deliveryDate ? dateLabel(rfq.quotation.deliveryDate) : `${rfq.quotation.deliveryDays} days`}</p>
               {rfq.quotation.notes && <>
                 <strong className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-black">Supplier remarks</strong>
@@ -191,7 +194,13 @@ export default function SupplierRfqPage({ token }) {
             </div>
           </> : <>
             <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-bold">Company
+                <input required maxLength={180} value={form.company}
+                  onChange={(event) => setForm({ ...form, company: event.target.value })}
+                  className="field mt-1" placeholder="Company you work for" />
+              </label>
               <label className="block text-xs font-bold">Delivery date
+
                 <input required type="date" min={todayInputValue()} value={form.deliveryDate}
                   onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })}
                   className="field mt-1" />

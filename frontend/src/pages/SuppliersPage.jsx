@@ -9,6 +9,7 @@ function SupplierForm({ supplier, onClose, onSubmit }) {
   const hasStructuredAddress = Boolean(supplier?.city || supplier?.district || supplier?.sector || supplier?.cell);
   const [form, setForm] = useState({
     name: supplier?.name || '',
+    company: supplier?.company || '',
     email: supplier?.email || '',
     phone: supplier?.phone || '',
     city: supplier?.city || '',
@@ -31,6 +32,7 @@ function SupplierForm({ supplier, onClose, onSubmit }) {
   }
   return <Modal title={supplier ? `Edit supplier · ${supplier.name}` : 'Add supplier'} onClose={onClose} dismissible={!busy}><form onSubmit={submit} className="space-y-4">
     <label className="block text-xs font-bold">Supplier name<input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className="field" /></label>
+    <label className="block text-xs font-bold">Company<input maxLength={180} value={form.company} onChange={(event) => updateField('company', event.target.value)} placeholder="Company the supplier works for" className="field" /></label>
     <div className="grid grid-cols-2 gap-3">
       <label className="block text-xs font-bold">Email<input type="email" value={form.email} onChange={(event) => updateField('email', event.target.value)} className="field" /></label>
       <label className="block text-xs font-bold">Phone<input {...phoneInputProps} value={form.phone} onChange={(event) => updateField('phone', limitPhoneInput(event.target.value))} className="field" /></label>
@@ -62,7 +64,7 @@ export default function SuppliersPage({ suppliers, user, search, onCreate, onUpd
   const [error, setError] = useState('');
   const canCreate = canAccessPermission(user, 'manage', 'Supplier');
   const activeSuppliers = suppliers.filter((supplier) => supplier.status === 'Active');
-  const filtered = activeSuppliers.filter((supplier) => `${supplier.name} ${supplier.contactName || ''} ${supplier.email || ''} ${supplier.phone || ''} ${supplier.address || ''}`.toLowerCase().includes(search.toLowerCase()));
+  const filtered = activeSuppliers.filter((supplier) => `${supplier.name} ${supplier.company || ''} ${supplier.contactName || ''} ${supplier.email || ''} ${supplier.phone || ''} ${supplier.address || ''}`.toLowerCase().includes(search.toLowerCase()));
 
   async function create(form) {
     try { await onCreate(form); setError(''); }
@@ -88,7 +90,8 @@ export default function SuppliersPage({ suppliers, user, search, onCreate, onUpd
   return <>
     <PageCard title="Supplier directory" description={`${activeSuppliers.length} approved supplier partners`} action={canCreate && <button onClick={() => setShowForm(true)} className="flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Plus size={14} />Add supplier</button>}>
       {error && <div className="p-4"><ErrorMessage>{error}</ErrorMessage></div>}
-      {filtered.length ? <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Supplier', 'Contact', 'Email', 'Phone', 'Address', ...(canCreate ? ['Actions'] : [])].map((cell) => <th key={cell} className="px-5 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{filtered.map((supplier) => <tr key={supplier.id}><td className="px-5 py-4 font-bold">{supplier.name}</td><td className="px-5 py-4">{supplier.contactName || '—'}</td><td className="px-5 py-4">{supplier.email || '—'}</td><td className="px-5 py-4">{supplier.phone || '—'}</td><td className="max-w-[240px] px-5 py-4">{supplier.address || [supplier.city, supplier.district, supplier.sector, supplier.cell].filter(Boolean).join(', ') || '—'}</td>{canCreate && <td className="px-5 py-4"><div className="flex gap-2">
+      {filtered.length ? <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Supplier', 'Company', 'Contact', 'Email', 'Phone', 'Address', ...(canCreate ? ['Actions'] : [])].map((cell) => <th key={cell} className="px-5 py-3">{cell}</th>)}</tr></thead><tbody className="divide-y">{filtered.map((supplier) => <tr key={supplier.id}><td className="px-5 py-4 font-bold">{supplier.name}</td><td className="px-5 py-4">{supplier.company || '—'}</td><td className="px-5 py-4">{supplier.contactName || '—'}</td>
+<td className="px-5 py-4">{supplier.email || '—'}</td><td className="px-5 py-4">{supplier.phone || '—'}</td><td className="max-w-[240px] px-5 py-4">{supplier.address || [supplier.city, supplier.district, supplier.sector, supplier.cell].filter(Boolean).join(', ') || '—'}</td>{canCreate && <td className="px-5 py-4"><div className="flex gap-2">
         <button type="button" onClick={() => setEditingSupplier(supplier)} aria-label={`Edit ${supplier.name}`} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-bold text-black hover:bg-slate-50"><Pencil size={13} />Edit</button>
         <button type="button" onClick={() => { setDeletingSupplier(supplier); setDeleteError(''); }} aria-label={`Delete ${supplier.name}`} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 font-bold text-black hover:bg-red-50"><Trash2 size={13} />Delete</button>
       </div></td>}</tr>)}</tbody></table></div> : <EmptyState>{activeSuppliers.length ? 'No suppliers match your search.' : 'No approved suppliers have been added.'}</EmptyState>}

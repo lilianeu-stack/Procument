@@ -934,7 +934,7 @@ const RECORD_QUERIES = {
     sql: `
       SELECT q.id, CONCAT(s.name, ' · ', f.reference) AS reference,
         s.name AS supplier, f.reference AS rfq, r.reference AS requisition,
-        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate,
+        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
         q.quality_score AS qualityScore, q.rating_score AS ratingScore,
         q.notes, q.submitted_at AS submittedAt
       FROM quotations q
@@ -1114,7 +1114,8 @@ function recordMeta(row, definition) {
     submittedAt: 'Submitted', awarded: 'Awarded', deadline: 'Submission deadline',
     currency: 'Currency', awardComment: 'Award comment',
     originalRequest: 'Original request', recipient: 'Recipient',
-    paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date'
+    paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date', company: 'Company'
+
   };
   return Object.entries(row)
     .filter(([key, value]) => !['id', 'requesterId', 'requesterDepartmentId', 'supervisorDepartmentId',

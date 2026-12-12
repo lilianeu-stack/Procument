@@ -98,7 +98,8 @@ async function invitedRfq(token) {
        r.id AS requisitionId, r.reference AS requisitionReference, r.title,
        ${REQUISITION_DISPLAY_SQL},
        r.priority, r.required_by AS requiredBy,
-       s.id AS supplierId, s.name AS supplierName, s.contact_name AS contactName
+       s.id AS supplierId, s.name AS supplierName, s.contact_name AS contactName,
+       s.company AS supplierCompany
      FROM rfqs f
      JOIN rfq_suppliers fs ON fs.rfq_id = f.id AND fs.supplier_id = ?
      JOIN requisitions r ON r.id = f.requisition_id
@@ -127,7 +128,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
       [rfq.requisitionId]
     );
     const [quotations] = await pool.execute(
-      `SELECT id, amount, delivery_days AS deliveryDays, delivery_date AS deliveryDate,
+      `SELECT id, amount, company, delivery_days AS deliveryDays, delivery_date AS deliveryDate,
           validity_days AS validityDays, notes, submitted_at AS submittedAt
        FROM quotations WHERE rfq_id = ? AND supplier_id = ?`,
       [rfq.id, identity.supplierId]
@@ -171,7 +172,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
         title: rfq.title,
         priority: rfq.priority,
         requiredBy: rfq.requiredBy,
-        supplier: { name: rfq.supplierName, contactName: rfq.contactName },
+        supplier: { name: rfq.supplierName, contactName: rfq.contactName, company: rfq.supplierCompany || null },
         items: items.map((item) => ({
           ...item,
           requisitionItemId: Number(item.requisitionItemId),
@@ -203,6 +204,7 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
     const validityDays = req.body.validityDays === undefined || req.body.validityDays === null || req.body.validityDays === ''
       ? null : Number(req.body.validityDays);
     const notes = String(req.body.notes || '').trim().slice(0, 2000);
+    const company = String(req.body.company || '').trim().slice(0, 180) || null;
     if (!Number.isInteger(deliveryDays) || deliveryDays < 1) {
       return res.status(400).json({
         message: deliveryDate ? 'Enter a valid delivery date (today or later).' : 'Enter a delivery time of at least one day.'
@@ -276,10 +278,17 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
       }
       const [insertedQuote] = await connection.execute(
         `INSERT INTO quotations
-           (rfq_id, supplier_id, amount, delivery_days, delivery_date, validity_days, notes, submitted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
-        [rfq.id, identity.supplierId, quoteAmount, deliveryDays, deliveryDate, validityDays, notes || null]
+           (rfq_id, supplier_id, company, amount, delivery_days, delivery_date, validity_days, notes, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+        [rfq.id, identity.supplierId, company, quoteAmount, deliveryDays, deliveryDate, validityDays, notes || null]
       );
+      // Keep the company on the supplier record when it was not known yet.
+      if (company) {
+        await connection.execute(
+          "UPDATE suppliers SET company = ? WHERE id = ? AND (company IS NULL OR company = '')",
+          [company, identity.supplierId]
+        );
+      }
       for (const item of pricedItems) {
         await connection.execute(
           `INSERT INTO quotation_items
@@ -305,7 +314,8 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
       pool, null, 'submitted', 'quotation', rfq.id,
       {
         rfqReference: rfq.reference, supplierId: identity.supplierId,
-        supplierName: rfq.supplierName, amount: quoteAmount, deliveryDays, deliveryDate, validityDays
+        supplierName: rfq.supplierName, company, amount: quoteAmount, deliveryDays, deliveryDate, validityDays
+
       }
     );
     await createNotification(

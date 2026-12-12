@@ -169,7 +169,8 @@ export default function CommitteeReviewPage({ token }) {
             {(review.responses || []).map((response) => <article key={response.supplierId} className="p-6">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-extrabold">{response.supplier}</h3>
+                  <h3 className="text-sm font-extrabold">{response.supplier}{response.company ? <span className="ml-2 text-xs font-bold text-black">· {response.company}</span> : null}</h3>
+
                   <p className="mt-1 text-[11px] text-black">
                     Response received {dateTimeLabel(response.submittedAt)} · Delivery {response.deliveryDate ? dateLabel(response.deliveryDate) : response.deliveryDays != null ? ` days` : 'Not specified'}
                   </p>

@@ -576,7 +576,8 @@ export default function RfqsPage({
                   {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle">
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle bg-white px-3 py-2">
                       <div>
-                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
+                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.company ? <span className="ml-2 font-bold text-black">· {quote.company}</span> : null}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
+
                         <p className="mt-1 text-xs text-black">
                           {quote.supplierContact ? `${quote.supplierContact} · ` : ''}{quote.supplierEmail || 'No email on file'}
                           {quote.supplierPhone ? ` · ${quote.supplierPhone}` : ''}

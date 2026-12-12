@@ -569,7 +569,7 @@ router.get('/rfqs', async (req, res, next) => {
       if (!rows.length) return rows;
       const ids = rows.map((row) => Number(row.id));
       const [responseRows] = await pool.query(
-        `SELECT q.id, q.rfq_id AS rfqId, q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate,
+        `SELECT q.id, q.rfq_id AS rfqId, q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
            q.notes, q.submitted_at AS submittedAt, s.name AS supplier
          FROM quotations q JOIN suppliers s ON s.id = q.supplier_id
         WHERE q.rfq_id IN (${ids.map(() => '?').join(',')})
@@ -849,7 +849,7 @@ async function rfqDetail(rfqId) {
   );
   const [quotations] = await pool.execute(
     `SELECT q.id, q.supplier_id AS supplierId, s.name AS supplier, q.amount,
-      q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.quality_score AS qualityScore,
+      q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company, q.quality_score AS qualityScore,
       q.rating_score AS ratingScore, q.notes, q.submitted_at AS submittedAt,
       (f.selected_quotation_id = q.id) AS selected
      FROM quotations q JOIN suppliers s ON s.id = q.supplier_id JOIN rfqs f ON f.id = q.rfq_id
@@ -1067,7 +1067,7 @@ router.get('/rfqs/:id/quotations', async (req, res, next) => {
     const [quotations] = await pool.execute(
       `SELECT q.id, q.rfq_id AS rfqId, q.supplier_id AS supplierId, s.name AS supplier,
         s.contact_name AS supplierContact, s.email AS supplierEmail, s.phone AS supplierPhone,
-        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.quality_score AS qualityScore,
+        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company, q.quality_score AS qualityScore,
         q.rating_score AS ratingScore, q.notes, q.submitted_at AS submittedAt,
         (rf.selected_quotation_id = q.id) AS selected
        FROM quotations q JOIN suppliers s ON s.id = q.supplier_id

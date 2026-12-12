@@ -587,7 +587,9 @@ function RecommendedSupplierDetail({ entry, canCreate, onClose, onViewPurchaseOr
       <section className="rounded-lg border border-brand bg-white p-4">
         <h3 className="mb-3 text-[10px] font-extrabold uppercase tracking-wide">Quotation details</h3>
         <dl className="mb-3 grid gap-3 sm:grid-cols-3">
+          {entry.company && <div><dt className="text-black">Company</dt><dd className="font-bold">{entry.company}</dd></div>}
           <div><dt className="text-black">Total quoted amount</dt><dd className="font-extrabold">{formatRwf(entry.quotationAmount)}</dd></div>
+
           <div><dt className="text-black">Delivery</dt><dd className="font-bold">{entry.deliveryDate ? dateLabel(entry.deliveryDate) : entry.deliveryDays != null ? ` days` : '—'}</dd></div>
           <div><dt className="text-black">Supplier notes</dt><dd className="whitespace-pre-wrap font-bold">{entry.quotationNotes || '—'}</dd></div>
         </dl>

@@ -366,6 +366,8 @@ export async function applySchemaMigrations() {
     { table: 'suppliers', column: 'district', ddl: 'ALTER TABLE suppliers ADD COLUMN district VARCHAR(60) NULL AFTER city' },
     { table: 'suppliers', column: 'sector', ddl: 'ALTER TABLE suppliers ADD COLUMN sector VARCHAR(60) NULL AFTER district' },
     { table: 'suppliers', column: 'cell', ddl: 'ALTER TABLE suppliers ADD COLUMN cell VARCHAR(60) NULL AFTER sector' },
+    // The company the supplier works for; shown on quotations.
+    { table: 'suppliers', column: 'company', ddl: 'ALTER TABLE suppliers ADD COLUMN company VARCHAR(180) NULL AFTER name' },
 
     // Official purchase-order document fields. Existing rows receive safe
     // defaults and keep their historical status, reference and amounts.
@@ -1554,6 +1556,8 @@ export async function applySchemaMigrations() {
     { table: 'quotations', column: 'validity_days', ddl: 'ALTER TABLE quotations ADD COLUMN validity_days INT UNSIGNED NULL AFTER delivery_days' },
     // Suppliers quote a delivery date; delivery_days is derived from it for the existing comparisons.
     { table: 'quotations', column: 'delivery_date', ddl: 'ALTER TABLE quotations ADD COLUMN delivery_date DATE NULL AFTER delivery_days' },
+    { table: 'quotations', column: 'company', ddl: 'ALTER TABLE quotations ADD COLUMN company VARCHAR(180) NULL AFTER supplier_id' },
+
     { table: 'rfq_link_tokens', column: 'expires_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN expires_at DATETIME NULL AFTER supplier_id' },
     { table: 'rfq_link_tokens', column: 'revoked_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN revoked_at DATETIME NULL AFTER expires_at' }
   ];

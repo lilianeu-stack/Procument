@@ -1404,7 +1404,7 @@ router.get('/inventory/movements', allowRoles(...storeRoles, ...procurementRoles
 router.get('/suppliers', async (_req, res, next) => {
   try {
     const [suppliers] = await pool.query(
-      `SELECT id, name, contact_name AS contactName, email, phone, address,
+      `SELECT id, name, company, contact_name AS contactName, email, phone, address,
         city, district, sector, cell, rating, status
        FROM suppliers ORDER BY name`
     );
@@ -1417,14 +1417,15 @@ router.get('/suppliers', async (_req, res, next) => {
 router.post('/suppliers', allowRoles(...procurementRoles), async (req, res, next) => {
   const name = String(req.body.name || '').trim();
   if (!name) return res.status(400).json({ message: 'Supplier name is required.' });
+  const company = String(req.body.company || '').trim().slice(0, 180) || null;
   const address = supplierAddressValues(req.body);
   if (address.error) return res.status(400).json({ message: address.error });
   try {
     const [result] = await pool.execute(
       `INSERT INTO suppliers
-        (name, contact_name, email, phone, address, city, district, sector, cell)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [name, req.body.contactName || null, req.body.email || null, req.body.phone || null,
+        (name, company, contact_name, email, phone, address, city, district, sector, cell)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [name, company, req.body.contactName || null, req.body.email || null, req.body.phone || null,
         address.address, address.city, address.district, address.sector, address.cell]
     );
     await pool.execute(
@@ -1444,6 +1445,7 @@ router.patch('/suppliers/:id', allowRoles(...procurementRoles), async (req, res,
   if (!name) return res.status(400).json({ message: 'Supplier name is required.' });
   const email = String(req.body.email || '').trim() || null;
   const phone = String(req.body.phone || '').trim() || null;
+  const company = String(req.body.company || '').trim().slice(0, 180) || null;
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -1462,9 +1464,10 @@ router.patch('/suppliers/:id', allowRoles(...procurementRoles), async (req, res,
     }
     await connection.execute(
       `UPDATE suppliers
-       SET name = ?, email = ?, phone = ?, address = ?, city = ?, district = ?, sector = ?, cell = ?
+       SET name = ?, company = ?, email = ?, phone = ?, address = ?, city = ?, district = ?, sector = ?, cell = ?
        WHERE id = ?`,
-      [name, email, phone, address.address, address.city, address.district, address.sector, address.cell, id]
+      [name, company, email, phone, address.address, address.city, address.district, address.sector, address.cell, id]
+
     );
     await writeAudit(connection, req.user.id, 'updated', 'supplier', String(id), {
       name: existing[0].name, updatedName: name
