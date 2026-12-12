@@ -16,13 +16,13 @@ test('suppliers carry the company they work for', () => {
   assert.match(db, /column: 'company', ddl: 'ALTER TABLE suppliers ADD COLUMN company VARCHAR\(180\) NULL AFTER name'/);
 });
 
-test('the quotation form asks for the company above the delivery date and shows it to Procurement', () => {
+test('the quotation form shows the company from the supplier record and sends it with the quotation', () => {
   const form = read('../src/components/portals/SupplierRfqPage.jsx');
   const supplier = read('../../backend/src/routes/supplier.js');
   const rfqs = read('../src/pages/RfqsPage.jsx');
-  const companyAt = form.indexOf('<label className="block text-xs font-bold">Company');
-  const deliveryAt = form.indexOf('<label className="block text-xs font-bold">Delivery date');
-  assert.ok(companyAt > -1 && deliveryAt > companyAt);
+  assert.ok(!form.includes('<label className="block text-xs font-bold">Company'));
+  assert.match(form, /text-2xl font-extrabold text-emerald-700">\{rfq\.supplier\.company\}/);
+
   assert.match(form, /company: quotation\?\.company \|\| response\.rfq\.supplier\?\.company \|\| ''/);
   assert.match(form, /company: form\.company\.trim\(\)/);
   assert.match(supplier, /\(rfq_id, supplier_id, company, amount, delivery_days, delivery_date, validity_days, notes, submitted_at\)/);

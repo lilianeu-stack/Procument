@@ -196,12 +196,8 @@ export default function SupplierRfqPage({ token }) {
             </div>
           </> : <>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block text-xs font-bold">Company
-                <input required maxLength={180} value={form.company}
-                  onChange={(event) => setForm({ ...form, company: event.target.value })}
-                  className="field mt-1" placeholder="Company you work for" />
-              </label>
               <label className="block text-xs font-bold">Delivery date
+
 
                 <input required type="date" min={todayInputValue()} value={form.deliveryDate}
                   onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })}
