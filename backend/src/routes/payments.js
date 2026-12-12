@@ -799,12 +799,14 @@ router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, 
           p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
           i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
           pr.original_document_ref AS originalDocumentRef, pr.currency, d.name AS department,
-          u.name AS paidByName, r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL}
+          u.name AS paidByName, pr.status AS paymentStatus, requester.name AS requesterName,
+          r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL}
          FROM petty_cash_payments p
          JOIN petty_cash_instructions i ON i.id = p.instruction_id
          JOIN payment_requests pr ON pr.id = p.payment_request_id
          LEFT JOIN requisitions r ON r.id = pr.requisition_id
          LEFT JOIN departments d ON d.id = i.department_id
+         LEFT JOIN users requester ON requester.id = pr.requester_id
          JOIN users u ON u.id = p.paid_by
         WHERE i.assigned_to = ? ORDER BY p.payment_date DESC, p.id DESC`,
       [req.user.id]

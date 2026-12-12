@@ -459,16 +459,22 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     </Panel>;
   }
 
-  if (page === 'Payment Records') {
+  // The list only renders while no record is open: "View history" loads the
+  // instruction detail, which is rendered further down.
+  if (page === 'Payment Records' && !detail && !loadingDetail) {
     return <Panel title="Recorded Petty Cash payments">
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search payment reference" className="field mb-4 max-w-md bg-white" />
+      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search request, requester or status" className="field mb-4 max-w-md bg-white" />
+      {error && <ErrorState message={error} />}
       {!filteredRows.length ? <EmptyState title="No payments recorded" description="Confirmed payments will appear here." /> :
-        <TableScroll minWidth={850}><table className="w-full text-left text-xs">
-          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Payment reference', 'Instruction', 'Original request', 'Recipient', 'Payment date', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
+        <TableScroll minWidth={800}><table className="w-full text-left text-xs">
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Original request', 'Requested by', 'Department', 'Payment date', 'Payment status', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{filteredRows.map((item) => <tr key={item.id}>
-            <td className="px-3 py-3 font-bold">{item.paymentReference}</td><td className="px-3 py-3">{item.instructionReference}</td>
-            <td className="px-3 py-3">{item.requisitionDisplayReference || item.originalDocumentRef || item.paymentRequestReference}</td><td className="px-3 py-3">{item.recipientName}</td>
-            <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td><td className="px-3 py-3">{item.paidByName}</td>
+            <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || item.originalDocumentRef || item.paymentRequestReference}</td>
+            <td className="px-3 py-3">{item.requesterName || '—'}</td>
+            <td className="px-3 py-3">{item.department || '—'}</td>
+            <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td>
+            <td className="px-3 py-3"><StatusBadge value={item.paymentStatus} /></td>
+            <td className="px-3 py-3">{item.paidByName}</td>
             <td className="px-3 py-3"><button type="button" onClick={() => openInstruction(item.instructionId, { history: true })} className="font-bold underline">View history</button></td>
           </tr>)}</tbody>
         </table></TableScroll>}
