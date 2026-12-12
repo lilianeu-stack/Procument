@@ -16,7 +16,8 @@ export async function migrateRbac(database = pool) {
     '002_roles.sql',
     '003_permissions.sql',
     '004_user_roles.sql',
-    '005_role_permissions.sql'
+    '005_role_permissions.sql',
+    '006_user_permissions.sql'
   ]) {
     const sql = await readFile(path.join(databaseDirectory, migration), 'utf8');
     for (const statement of sql.split(';').map((part) => part.trim()).filter(Boolean)) {
@@ -123,6 +124,27 @@ export async function migrateRbac(database = pool) {
       }
       await connection.execute(
         "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-permissions-v1')"
+      );
+    }
+    const [[pettyCashPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-petty-cash-permissions-v1'"
+    );
+    if (!pettyCashPermissionSeed) {
+      // The Petty Cash role was added after rbac-feature-access-v1 had already
+      // been recorded on some databases, so it never received its documented
+      // permissions. Without them every Petty Cash portal request (including
+      // its personal notifications) was answered with 403. Grant only the
+      // missing defaults; any permissions an administrator added stay intact.
+      for (const actionSlug of rolePermissions.petty_cash || []) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+           WHERE r.slug = 'petty_cash'`,
+          [actionSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-petty-cash-permissions-v1')"
       );
     }
     const [[featureAccessSeed]] = await connection.execute(
@@ -233,6 +255,60 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-approver-department-only-v1')"
       );
     }
+    // Requester was merged into Supervisor: Supervisors now create, track and
+    // forward their own requests. Existing Requester users and grants move to
+    // Supervisor, then the legacy role row is removed. This is a one-time,
+    // marker-guarded migration so later administrator edits stay intact.
+    const [[requesterMerge]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-requester-merged-into-supervisor-v1'"
+    );
+    if (!requesterMerge) {
+      const [[supervisorRole]] = await connection.execute(
+        "SELECT id FROM roles WHERE slug = 'supervisor' LIMIT 1"
+      );
+      if (!supervisorRole) throw new Error('The Supervisor role is required for the Requester merge migration.');
+
+      // Promote every user that held the Requester role, whether recorded on
+      // users.role, user_roles, or both.
+      await connection.execute(
+        `INSERT IGNORE INTO user_roles (user_id, role_id)
+         SELECT u.id, ? FROM users u WHERE u.role = 'requestor'`,
+        [supervisorRole.id]
+      );
+      await connection.execute(
+        `INSERT IGNORE INTO user_roles (user_id, role_id)
+         SELECT DISTINCT ur.user_id, ?
+           FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE r.slug = 'requestor'`,
+        [supervisorRole.id]
+      );
+      await connection.execute(
+        "UPDATE users SET role = 'supervisor' WHERE role = 'requestor'"
+      );
+
+      const [[legacyRequesterRole]] = await connection.execute(
+        "SELECT id FROM roles WHERE slug = 'requestor' LIMIT 1"
+      );
+      if (legacyRequesterRole) {
+        await connection.execute('DELETE FROM user_roles WHERE role_id = ?', [legacyRequesterRole.id]);
+        await connection.execute('DELETE FROM role_permissions WHERE role_id = ?', [legacyRequesterRole.id]);
+        await connection.execute('DELETE FROM roles WHERE id = ?', [legacyRequesterRole.id]);
+      }
+
+      // Ensure Supervisors carry the request-creation grants they now need.
+      for (const actionSlug of rolePermissions.supervisor || []) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+           WHERE r.slug = 'supervisor'`,
+          [actionSlug]
+        );
+      }
+
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-requester-merged-into-supervisor-v1')"
+      );
+    }
     await connection.commit();
   } catch (error) {
     await connection.rollback();
@@ -248,7 +324,7 @@ export async function migrateRbac(database = pool) {
   if (roleColumns[0]?.columnType.includes("'head_of_department'")) {
     await database.query(
       `ALTER TABLE users MODIFY COLUMN role
-       ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'requestor'`
+       ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'supervisor'`
     );
   }
 }

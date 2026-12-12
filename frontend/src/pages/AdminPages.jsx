@@ -28,7 +28,7 @@ const ROLE_LABELS = {
 };
 // Ordered fallback so the picker is usable before the live role list arrives.
 const FALLBACK_ROLE_OPTIONS = [
-  'requestor', 'supervisor', 'approver', 'finance', 'petty_cash',
+  'supervisor', 'approver', 'finance', 'petty_cash',
   'procurement', 'storekeeper', 'committee', 'auditor', 'admin'
 ].map((slug) => ({ slug, name: ROLE_LABELS[slug] }));
 const ROLES = FALLBACK_ROLE_OPTIONS.map((role) => role.slug);
@@ -169,14 +169,17 @@ function Notice({ notice, onClose }) {
 
 function UserForm({ departments, roleOptions, rolesLoading, initial, defaultDepartmentId, onClose, onSubmit }) {
   const editing = Boolean(initial);
-  const initialRoleSlugs = initial
+  const assignedRoleSlugs = initial
     ? (initial.roleSlugs?.length ? initial.roleSlugs : [initial.role].filter(Boolean))
-    : ['requestor'];
+    : ['supervisor'];
+  const initialRoleSlugs = assignedRoleSlugs.filter((slug) => slug !== 'requestor');
+  if (!initialRoleSlugs.length) initialRoleSlugs.push('supervisor');
   // Prefer the live roles returned by the API. Keep the fallback list so the
   // form still works while loading, and append any role already assigned to
   // the account so an edit never silently drops it from the picker.
   const baseRoleOptions = (roleOptions?.length ? roleOptions : FALLBACK_ROLE_OPTIONS)
-    .map((option) => (typeof option === 'string' ? { slug: option, name: ROLE_LABELS[option] || option } : option));
+    .map((option) => (typeof option === 'string' ? { slug: option, name: ROLE_LABELS[option] || option } : option))
+    .filter((option) => option.slug !== 'requestor');
   const formRoleOptions = [
     ...baseRoleOptions,
     ...initialRoleSlugs
@@ -259,13 +262,11 @@ function UserForm({ departments, roleOptions, rolesLoading, initial, defaultDepa
       {departmentRole && <p className="-mt-2 text-[11px] text-black">
         {departmentRole === 'supervisor'
           ? 'Each department or subdepartment can have only one active Reviewer (Supervisor).'
-          : departmentRole === 'requestor'
-            ? 'The Requester must belong to the department or subdepartment where they work.'
-            : departmentRole === 'storekeeper'
-              ? 'The Stock Keeper must be assigned to the department or subdepartment they support.'
-              : departmentRole === 'approver'
-                ? 'The Approver must be assigned to the department or subdepartment they oversee.'
-                : 'Choose the department or subdepartment where this account works.'}
+          : departmentRole === 'storekeeper'
+            ? 'The Stock Keeper must be assigned to the department or subdepartment they support.'
+            : departmentRole === 'approver'
+              ? 'The Approver must be assigned to the department or subdepartment they oversee.'
+              : 'Choose the department or subdepartment where this account works.'}
       </p>}
       {form.roleSlugs.includes('supervisor') && <label className="flex items-start gap-2 rounded-lg border border-brand bg-white p-3 text-[11px] text-black">
         <input type="checkbox" checked={form.replaceSupervisor} onChange={(event) => setForm({ ...form, replaceSupervisor: event.target.checked })} className="mt-0.5" />
@@ -401,7 +402,7 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
   function downloadTemplate() {
     downloadCsv('procurement-users-template.csv', [
       TEMPLATE_HEADERS,
-      ['Jane', 'Doe', 'jane.doe@example.org', 'requestor', defaultDepartment?.name || departments[0]?.name || 'Procurement', '+250 700 000 000']
+      ['Jane', 'Doe', 'jane.doe@example.org', 'supervisor', defaultDepartment?.name || departments[0]?.name || 'Procurement', '+250 700 000 000']
     ]);
   }
 
@@ -506,7 +507,9 @@ function permissionLabel(permission) {
   return permission.ownUserOnly ? `${label} (own records only)` : label;
 }
 
-function PermissionGroups({ permissions, selectedSlugs, onToggle, search = '' }) {
+function PermissionGroups({
+  permissions, selectedSlugs, inheritedSlugs = [], onToggle, search = '', disabled = false
+}) {
   const searchTerm = search.trim().toLowerCase();
   const groups = permissions.reduce((result, permission) => {
     const label = permissionLabel(permission);
@@ -533,13 +536,22 @@ function PermissionGroups({ permissions, selectedSlugs, onToggle, search = '' })
       className="grid gap-3 border-t border-subtle px-3 py-3 first:border-t-0 sm:grid-cols-[minmax(150px,1fr)_3fr]">
       <h4 className="text-xs font-bold">{humanizeRbacName(subject)}</h4>
       <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-        {groups[subject].map((permission) => <label key={permission.actionSlug}
-          title={permission.description || undefined}
-          className="flex min-w-0 items-start gap-2 text-xs text-black">
-          <input type="checkbox" checked={selectedSlugs.includes(permission.actionSlug)}
-            onChange={() => onToggle(permission.actionSlug)} />
-          <span>{permissionLabel(permission)}</span>
-        </label>)}
+        {groups[subject].map((permission) => {
+          const inherited = inheritedSlugs.includes(permission.actionSlug);
+          return <label key={permission.actionSlug}
+            title={permission.description || undefined}
+            className={`flex min-w-0 items-start gap-2 text-xs ${inherited ? 'text-black/70' : 'text-black'}`}>
+            <input type="checkbox" checked={inherited || selectedSlugs.includes(permission.actionSlug)}
+              disabled={disabled || inherited}
+              onChange={() => onToggle(permission.actionSlug)} />
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span>{permissionLabel(permission)}</span>
+              {inherited && <span className="rounded-full bg-hover px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black">
+                Inherited
+              </span>}
+            </span>
+          </label>;
+        })}
       </div>
     </section>)}
   </div>;
@@ -547,6 +559,7 @@ function PermissionGroups({ permissions, selectedSlugs, onToggle, search = '' })
 
 export function AccessControlPage({
   users, user, onGetRoles, onGetPermissions, onUpdateUserRoles,
+  onUpdateUserPermissions, onRefresh,
   onUpdateRolePermissions, onCreateRole, onUpdateRole, onDeleteRole,
   onCreatePermission, onUpdatePermission, onDeletePermission
 }) {
@@ -561,27 +574,48 @@ export function AccessControlPage({
   const [selectedRoleSlug, setSelectedRoleSlug] = useState('');
   const [selectedUserId, setSelectedUserId] = useState(users[0] ? String(users[0].id) : '');
   const [userRoleSlugs, setUserRoleSlugs] = useState([]);
+  const [directPermissionSlugs, setDirectPermissionSlugs] = useState([]);
   const [selectedPermissionSlugs, setSelectedPermissionSlugs] = useState([]);
   const [roleSearch, setRoleSearch] = useState('');
   const [permissionSearch, setPermissionSearch] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [userPermissionSearch, setUserPermissionSearch] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [editingPermissionId, setEditingPermissionId] = useState(null);
   const [permissionFormOpen, setPermissionFormOpen] = useState(false);
   const [roleForm, setRoleForm] = useState({ name: '', description: '', permissionSlugs: [] });
   const [editingRoleSlug, setEditingRoleSlug] = useState(null);
+  const [rolePermissionModalOpen, setRolePermissionModalOpen] = useState(false);
+  const [rolePermissionError, setRolePermissionError] = useState('');
   const [permissionForm, setPermissionForm] = useState({
     actionSlug: '', action: '', subject: '', description: '', ownUserOnly: false
   });
   const loaders = useRef({ onGetRoles, onGetPermissions, canManageRoles, canManagePermissions });
   loaders.current = { onGetRoles, onGetPermissions, canManageRoles, canManagePermissions };
+  const loadedUserIdRef = useRef('');
 
   const selectedUser = users.find((person) => String(person.id) === selectedUserId);
   const currentRole = roles.find((role) => role.slug === selectedRoleSlug);
   const visibleRoles = roles.filter((role) =>
     `${role.name} ${role.description || ''}`.toLowerCase().includes(roleSearch.trim().toLowerCase())
   );
+  const visibleUsers = users.filter((person) => {
+    const rolesLabel = (person.roleSlugs?.length ? person.roleSlugs : [person.role]).filter(Boolean).join(' ');
+    return `${person.name} ${person.email} ${rolesLabel}`
+      .toLowerCase().includes(userSearch.trim().toLowerCase());
+  });
+  const inheritedPermissionSlugs = roles
+    .filter((role) => userRoleSlugs.includes(role.slug))
+    .flatMap((role) => role.permissionSlugs || []);
+  const inheritedPermissionSet = new Set(inheritedPermissionSlugs);
+  const removableDirectCount = directPermissionSlugs
+    .filter((slug) => !inheritedPermissionSet.has(slug)).length;
+  const selectedUserRoleNames = roles
+    .filter((role) => userRoleSlugs.includes(role.slug))
+    .map((role) => role.name);
   const sections = [
     { id: 'roles', label: 'Roles & Permissions', visible: canManageRoles },
     { id: 'users', label: 'User Assignments', visible: canManageUsers },
@@ -614,9 +648,14 @@ export function AccessControlPage({
   }, [selectedUserId, users]);
 
   useEffect(() => {
-    setUserRoleSlugs(selectedUser?.roleSlugs?.length
-      ? selectedUser.roleSlugs : selectedUser?.role ? [selectedUser.role] : []);
-  }, [selectedUser]);
+    if (loadedUserIdRef.current === selectedUserId) return;
+    loadedUserIdRef.current = selectedUserId;
+    const person = users.find((candidate) => String(candidate.id) === selectedUserId);
+    setUserRoleSlugs(person?.roleSlugs?.length
+      ? person.roleSlugs : person?.role ? [person.role] : []);
+    setDirectPermissionSlugs(person?.permissionSlugs || []);
+    setUserPermissionSearch('');
+  }, [selectedUserId, users]);
 
   useEffect(() => {
     setSelectedPermissionSlugs(currentRole?.permissionSlugs || []);
@@ -644,10 +683,27 @@ export function AccessControlPage({
     if (!selectedUser) return;
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await onUpdateUserRoles(selectedUser.id, userRoleSlugs);
+      if (onRefresh) await onRefresh();
+      setNotice(`Roles saved for ${selectedUser.name}.`);
     } catch (exception) {
       setError(exception.message || 'Unable to update user roles.');
+    } finally { setBusy(false); }
+  }
+
+  async function saveUserPermissions() {
+    if (!selectedUser) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await onUpdateUserPermissions(selectedUser.id, directPermissionSlugs);
+      if (onRefresh) await onRefresh();
+      setNotice(`Permissions saved for ${selectedUser.name}.`);
+    } catch (exception) {
+      setError(exception.message || 'Unable to update user permissions.');
     } finally { setBusy(false); }
   }
 
@@ -657,14 +713,15 @@ export function AccessControlPage({
       return;
     }
     setBusy(true);
-    setError('');
+    setRolePermissionError('');
     try {
       await onUpdateRolePermissions(currentRole.slug, selectedPermissionSlugs);
       setRoles((current) => current.map((role) => role.slug === currentRole.slug
         ? { ...role, permissionSlugs: selectedPermissionSlugs } : role));
+      setRolePermissionModalOpen(false);
     } catch (exception) {
+      setRolePermissionError(exception.message || 'Unable to update role permissions.');
       const reason = exception?.message || 'Unable to update role permissions.';
-      setError(reason);
       if (!exception?.reported) {
         notify({
           type: 'error',
@@ -674,6 +731,13 @@ export function AccessControlPage({
         });
       }
     } finally { setBusy(false); }
+  }
+
+  function closeRolePermissionEditor() {
+    if (busy) return;
+    setSelectedPermissionSlugs(currentRole?.permissionSlugs || []);
+    setRolePermissionError('');
+    setRolePermissionModalOpen(false);
   }
 
   async function saveRole(event) {
@@ -813,7 +877,7 @@ export function AccessControlPage({
       : roleView === 'edit' ? 'Update the role name, description, and permissions.'
         : isRoleDetails ? currentRole.description || 'Review and update the subjects and permissions granted by this role.'
           : 'Manage roles and the permissions assigned to each role.'
-    : section === 'users' ? 'Choose the roles that determine each user’s access.'
+    : section === 'users' ? 'Assign roles to any user, then tick extra permissions to grant them directly.'
       : 'Create, update, and remove CASL action and subject permissions.';
 
   return <>
@@ -828,6 +892,7 @@ export function AccessControlPage({
         </button>)}
       </nav>}
       {error && <ErrorMessage>{error}</ErrorMessage>}
+      {notice && <p className="rounded-lg border border-brand bg-hover px-3 py-2 text-xs font-bold text-black">{notice}</p>}
       {loading ? <p className="py-8 text-center text-xs text-black">Loading roles and permissions…</p> : <>
         {section === 'roles' && roleView === 'list' && <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -936,35 +1001,108 @@ export function AccessControlPage({
               <h3 className="text-sm font-bold">Subjects & Permissions</h3>
               <span className="text-xs text-black">{selectedPermissionSlugs.length} selected</span>
             </div>
-            {canManagePermissions ? <PermissionGroups permissions={permissions}
-              selectedSlugs={selectedPermissionSlugs}
-              onToggle={(slug) => toggleValue(slug, setSelectedPermissionSlugs)} />
+            {canManagePermissions
+              ? <button type="button" disabled={busy} onClick={() => {
+                setSelectedPermissionSlugs(currentRole.permissionSlugs || []);
+                setRolePermissionError('');
+                setRolePermissionModalOpen(true);
+              }} className={primaryActionClass}>Edit Permissions</button>
               : <p className="text-xs text-black">You do not have permission to view or change role permissions.</p>}
-            <div className="flex justify-end border-t border-subtle pt-4">
-              <button type="button" disabled={busy || !canManagePermissions} onClick={saveRolePermissions}
-                className={primaryActionClass}>{busy ? 'Saving permissions...' : 'Save Permissions'}</button>
-            </div>
           </section>
         </div>}
 
-        {section === 'users' && <section className="space-y-4">
-          <label className="block space-y-1.5 text-xs font-bold">User
-            <select value={selectedUserId} onChange={(event) => setSelectedUserId(event.target.value)} className="field">
-              {users.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.email}</option>)}
-            </select>
-          </label>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {roles.map((role) => <label key={role.slug}
-              className="flex items-center gap-2 rounded-lg border border-brand p-3 text-xs">
-              <input type="checkbox" checked={userRoleSlugs.includes(role.slug)}
-                onChange={() => toggleValue(role.slug, setUserRoleSlugs)} />
-              <span><strong className="block">{role.name}</strong>
-                <span className="text-black">{role.description || 'No description provided.'}</span></span>
-            </label>)}
+        {section === 'users' && <section className="grid gap-5 lg:grid-cols-[minmax(220px,320px)_minmax(0,1fr)]">
+          <div className="space-y-3">
+            <label className="relative block">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
+              <input value={userSearch} onChange={(event) => setUserSearch(event.target.value)}
+                className="field pl-9" placeholder="Search all users…" aria-label="Search all users" />
+            </label>
+            <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-brand">
+              {visibleUsers.map((person) => {
+                const active = String(person.id) === selectedUserId;
+                const personRoleSlugs = (person.roleSlugs?.length ? person.roleSlugs : [person.role])
+                  .filter(Boolean);
+                const roleNames = personRoleSlugs
+                  .map((slug) => roles.find((role) => role.slug === slug)?.name || humanizeRbacName(slug))
+                  .join(', ');
+                const personInherited = new Set(personRoleSlugs.flatMap(
+                  (slug) => roles.find((role) => role.slug === slug)?.permissionSlugs || []
+                ));
+                const directCount = (person.permissionSlugs || [])
+                  .filter((slug) => !personInherited.has(slug)).length;
+                return <button key={person.id} type="button"
+                  onClick={() => { setSelectedUserId(String(person.id)); setError(''); setNotice(''); }}
+                  aria-pressed={active}
+                  className={`block w-full border-t border-subtle px-3 py-2.5 text-left text-xs first:border-t-0 ${active ? 'bg-hover' : 'hover:bg-hover'}`}>
+                  <strong className="block truncate text-sm text-black">{person.name}</strong>
+                  <span className="block truncate text-black">{person.email}</span>
+                  <span className="mt-0.5 block truncate text-[11px] text-black">
+                    {roleNames || 'No role'}{person.active ? '' : ' · Inactive'} · {directCount} direct
+                  </span>
+                </button>;
+              })}
+              {!visibleUsers.length && <p className="px-3 py-6 text-center text-xs text-black">
+                {users.length ? 'No users match your search.' : 'No users are available.'}
+              </p>}
+            </div>
+            <p className="text-[11px] text-black">{visibleUsers.length} of {users.length} users shown.</p>
           </div>
-          <div className="flex justify-end border-t border-subtle pt-4">
-            <button type="button" disabled={busy || !selectedUser} onClick={saveUserRoles}
-              className={primaryActionClass}>Save User Roles</button>
+
+          <div className="space-y-5">
+            {!selectedUser ? <EmptyState>Select a user to manage their roles and permissions.</EmptyState> : <>
+              <div className="rounded-lg border border-brand p-4">
+                <h3 className="text-sm font-bold">{selectedUser.name}</h3>
+                <p className="text-xs text-black">{selectedUser.email}</p>
+                <p className="mt-1 text-xs text-black">
+                  Roles: {selectedUserRoleNames.length ? selectedUserRoleNames.join(', ') : 'No role assigned'}
+                </p>
+              </div>
+
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold">Roles</h3>
+                  <span className="text-xs text-black">{userRoleSlugs.length} selected</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {roles.map((role) => <label key={role.slug}
+                    className="flex items-start gap-2 rounded-lg border border-brand p-3 text-xs">
+                    <input type="checkbox" className="mt-0.5" checked={userRoleSlugs.includes(role.slug)}
+                      onChange={() => toggleValue(role.slug, setUserRoleSlugs)} />
+                    <span><strong className="block">{role.name}</strong>
+                      <span className="text-black">{role.description || 'No description provided.'}</span></span>
+                  </label>)}
+                </div>
+                <div className="flex justify-end border-t border-subtle pt-4">
+                  <button type="button" disabled={busy || !selectedUser} onClick={saveUserRoles}
+                    className={primaryActionClass}>Save User Roles</button>
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold">Direct Permissions</h3>
+                    <p className="text-xs text-black">
+                      Checked, locked items are inherited from the user’s roles. Tick any other permission to grant it directly to this user.
+                    </p>
+                  </div>
+                  <span className="text-xs text-black">{inheritedPermissionSet.size} inherited · {removableDirectCount} direct</span>
+                </div>
+                <label className="relative block w-full max-w-md">
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
+                  <input value={userPermissionSearch} onChange={(event) => setUserPermissionSearch(event.target.value)}
+                    className="field pl-9" placeholder="Search all permissions…" aria-label="Search all permissions" />
+                </label>
+                <PermissionGroups permissions={permissions} selectedSlugs={directPermissionSlugs}
+                  inheritedSlugs={inheritedPermissionSlugs} search={userPermissionSearch}
+                  onToggle={(slug) => toggleValue(slug, setDirectPermissionSlugs)} />
+                <div className="flex justify-end border-t border-subtle pt-4">
+                  <button type="button" disabled={busy || !selectedUser} onClick={saveUserPermissions}
+                    className={primaryActionClass}>Save User Permissions</button>
+                </div>
+              </section>
+            </>}
           </div>
         </section>}
 
@@ -996,6 +1134,24 @@ export function AccessControlPage({
       </>}
     </div>
     </PageCard>
+    {section === 'roles' && isRoleDetails && rolePermissionModalOpen && <Modal
+      title={`Edit permissions · ${currentRole.name}`}
+      size="xl"
+      dismissible={!busy}
+      onClose={closeRolePermissionEditor}>
+      <div className="space-y-4">
+        <ErrorMessage>{rolePermissionError}</ErrorMessage>
+        <PermissionGroups permissions={permissions}
+          selectedSlugs={selectedPermissionSlugs}
+          onToggle={(slug) => toggleValue(slug, setSelectedPermissionSlugs)} />
+        <div className="flex justify-end gap-2 border-t border-subtle pt-4">
+          <button type="button" disabled={busy} onClick={closeRolePermissionEditor}
+            className={secondaryActionClass}>Cancel</button>
+          <button type="button" disabled={busy} onClick={saveRolePermissions}
+            className={primaryActionClass}>{busy ? 'Saving…' : 'Save Permissions'}</button>
+        </div>
+      </div>
+    </Modal>}
     {section === 'catalog' && permissionFormOpen && <Modal
       title={editingPermissionId ? 'Update Permission' : 'Add Permission'}
       onClose={() => { if (!busy) clearPermissionForm(); }}

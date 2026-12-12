@@ -11,8 +11,9 @@ import { dateLabel, dateTimeLabel, formatDate } from '../../utils/format.js';
 import { validateDateRange } from '../../utils/dates.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import {
-  APPROVED_STATUS_FILTER, normalizeStatus, statusLabel
+  APPROVED_STATUS_FILTER, isDraft, isInformationRequired, isReturnedByHod, normalizeStatus, statusLabel
 } from '../../utils/status.js';
+import { rolesForUser } from '../../utils/access.js';
 
 const REPORT = {
   exportKey: 'portalRequisitions',
@@ -63,6 +64,7 @@ function selectedStatusLabel(value) {
 function supervisorActionLabel(request) {
   const destination = request.hodDestination || request.routingDestination;
   if (destination) return `Routed to ${destination}`;
+  if (request.requestedDestination) return `Destination: ${request.requestedDestination}`;
   if (request.supervisorDecision === 'Information Required') return 'Clarification requested';
   return 'Awaiting review';
 }
@@ -108,6 +110,14 @@ export default function RequesterRequests({
   const [generatedAt, setGeneratedAt] = useState(() => new Date().toISOString());
 
   const requestId = query.request;
+  // A Supervisor creates their own request and then forwards it to the Head of
+  // Department. The detail view therefore switches to the Supervisor routing
+  // view after submission, while drafts and clarification responses remain
+  // editable through the requester view.
+  const canRouteOwnRequests = rolesForUser(user).includes('supervisor');
+  const detailNeedsRequesterAction = Boolean(detail)
+    && (isDraft(detail.status) || isInformationRequired(detail.status) || isReturnedByHod(detail.status));
+  const detailPortal = canRouteOwnRequests && !detailNeedsRequesterAction ? 'supervisor' : 'requester';
   const rangeError = validateDateRange(filters.from, filters.to);
   const listParams = {
     search: filters.search,
@@ -428,9 +438,10 @@ export default function RequesterRequests({
     </div>}
     {detail && <RequestDetail
       requisition={detail}
-      portal="requester"
+      portal={detailPortal}
       issuanceReference={query.issuance || ''}
       portalApi={portalApi}
+      user={user}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Messages', { userId, request })}
       onEdit={!history && detail.status === 'Draft'

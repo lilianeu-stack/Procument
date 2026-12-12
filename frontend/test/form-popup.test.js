@@ -50,6 +50,16 @@ test('message composers open as popups instead of inline forms', () => {
   assert.doesNotMatch(messages, /className="space-y-3 border-t border-subtle p-4"/);
 });
 
+test('role permissions edit in a popup and close after a successful save', () => {
+  const adminPages = read('../src/pages/AdminPages.jsx');
+
+  assert.match(adminPages, /rolePermissionModalOpen && <Modal/);
+  assert.match(adminPages, /<PermissionGroups permissions=\{permissions\}[\s\S]*onToggle=\{\(slug\) => toggleValue\(slug, setSelectedPermissionSlugs\)\}/);
+  assert.match(adminPages, /await onUpdateRolePermissions\(currentRole\.slug, selectedPermissionSlugs\);[\s\S]*setRolePermissionModalOpen\(false\);/);
+  assert.match(adminPages, /rolePermissionError[\s\S]*Save Permissions/);
+  assert.match(adminPages, /className=\{primaryActionClass\}>Edit Permissions<\/button>/);
+});
+
 test('supervisor review opens request details without approval or rejection controls', () => {
   const approvals = read('../src/components/portals/SupervisorApprovals.jsx');
 

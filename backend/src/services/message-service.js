@@ -20,15 +20,17 @@ const ADMIN_PORTAL_ROLES = new Set([
   'admin', 'procurement', 'finance', 'committee', 'petty_cash'
 ]);
 const CONTACT_ROLES = {
-  admin: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
+  admin: ['admin', 'procurement', 'supervisor', 'storekeeper',
     'approver', 'finance', 'petty_cash'],
-  procurement: ['admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
+  procurement: ['admin', 'procurement', 'supervisor', 'storekeeper',
     'approver', 'finance'],
-  supervisor: ['requestor', 'approver'],
-  requestor: ['supervisor'],
-  storekeeper: ['supervisor', 'requestor'],
-  approver: ['supervisor', 'finance', 'procurement', 'admin'],
-  finance: ['admin', 'procurement', 'approver', 'petty_cash'],
+  // Supervisors now also act as their Department's requester, so they can
+  // message every department-side colleague: peers, Stock Keepers and Approvers.
+  supervisor: ['supervisor', 'storekeeper', 'approver', 'procurement', 'finance', 'admin'],
+  requestor: ['supervisor', 'storekeeper', 'approver'],
+  storekeeper: ['supervisor', 'storekeeper', 'approver'],
+  approver: ['supervisor', 'storekeeper', 'finance', 'procurement', 'admin'],
+  finance: ['admin', 'procurement', 'approver', 'petty_cash', 'supervisor'],
   petty_cash: ['admin', 'finance']
 };
 const MAX_ATTACHMENTS = 5;
@@ -107,10 +109,10 @@ function pairAllowed(user, row, scope) {
   if (viewerRole === 'approver' && otherRole === 'supervisor') return true;
   if (viewerRole === 'supervisor' && otherRole === 'approver') return true;
   if (MANAGER_ROLES.has(viewerRole)) {
-    return ['supervisor', 'requestor', 'storekeeper'].includes(otherRole);
+    return ['supervisor', 'requestor', 'storekeeper', 'approver'].includes(otherRole);
   }
   if (MANAGER_ROLES.has(otherRole)) {
-    return ['supervisor', 'requestor', 'storekeeper'].includes(viewerRole);
+    return ['supervisor', 'requestor', 'storekeeper', 'approver'].includes(viewerRole);
   }
   if (['supervisor', 'requestor'].includes(viewerRole)
       && ['supervisor', 'requestor'].includes(otherRole)) {
@@ -554,26 +556,23 @@ async function saveAttachments(connection, messageId, attachments) {
   }
 }
 
+function messagesPageLink(role) {
+  // Supervisors own the former Requester portal; its messaging page is named
+  // "Department Messages".
+  if (role === 'supervisor' || role === 'requestor') return '#/supervisor/Department%20Messages';
+  if (role === 'storekeeper') return '#/stockkeeper/Messages';
+  if (role === 'approver') return '#/hod/Messages';
+  if (role === 'finance') return '#/finance/Messages';
+  if (role === 'petty_cash') return '#/petty-cash/Messages';
+  return '#/admin/Messages';
+}
+
 function messageLink(role, messageId, requisitionId) {
-  if (role === 'supervisor') {
-    return `#/requester/Messages?message=${messageId}`;
-  }
-  if (role === 'requestor') {
-    return `#/supervisor/Department%20Messages?message=${messageId}`;
-  }
-  if (role === 'storekeeper') {
-    return `#/stockkeeper/Messages?message=${messageId}`;
-  }
-  if (role === 'approver') {
-    return `#/hod/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
-  }
-  if (role === 'finance') {
-    return `#/finance/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
-  }
-  if (role === 'petty_cash') {
-    return `#/petty-cash/Messages?message=${messageId}${requisitionId ? `&request=${requisitionId}` : ''}`;
-  }
-  return `#/admin/Messages?message=${messageId}`;
+  const params = new URLSearchParams();
+  if (messageId) params.set('message', String(messageId));
+  if (requisitionId) params.set('request', String(requisitionId));
+  const suffix = params.toString();
+  return `${messagesPageLink(role)}${suffix ? `?${suffix}` : ''}`;
 }
 
 export async function createMessage(user, payload, connection = pool) {
@@ -719,7 +718,7 @@ export async function createMessage(user, payload, connection = pool) {
   let recipients = [];
   if (announcement) {
     const [rows] = await connection.execute(
-      `SELECT id FROM users WHERE department_id = ? AND role = 'requestor' AND active = TRUE`,
+      `SELECT id FROM users WHERE department_id = ? AND active = TRUE`,
       [departmentId]
     );
     recipients = rows.map((row) => Number(row.id)).filter((id) => id !== Number(user.id));
@@ -738,7 +737,7 @@ export async function createMessage(user, payload, connection = pool) {
     );
     const recipientRole = recipientRows[0]?.role || '';
     const link = announcement
-      ? '#/requester/Messages'
+      ? messagesPageLink(recipientRole)
       : messageLink(recipientRole, messageId, requisitionId);
     await createNotification(connection, recipientId, announcement ? 'Department announcement' : 'New message',
       `${user.name}: ${body || 'A document was attached.'}`, link, 'message');

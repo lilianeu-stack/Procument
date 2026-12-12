@@ -24,7 +24,10 @@ function Metric({ label, value, icon: Icon, onClick }) {
     : <article className={className}>{content}</article>;
 }
 
-export default function CombinedDashboard({ dashboard = {}, user, onNavigate, loading = false }) {
+export default function CombinedDashboard({ dashboard, user, onNavigate, loading = false }) {
+  // Data begins as null while the first summaries load, so normalize it here.
+  // A default parameter only covers undefined, not null.
+  const summaries = dashboard || {};
   const metrics = [];
   const add = (label, value, icon, page, query) => {
     if (value === undefined || value === null) return;
@@ -33,16 +36,16 @@ export default function CombinedDashboard({ dashboard = {}, user, onNavigate, lo
       onClick: page && canAccessPage(user, page) ? () => onNavigate(page, query) : undefined
     });
   };
-  const admin = dashboard.administrator || {};
+  const admin = summaries.administrator || {};
   const core = admin.core || {};
   const received = admin.receivedRequests || {};
   const rfqs = admin.rfqs || {};
-  const requester = dashboard.requester?.stats || {};
-  const supervisor = dashboard.supervisor?.stats || {};
-  const stock = dashboard.stockkeeper?.stats || {};
-  const finance = dashboard.finance?.stats || {};
-  const approver = dashboard.approver?.stats || {};
-  const pettyCash = dashboard.pettyCash?.stats || {};
+  const requester = summaries.requester?.stats || {};
+  const supervisor = summaries.supervisor?.stats || {};
+  const stock = summaries.stockkeeper?.stats || {};
+  const finance = summaries.finance?.stats || {};
+  const approver = summaries.approver?.stats || {};
+  const pettyCash = summaries.pettyCash?.stats || {};
 
   add('Purchase requests', core.requisitions?.total, ClipboardList, 'Requisitions');
   add('Requests awaiting procurement', received.new, Clock3, RECEIVED_REQUESTS_PAGE, { statusGroup: 'new' });
@@ -53,7 +56,7 @@ export default function CombinedDashboard({ dashboard = {}, user, onNavigate, lo
   add('My requests awaiting review', requester.pending, Clock3, 'My Procurement Requests', { status: 'Pending Supervisor Review' });
   add('My approved requests', requester.approved, CheckCircle2, 'My Procurement Requests', { status: 'approved' });
 
-  add('Department requesters', supervisor.requesters, UsersRound, 'Requesters');
+  add('Department users', supervisor.requesters, UsersRound, 'Department Users');
   add('Department requests awaiting review', supervisor.pending, ClipboardCheck, 'Approvals');
   add('Department requests submitted', supervisor.submitted, ClipboardList, 'Procurement Requests');
 
@@ -71,7 +74,7 @@ export default function CombinedDashboard({ dashboard = {}, user, onNavigate, lo
   add('Petty cash ready to pay', pettyCash.readyToPay, Wallet, 'Instructions');
   add('Petty cash completed', pettyCash.completed, CheckCircle2, 'Payment Records');
 
-  if (loading && !Object.keys(dashboard).length) {
+  if (loading && !Object.keys(summaries).length) {
     return <div role="status" aria-label="Loading dashboard summaries" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
       {Array.from({ length: 6 }, (_value, index) => <div key={index} className="min-h-[120px] animate-pulse rounded-xl border border-brand bg-white p-5">
         <div className="h-3 w-2/3 rounded bg-hover" />

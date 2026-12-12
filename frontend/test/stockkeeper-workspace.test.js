@@ -247,9 +247,11 @@ test('Supervisor routes only to Stock Keeper or HOD without approving the reques
   assert.match(detail, /portalApi\.routeRequest\(requisition\.id, \{ destination, comments: routingComments\.trim\(\) \}\)/);
 });
 
-test('Supervisor sidebar exposes the review queue and notification links use canonical pages', () => {
+test('Supervisor sidebar exposes review and request navigation without create link', () => {
   const supervisorLinks = ROLE_NAVIGATION.supervisor[0].links;
   assert.ok(supervisorLinks.some(({ name }) => name === 'Approvals'), 'Approvals must be reachable from the Supervisor sidebar');
+  assert.ok(supervisorLinks.some(({ name }) => name === 'My Procurement Requests'));
+  assert.equal(supervisorLinks.some(({ name }) => name === 'Create Purchase Request'), false);
   assert.match(supervisorSidebar, /roleNavigationGroupsForUser/);
   assert.match(app, /const routedDestination = canonicalPage\(parsed\.page\) \|\| defaultPageForUser\(user\)/);
   assert.match(app, /canAccessPage\(user, routedDestination\)/);

@@ -1171,6 +1171,34 @@ test('administrator can manage roles and permissions which apply on the next req
     assert.equal(effectivePermission.action, 'update');
     assert.equal(effectivePermission.ownUserOnly, true);
 
+    // A permission can be granted directly to a user even when none of their
+    // roles provides it, and removing the direct grant revokes it again.
+    const directGrant = await request(`/admin/rbac/users/${users.roleChange.id}/permissions`, {
+      method: 'PUT', user: admin, body: { permissionSlugs: [testPermissionSlug] }
+    });
+    assert.equal(directGrant.response.status, 200, directGrant.data.message);
+    const directAuth = await request('/auth/me', { user: users.roleChange });
+    assert.deepEqual(directAuth.data.user.directPermissionSlugs, [testPermissionSlug]);
+    assert.equal(directAuth.data.user.permissions.some(
+      (permission) => permission.actionSlug === testPermissionSlug
+    ), true);
+    const listedUsers = await request('/admin/users', { user: admin });
+    const listedRoleChange = listedUsers.data.users.find((person) => person.id === users.roleChange.id);
+    assert.deepEqual(listedRoleChange.permissionSlugs, [testPermissionSlug]);
+    const invalidDirectGrant = await request(`/admin/rbac/users/${users.roleChange.id}/permissions`, {
+      method: 'PUT', user: admin, body: { permissionSlugs: ['does_not_exist'] }
+    });
+    assert.equal(invalidDirectGrant.response.status, 400);
+    const directCleared = await request(`/admin/rbac/users/${users.roleChange.id}/permissions`, {
+      method: 'PUT', user: admin, body: { permissionSlugs: [] }
+    });
+    assert.equal(directCleared.response.status, 200, directCleared.data.message);
+    const clearedAuth = await request('/auth/me', { user: users.roleChange });
+    assert.deepEqual(clearedAuth.data.user.directPermissionSlugs, []);
+    assert.equal(clearedAuth.data.user.permissions.some(
+      (permission) => permission.actionSlug === testPermissionSlug
+    ), false);
+
     await request(`/admin/rbac/roles/${testRoleSlug}/permissions`, {
       method: 'PUT', user: admin, body: { permissionSlugs: [testPermissionSlug] }
     });
@@ -1184,6 +1212,9 @@ test('administrator can manage roles and permissions which apply on the next req
   } finally {
     await request(`/admin/rbac/users/${users.procurement.id}/roles`, {
       method: 'PUT', user: admin, body: { roleSlugs: ['procurement'] }
+    });
+    await request(`/admin/rbac/users/${users.roleChange.id}/permissions`, {
+      method: 'PUT', user: admin, body: { permissionSlugs: [] }
     });
     if (createdPermission) {
       await request(`/admin/rbac/permissions/${createdPermission.id}`, { method: 'DELETE', user: admin });

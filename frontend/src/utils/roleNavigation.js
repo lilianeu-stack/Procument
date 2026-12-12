@@ -1,6 +1,6 @@
 import {
   Activity, Archive, ArrowDownToLine, Bell, BookOpen, Boxes, Building2,
-  ClipboardCheck, ClipboardList, FileBarChart, FilePlus2, FileText, History,
+  ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
   Users, UsersRound, Wallet
@@ -44,8 +44,8 @@ const ROLE_NAVIGATION = {
     { section: 'REQUESTER', links: links(
       [REQUESTER_PAGES[0], LayoutDashboard],
       [REQUESTER_PAGES[1], ClipboardList],
-      [REQUESTER_PAGES[2], FilePlus2],
-      [REQUESTER_PAGES[3], History]
+      [REQUESTER_PAGES[3], History],
+      [REQUESTER_PAGES[4], MessageSquare]
     ) }
   ],
   supervisor: [
@@ -56,8 +56,7 @@ const ROLE_NAVIGATION = {
       [SUPERVISOR_PAGES[3], UsersRound],
       [SUPERVISOR_PAGES[4], ClipboardList],
       [SUPERVISOR_PAGES[5], ClipboardCheck],
-      [SUPERVISOR_PAGES[6], Boxes],
-      [SUPERVISOR_PAGES[7], MessageSquare]
+      [SUPERVISOR_PAGES[6], ClipboardList]
     ) }
   ],
   approver: [

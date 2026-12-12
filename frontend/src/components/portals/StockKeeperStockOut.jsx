@@ -6,6 +6,9 @@ import {
   EmptyState, ErrorState, LoadingState, PortalBadge, TableScroll,
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
+import {
+  DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection, DocumentSheet, DocumentTitle
+} from '../documents/DocumentTemplate.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 
 const transactionKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -159,54 +162,71 @@ export default function StockKeeperStockOut({ portalApi, initial = null }) {
 
     {issue && <Modal title={`Issue stock · ${issue.reference}`} size="xl" onClose={() => setIssue(null)}>
       <form onSubmit={submitIssue} className="space-y-4 text-xs text-black">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="block font-bold">Issue date
-            <input type="date" required value={issue.date} onChange={(event) => setIssue({ ...issue, date: event.target.value })} className="field" />
-          </label>
-          <label className="block font-bold">Received by
-            <input required value={issue.receivedBy} onChange={(event) => setIssue({ ...issue, receivedBy: event.target.value })} className="field" />
-          </label>
-          <label className="block font-bold">Reference
-            <input readOnly value={issue.reference} className="field bg-white" />
-          </label>
-        </div>
-        <TableScroll minWidth={840}>
-          <table className="w-full text-left text-xs">
-            <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['Issue', 'Item', 'Outstanding', 'Available', 'Quantity', 'Unit', 'Remarks'].map((name) => <th key={name} className="px-2 py-2">{name}</th>)}</tr>
-            </thead>
-            <tbody className="divide-y">
-              {issue.lines.map((line, index) => <tr key={line.storeRequestItemId}>
-                <td className="px-2 py-2"><input type="checkbox" checked={line.selected}
-                  onChange={(event) => setIssue({
-                    ...issue,
-                    lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, selected: event.target.checked } : item)
-                  })} /></td>
-                <td className="px-2 py-2 font-bold">{line.itemName}</td>
-                <td className="px-2 py-2">{line.outstanding} {line.unit}</td>
-                <td className="px-2 py-2">{line.available} {line.unit}</td>
-                <td className="px-2 py-2"><input type="number" min="1" max={Math.min(line.outstanding, line.available)} required={line.selected} disabled={!line.selected}
-                  value={line.quantity} onChange={(event) => setIssue({
-                    ...issue,
-                    lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, quantity: event.target.value } : item)
-                  })} className="field h-9 w-28" /></td>
-                <td className="px-2 py-2">{line.unit}</td>
-                <td className="px-2 py-2"><input value={line.remarks} disabled={!line.selected} onChange={(event) => setIssue({
-                  ...issue,
-                  lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, remarks: event.target.value } : item)
-                })} className="field h-9 min-w-32" /></td>
-              </tr>)}
-            </tbody>
-          </table>
-        </TableScroll>
-        <div className="rounded-lg border border-subtle bg-white p-3">
-          <strong>Items to issue:</strong> {issue.lines.filter((line) => line.selected && number(line.quantity) > 0)
-            .map((line) => `${line.itemName}: ${line.quantity} ${line.unit}`).join('; ') || 'None'}
-        </div>
-        <label className="block font-bold">Reason for quantities not issued / issue comments
-          <textarea rows="3" value={issue.comments} onChange={(event) => setIssue({ ...issue, comments: event.target.value })} className="field h-auto py-2" />
-        </label>
-        <div className="flex flex-wrap justify-end gap-2">
+        <DocumentSheet label={`Stock out document ${issue.reference}`}>
+          <DocumentHeader meta={[issue.reference, 'Stock out', dateLabel(issue.date)]} />
+          <DocumentTitle subtitle={issue.reference}>STOCK OUT DOCUMENT</DocumentTitle>
+
+          <DocumentInfo>
+            <label className="official-field">
+              <span className="official-label">Issue date</span>
+              <input type="date" required value={issue.date}
+                onChange={(event) => setIssue({ ...issue, date: event.target.value })} className="field" />
+            </label>
+            <label className="official-field">
+              <span className="official-label">Received by</span>
+              <input required value={issue.receivedBy}
+                onChange={(event) => setIssue({ ...issue, receivedBy: event.target.value })} className="field" />
+            </label>
+            <label className="official-field">
+              <span className="official-label">Reference</span>
+              <input readOnly value={issue.reference} className="field bg-white" />
+            </label>
+          </DocumentInfo>
+
+          <DocumentSection title="Items to issue">
+            <TableScroll minWidth={840}>
+              <table className="official-table">
+                <thead>
+                  <tr>{['Issue', 'Item', 'Outstanding', 'Available', 'Quantity', 'Unit', 'Remarks'].map((name) =>
+                    <th key={name}>{name}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {issue.lines.map((line, index) => <tr key={line.storeRequestItemId}>
+                    <td><input type="checkbox" checked={line.selected}
+                      onChange={(event) => setIssue({
+                        ...issue,
+                        lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, selected: event.target.checked } : item)
+                      })} /></td>
+                    <td className="font-bold">{line.itemName}</td>
+                    <td>{line.outstanding} {line.unit}</td>
+                    <td>{line.available} {line.unit}</td>
+                    <td><input type="number" min="1" max={Math.min(line.outstanding, line.available)} required={line.selected} disabled={!line.selected}
+                      value={line.quantity} onChange={(event) => setIssue({
+                        ...issue,
+                        lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, quantity: event.target.value } : item)
+                      })} className="field h-9 w-28" /></td>
+                    <td>{line.unit}</td>
+                    <td><input value={line.remarks} disabled={!line.selected} onChange={(event) => setIssue({
+                      ...issue,
+                      lines: issue.lines.map((item, itemIndex) => itemIndex === index ? { ...line, remarks: event.target.value } : item)
+                    })} className="field h-9 min-w-32" /></td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </TableScroll>
+          </DocumentSection>
+
+          <DocumentSection title="Issue summary">
+            <p><strong>Items to issue:</strong> {issue.lines.filter((line) => line.selected && number(line.quantity) > 0)
+              .map((line) => `${line.itemName}: ${line.quantity} ${line.unit}`).join('; ') || 'None'}</p>
+            <label className="mt-3 block font-bold">Reason for quantities not issued / issue comments
+              <textarea rows="3" value={issue.comments} onChange={(event) => setIssue({ ...issue, comments: event.target.value })} className="field h-auto py-2" />
+            </label>
+          </DocumentSection>
+
+          <DocumentFooter reference={issue.reference} note="Stock out entry" />
+        </DocumentSheet>
+        <div className="no-print flex flex-wrap justify-end gap-2">
           <button type="button" className={secondaryButtonClass()} onClick={() => setIssue(null)}>Cancel</button>
           <button type="submit" disabled={busy} className={primaryButtonClass()}><PackageCheck size={14} />{busy ? 'Saving stock-out…' : 'Confirm stock-out'}</button>
         </div>

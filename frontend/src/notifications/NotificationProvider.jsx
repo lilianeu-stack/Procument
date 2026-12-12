@@ -153,7 +153,10 @@ export function NotificationProvider({ children }) {
             suppressGlobalError: true
           });
         } catch (error) {
-          if (error.status === 401 || shouldRetryPersistence(error)) {
+          // A role without notification access cannot persist this notice.
+          // Dropping it avoids an endless 403 retry loop.
+          if (error.status === 403) continue;
+          if (shouldRetryPersistence(error)) {
             remaining.push(...queue.slice(index));
             break;
           }

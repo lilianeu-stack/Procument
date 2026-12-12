@@ -5,16 +5,13 @@ import pool from '../config/db.js';
 import { writeAudit } from '../lib/events.js';
 import { allowPermission, allowRoles } from '../middleware/auth.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
-import { USER_ROLES } from '../utils/roles.js';
+import { ASSIGNABLE_ROLES, USER_ROLES } from '../utils/roles.js';
 import { clearSettingsCache, getSettings, saveSettings, SETTINGS_DEFAULTS } from '../services/settings.js';
 
 const router = Router();
 const ROLES = USER_ROLES;
-// Portal roles that can be stored in users.role (the database ENUM). Roles
-// created later through Access Control can also be assigned through
-// user_roles; they just cannot become the account's primary portal role.
-const NEW_USER_ROLES = new Set(USER_ROLES);
-const DEPARTMENT_ASSIGNED_ROLES = USER_ROLES.filter((role) => role !== 'admin');
+const NEW_USER_ROLES = new Set(ASSIGNABLE_ROLES);
+const DEPARTMENT_ASSIGNED_ROLES = ASSIGNABLE_ROLES.filter((role) => role !== 'admin');
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_ROWS = 500;
 const SLUG_PATTERN = /^[a-z][a-z0-9_]{1,99}$/;
@@ -421,6 +418,47 @@ router.put('/rbac/users/:id/roles', allowPermission('manage', 'Users'), async (r
   } finally { connection.release(); }
 });
 
+router.put('/rbac/users/:id/permissions', allowPermission('manage', 'Users'), async (req, res, next) => {
+  const userId = parseId(req.params.id);
+  const permissionSlugs = req.body.permissionSlugs;
+  if (!userId || !Array.isArray(permissionSlugs) ||
+      permissionSlugs.some((slug) => typeof slug !== 'string')) {
+    return badRequest(res, 'permissionSlugs must be an array of permission slugs.');
+  }
+  const slugs = [...new Set(permissionSlugs)];
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [users] = await connection.execute('SELECT id FROM users WHERE id = ? LIMIT 1 FOR UPDATE', [userId]);
+    if (!users.length) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'User not found.' });
+    }
+    const [permissions] = slugs.length
+      ? await connection.query('SELECT id, action_slug FROM permissions WHERE action_slug IN (?)', [slugs])
+      : [[]];
+    if (permissions.length !== slugs.length) {
+      await connection.rollback();
+      return badRequest(res, 'One or more permission slugs do not exist.');
+    }
+    await connection.execute('DELETE FROM user_permissions WHERE user_id = ?', [userId]);
+    for (const permission of permissions) {
+      await connection.execute(
+        'INSERT INTO user_permissions (user_id, permission_id, granted_by) VALUES (?, ?, ?)',
+        [userId, permission.id, req.user.id]
+      );
+    }
+    await writeAudit(connection, req.user.id, 'user_permissions_updated', 'user', String(userId), {
+      permissionSlugs: slugs
+    });
+    await connection.commit();
+    return res.json({ userId, permissionSlugs: slugs });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally { connection.release(); }
+});
+
 router.get('/settings', async (_req, res, next) => {
   try {
     const settings = await getSettings();
@@ -476,6 +514,7 @@ function mapUser(row) {
     phone: row.phone || '',
     role: row.role,
     roleSlugs: row.roleSlugs ? row.roleSlugs.split(',') : [],
+    permissionSlugs: row.permissionSlugs ? row.permissionSlugs.split(',') : [],
     active: Boolean(row.active),
     departmentId: row.departmentId ?? null,
     department: row.department || '',
@@ -661,7 +700,10 @@ router.get('/users', async (req, res, next) => {
         u.department_id AS departmentId, d.name AS department,
         (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
            FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-          WHERE ur.user_id = u.id) AS roleSlugs
+          WHERE ur.user_id = u.id) AS roleSlugs,
+        (SELECT GROUP_CONCAT(p.action_slug ORDER BY p.action_slug SEPARATOR ',')
+           FROM user_permissions up JOIN permissions p ON p.id = up.permission_id
+          WHERE up.user_id = u.id) AS permissionSlugs
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
        WHERE 1 = 1 ${clause}
        ORDER BY u.id`,
@@ -1071,6 +1113,10 @@ router.patch('/users/:id', async (req, res, next) => {
     const nextRoleSlugs = requestedRoleSlugs;
     let nextRole = role === undefined ? current.role : role;
     if (nextRoleSlugs) {
+      if (nextRoleSlugs.includes('requestor')) {
+        await connection.rollback();
+        return badRequest(res, 'Requester is no longer an assignable role. Use Reviewer (Supervisor).');
+      }
       const foundRoles = await existingRoleSlugs(connection, nextRoleSlugs);
       if (foundRoles.length !== nextRoleSlugs.length) {
         await connection.rollback();

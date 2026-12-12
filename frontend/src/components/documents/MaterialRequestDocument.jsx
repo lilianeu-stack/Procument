@@ -1,24 +1,56 @@
-import { createPortal } from 'react-dom';
 import { dateLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
+import {
+  DocumentField, DocumentFooter, DocumentHeader, DocumentInfo,
+  DocumentNotes, DocumentSheet, DocumentTitle, SignatureGrid, hasValue
+} from './DocumentTemplate.jsx';
 
-// The sheet is rendered normally inside the modal for on-screen viewing and a
-// second print-only copy is portalled to <body>. Print CSS hides everything
-// except .official-print-root, so A4 output contains only the official form.
-function OfficialSheet({ children, label }) {
-  const sheet = () => <article className="official-document material-request-document" aria-label={label}>
-    {children}
-  </article>;
-  return <>
-    {sheet()}
-    {typeof document !== 'undefined'
-      ? createPortal(<div className="official-print-root">{sheet()}</div>, document.body)
-      : null}
-  </>;
-}
-
-function hasValue(value) {
-  return value !== null && value !== undefined && String(value).trim() !== '';
+// Column definitions drive both the visible-column filtering (only columns that
+// carry data are printed) and the row rendering. This keeps the official form
+// aligned with the data actually present on each request.
+function columnsFor() {
+  return [
+    {
+      key: 'number',
+      label: 'Item #',
+      weight: 0.6,
+      align: 'center',
+      hasValue: () => true,
+      render: (_item, index) => index + 1
+    },
+    {
+      key: 'itemName',
+      label: 'Item Description',
+      weight: 2.6,
+      hasValue: (item) => hasValue(item.itemName) || hasValue(item.description),
+      render: (item) => <>
+        <span className="official-strong">{item.itemName || '—'}</span>
+        {hasValue(item.description) && <span className="official-subtext">{item.description}</span>}
+      </>
+    },
+    {
+      key: 'quantity',
+      label: 'Quantity',
+      weight: 0.7,
+      align: 'center',
+      hasValue: (item) => hasValue(item.quantity),
+      render: (item) => item.quantity ?? '—'
+    },
+    {
+      key: 'unit',
+      label: 'Unit of Measure',
+      weight: 0.9,
+      hasValue: (item) => hasValue(item.unit),
+      render: (item) => item.unit || 'unit'
+    },
+    {
+      key: 'remarks',
+      label: 'Remarks',
+      weight: 1.2,
+      hasValue: (item) => hasValue(item.remarks),
+      render: (item) => item.remarks || '—'
+    }
+  ];
 }
 
 export default function MaterialRequestDocument({ requisition = {} }) {
@@ -27,84 +59,75 @@ export default function MaterialRequestDocument({ requisition = {} }) {
   const requestedAt = requisition.submittedAt || requisition.createdAt;
   const displayReference = requisitionDisplayReference(requisition);
   const supervisor = requisition.supervisorName || requisition.approvedBy || '';
-  const paddedItems = [
-    ...items,
-    ...Array.from({ length: Math.max(0, 8 - items.length) }, () => null)
-  ];
+  const destination = requisition.requestedDestination
+    || requisition.routingDestination
+    || requisition.hodDestination
+    || '';
+  const columns = columnsFor();
+  const visibleColumns = columns.filter((column) => items.some((item, index) => column.hasValue(item, index)));
+  const totalColumnWeight = visibleColumns.reduce((sum, column) => sum + column.weight, 0);
 
-  return <OfficialSheet label="Official material request form">
-    <header className="official-header">
-      <img src="/procurement-logo.png" alt="Hope Haven logo" className="official-logo" />
-      <div className="official-header-text">
-        <strong>HOPE HAVEN</strong>
-        <span>PROCUREMENT &amp; STORES</span>
-      </div>
-      <div className="official-header-meta">
-        <span>{displayReference}</span>
-        <span>{requisition.status || 'Draft'}</span>
-        <span>{dateLabel(requestedAt)}</span>
-      </div>
-    </header>
+  const signatures = [
+    {
+      label: 'Prepared by (Requested by)',
+      name: requester,
+      date: requestedAt ? dateLabel(requestedAt) : '',
+      signature: requisition.requesterSignature
+    },
+    {
+      label: 'Reviewed by (Supervisor)',
+      name: supervisor,
+      date: requisition.supervisorDecisionAt ? dateLabel(requisition.supervisorDecisionAt) : '',
+      signature: requisition.supervisorSignature
+    },
+    {
+      label: 'Approved by (Head of Department)',
+      name: requisition.hodName || '',
+      date: requisition.hodDecisionAt ? dateLabel(requisition.hodDecisionAt) : '',
+      signature: requisition.hodSignature
+    }
+  ].filter((entry) => entry.label.startsWith('Prepared')
+    || hasValue(entry.name) || hasValue(entry.date) || hasValue(entry.signature));
 
-    <h1 className="official-title">MATERIAL REQUEST FORM</h1>
+  return <DocumentSheet label="Official material request form">
+    <DocumentHeader meta={[displayReference, requisition.status || 'Draft', dateLabel(requestedAt)]} />
 
-    <div className="official-details">
-      <div className="official-field">
-        <span className="official-label">Requesting Department:</span>
-        <span className="official-value">{requisition.department || '—'}</span>
-      </div>
-      <div className="official-field">
-        <span className="official-label">Location where the items are needed:</span>
-        <span className="official-value">{requisition.location || '—'}</span>
-      </div>
-    </div>
+    <DocumentTitle subtitle={requisition.title || ''}>MATERIAL REQUEST FORM</DocumentTitle>
+
+    <DocumentInfo>
+      <DocumentField label="Requesting Department:" value={requisition.department || '—'} />
+      <DocumentField label="Location where the items are needed:" value={requisition.location || '—'} />
+      <DocumentField label="Send to:" value={destination} />
+      <DocumentField label="Requested At:" value={requestedAt ? dateLabel(requestedAt) : '—'} />
+      {hasValue(requisition.budgetCode) && <DocumentField label="Budget code:" value={requisition.budgetCode} />}
+      {hasValue(requisition.requiredBy) && <DocumentField label="Required by:" value={dateLabel(requisition.requiredBy)} />}
+    </DocumentInfo>
 
     {items.length > 0 && <table className="official-table">
       <colgroup>
         {visibleColumns.map((column) => <col key={column.key} style={{ width: `${column.weight / totalColumnWeight * 100}%` }} />)}
       </colgroup>
       <thead>
-        <tr>{visibleColumns.map((column) => <th key={column.key}>{column.label}</th>)}</tr>
+        <tr>{visibleColumns.map((column) => <th key={column.key} className={column.align === 'center' ? 'official-center' : ''}>{column.label}</th>)}</tr>
       </thead>
       <tbody>
         {items.map((item, index) => <tr key={item.id ?? `line-${index}`}>
-          {visibleColumns.map((column) => <td key={column.key} className={column.key === 'number' || column.key === 'quantity' ? 'official-center' : ''}>
+          {visibleColumns.map((column) => <td key={column.key} className={column.align === 'center' ? 'official-center' : ''}>
             {column.render(item, index)}
           </td>)}
         </tr>)}
       </tbody>
     </table>}
 
-    <div className="official-purpose">
-      <span className="official-label">Purposes the goods are requested for:</span>
-      <p>{requisition.justification || ''}</p>
-    </div>
+    <DocumentNotes label="Purposes the goods are requested for:">
+      {requisition.justification}
+    </DocumentNotes>
 
-    <div className="official-approval-grid">
-      <div>
-        <span className="official-label">Name(Requested by):</span>
-        <span className="official-value">{requester || '—'}</span>
-      </div>
-      <div>
-        <span className="official-label">Signature:</span>
-        <span className="official-value official-signature-line">{requester ? 'Digitally submitted' : ''}</span>
-      </div>
-      <div>
-        <span className="official-label">Requested At:</span>
-        <span className="official-value">{requestedAt ? dateLabel(requestedAt) : ''}</span>
-      </div>
-      <div>
-        <span className="official-label">Supervisor (routing only):</span>
-        <span className="official-value">{supervisor}</span>
-      </div>
-      <div>
-        <span className="official-label">Routed to:</span>
-        <span className="official-value">{destination}</span>
-      </div>
-      <div>
-        <span className="official-label">Routed at:</span>
-        <span className="official-value">{requisition.routedAt ? dateLabel(requisition.routedAt) : ''}</span>
-      </div>
-    </div>
-  </OfficialSheet>;
+    {hasValue(requisition.informationResponse) && <DocumentNotes label="Response to information request:">
+      {requisition.informationResponse}
+    </DocumentNotes>}
+
+    <SignatureGrid signatures={signatures} />
+    <DocumentFooter reference={displayReference} note={`Status: ${requisition.status || 'Draft'}`} />
+  </DocumentSheet>;
 }

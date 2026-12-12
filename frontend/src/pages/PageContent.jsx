@@ -10,6 +10,7 @@ import GoodsReceiptsPage from './GoodsReceiptsPage.jsx';
 import InvoicesPage from './InvoicesPage.jsx';
 import StoreRequestsPage from './StoreRequestsPage.jsx';
 import { AccessControlPage, AuditLogsPage, UsersPage } from './AdminPages.jsx';
+import DocumentArchivePage from '../components/portals/DocumentArchivePage.jsx';
 import ReceivedRequests from '../components/portals/ReceivedRequests.jsx';
 import ProcurementDocumentView from '../components/portals/ProcurementDocumentView.jsx';
 import ProcurementProcessingPage from '../components/portals/ProcurementProcessingPage.jsx';
@@ -17,7 +18,7 @@ import PortalMessages from '../components/portals/PortalMessages.jsx';
 import NotificationsPage from '../notifications/NotificationsPage.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
 import {
-  ACCESS_CONTROL_PAGE, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE,
+  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE,
   PROFILE_PAGE, RECEIVED_REQUESTS_PAGE, defaultPageForUser, roleLabel, rolesForUser
 } from '../utils/access.js';
 import { reportForPage } from '../utils/reportFields.js';
@@ -110,6 +111,8 @@ export default function PageContent({
       onGetRoles={actions.onGetRbacRoles}
       onGetPermissions={actions.onGetRbacPermissions}
       onUpdateUserRoles={actions.onUpdateUserRoles}
+      onUpdateUserPermissions={actions.onUpdateUserPermissions}
+      onRefresh={actions.onRefresh}
       onUpdateRolePermissions={actions.onUpdateRolePermissions}
       onCreateRole={actions.onCreateRbacRole}
       onUpdateRole={actions.onUpdateRbacRole}
@@ -124,6 +127,8 @@ export default function PageContent({
     content = <Suspense fallback={<div role="status" className="rounded-xl border border-slate-100 bg-white p-8 text-sm text-black">Loading email inbox…</div>}>
       <EmailInboxPage actions={actions} query={query} />
     </Suspense>;
+  } else if (page === DOCUMENT_ARCHIVE_PAGE) {
+    content = <DocumentArchivePage portal="admin" query={query} user={data.user} />;
   } else if (page === 'Messages') {
     content = <PortalMessages
       portal="admin"

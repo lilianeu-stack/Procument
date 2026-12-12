@@ -7,6 +7,13 @@ function source(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
 }
 
+test('App imports the combined dashboard it renders for multi-role users', () => {
+  const app = source('../src/App.jsx');
+
+  assert.match(app, /import CombinedDashboard from '\.\/components\/portals\/CombinedDashboard\.jsx'/);
+  assert.match(app, /portalContent = <CombinedDashboard/);
+});
+
 test('procurement workflow keeps only the request summary and Create RFQ action', () => {
   const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
   assert.match(workflow, /Create RFQ/);
@@ -379,22 +386,14 @@ test('My Department hides the heading above department cards', () => {
 
   assert.match(app, /portal === 'supervisor' && \([\s\S]*?activePage === 'My Department'[\s\S]*?activePage === 'Procurement Requests'/);
   assert.doesNotMatch(overview, /eyebrow="Department"|title="My Department"|Details of your assigned Department/);
-  assert.match(overview, /View all Requesters/);
+  assert.match(overview, /View all Department users/);
 });
 
-test('Supervisor sidebar contains only the eight approved pages in order', () => {
+test('Supervisor sidebar uses role navigation without a Create Purchase Request link', () => {
   const sidebar = source('../src/components/portals/SupervisorSidebar.jsx');
   const links = ROLE_NAVIGATION.supervisor[0].links.map(({ label, name }) => label || name);
-  assert.deepEqual(links, [
-    'Supervisor Dashboard',
-    'Department Overview',
-    'My Departments',
-    'Requesters',
-    'Procurement Requests',
-    'Approvals',
-    'Stock Overview',
-    'Department Messages'
-  ]);
+  assert.ok(links.includes('My Procurement Requests'));
+  assert.equal(links.includes('Create Purchase Request'), false);
   assert.match(sidebar, /roleNavigationGroupsForUser/);
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
 });

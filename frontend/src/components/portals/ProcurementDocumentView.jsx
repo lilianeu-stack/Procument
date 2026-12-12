@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, ClipboardList, Copy, Eye, FileCheck2, FileText, Link2, RefreshCw, Send } from 'lucide-react';
+import { ArrowLeft, Copy, FileCheck2, FileText, Link2, RefreshCw, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import SignatureUpload from '../ui/SignatureUpload.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
-import StatusBadge from '../ui/StatusBadge.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import {
-  EmptyState, ErrorState, KeyValue, LoadingState, TableScroll,
+  EmptyState, ErrorState, LoadingState, TableScroll,
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
+import {
+  DocumentField, DocumentInfo, DocumentNotes, DocumentSection
+} from '../documents/DocumentTemplate.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
 import { normalizeStatus } from '../../utils/status.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
@@ -21,18 +23,13 @@ function hasValue(value) {
   return value !== null && value !== undefined && String(value).trim() !== '';
 }
 
-function Field({ label, value, children, className = '' }) {
-  if (!hasValue(value)) return null;
-  return <KeyValue label={label} className={className}>{children ?? value}</KeyValue>;
-}
-
 function Section({ title, icon: Icon, children, id }) {
-  return <section id={id} className="overflow-hidden rounded-xl border border-brand bg-white">
-    <header className="flex items-center gap-2 border-b border-subtle px-5 py-3">
+  return <section id={id} className="official-section">
+    <header className="official-section-header">
       {Icon && <Icon size={15} className="text-black" />}
-      <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">{title}</h2>
+      <h2 className="official-section-title">{title}</h2>
     </header>
-    <div className="p-5">{children}</div>
+    <div className="official-section-body">{children}</div>
   </section>;
 }
 
@@ -49,7 +46,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   const [senderSignature, setSenderSignature] = useState(null);
   const [senderNote, setSenderNote] = useState('');
   const [sendError, setSendError] = useState('');
-  const [showOfficial, setShowOfficial] = useState(false);
   const [linksOpen, setLinksOpen] = useState(false);
   const [sentForms, setSentForms] = useState([]);
   const [linkBusy, setLinkBusy] = useState(false);
@@ -186,141 +182,57 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
       dates={`Requested ${dateTimeLabel(request.submittedAt || request.createdAt)} · Forwarded ${dateTimeLabel(request.forwardedAt)}`}
     />
 
-    <section className="overflow-hidden rounded-xl border border-brand bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-5 border-b border-subtle bg-white px-6 py-6">
-        <div className="max-w-3xl">
-          <button type="button" onClick={back}
-            className="mb-3 inline-flex items-center gap-1.5 text-[11px] font-bold text-black hover:underline">
-            <ArrowLeft size={14} />Back to Received Requests
-          </button>
-          <div className="mb-2 text-[10px] font-extrabold uppercase tracking-[.14em] text-black">
-            Supervisor-forwarded request document
-          </div>
-          <h1 className="display-font text-2xl font-extrabold tracking-tight">{title}</h1>
-          <p className="mt-2 text-xs leading-5 text-black">
-            Original submission details and Supervisor decision are preserved exactly as received.
-          </p>
-        </div>
-        <div className="min-w-[180px] rounded-xl border border-brand bg-white px-5 py-4">
-          <div className="text-[10px] font-extrabold uppercase tracking-[.12em] text-black">Request reference</div>
-          <div className="display-font mt-1 text-xl font-extrabold tracking-tight">{displayReference}</div>
-          <div className="mt-3"><StatusBadge value={request.status} /></div>
-        </div>
-      </div>
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-subtle px-5 py-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setShowOfficial(true)} className={secondaryButtonClass()}>
-            <Eye size={14} />View Official Request Form
-          </button>
-          <DownloadButton type="requisition" id={id} format="pdf" label="Download PDF" />
-          <PrintButton label="Print Document" />
-          <button type="button" onClick={openSendModal} disabled={busy || requestCompleted}
-            title={requestCompleted ? 'This request is completed.' : undefined}
-            className={secondaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
-            <Send size={14} />Send to another user (Peticash)
-          </button>
-          <button type="button" onClick={openLinksModal} disabled={busy} className={secondaryButtonClass('disabled:opacity-50')}>
-            <Link2 size={14} />Response links
-          </button>
-        </div>
-        <button type="button" onClick={continueProcessing} disabled={requestCompleted}
+    <div className="no-print flex flex-wrap items-center justify-between gap-3 border border-brand bg-white px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={back}
+          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-black hover:underline">
+          <ArrowLeft size={14} />Back to Received Requests
+        </button>
+        <DownloadButton type="requisition" id={id} format="pdf" label="Download PDF" />
+        <PrintButton label="Print Document" />
+        <button type="button" onClick={openSendModal} disabled={busy || requestCompleted}
           title={requestCompleted ? 'This request is completed.' : undefined}
-          className={primaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
-          <FileCheck2 size={14} />Continue Procurement Processing
+          className={secondaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
+          <Send size={14} />Send to another user (Peticash)
+        </button>
+        <button type="button" onClick={openLinksModal} disabled={busy} className={secondaryButtonClass('disabled:opacity-50')}>
+          <Link2 size={14} />Response links
         </button>
       </div>
-    </section>
-
-    {notice && <p role="status" className="no-print rounded-lg border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p>}
-
-    <div className="grid gap-5 xl:grid-cols-2">
-      <Section title="Request information" icon={ClipboardList}>
-        <dl className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-          <Field label="Request reference" value={displayReference}>{displayReference}</Field>
-          <Field label="Requesting department" value={request.department}>{request.department}</Field>
-          <Field label="Requester name" value={request.requester}>{request.requester}</Field>
-          <Field label="Requested At" value={request.submittedAt || request.createdAt}>
-            {dateTimeLabel(request.submittedAt || request.createdAt)}
-          </Field>
-          <Field label="Current status" value={request.status}><StatusBadge value={request.status} /></Field>
-          <Field label="Location where items are needed" value={request.location}>{request.location}</Field>
-          <Field label="Request title" value={request.title}>{request.title}</Field>
-          <Field label="Requester email" value={request.requesterEmail}>{request.requesterEmail}</Field>
-          <Field label="Requester phone" value={request.requesterPhone}>{request.requesterPhone}</Field>
-        </dl>
-        <Field label="Purpose of the request" value={request.justification} className="mt-5 border-t border-subtle pt-4">
-          <p className="whitespace-pre-wrap text-xs leading-6 text-black">{request.justification}</p>
-        </Field>
-        <Field label="Requester response to information request" value={request.informationResponse} className="mt-4 border-t border-subtle pt-4">
-          <p className="whitespace-pre-wrap text-xs leading-6 text-black">{request.informationResponse}</p>
-        </Field>
-      </Section>
-
-      <Section title="Supervisor information" icon={FileCheck2}>
-        <dl className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-          <Field label="Supervisor name" value={request.supervisorName || request.forwardedByName}>
-            {request.supervisorName || request.forwardedByName}
-          </Field>
-          <Field label="Approval or rejection status" value={request.supervisorDecision}>
-            {request.supervisorDecision}
-          </Field>
-          <Field label="Forwarded to Procurement date" value={request.forwardedAt}>
-            {dateTimeLabel(request.forwardedAt)}
-          </Field>
-          <Field label="Forwarded by" value={request.forwardedByName || request.supervisorName}>
-            {request.forwardedByName || request.supervisorName}
-          </Field>
-          <Field label="Supervisor department" value={request.supervisorDepartment || request.department}>
-            {request.supervisorDepartment || request.department}
-          </Field>
-        </dl>
-        <Field label="Supervisor comments" value={request.supervisorNotes} className="mt-5 border-t border-subtle pt-4">
-          <p className="whitespace-pre-wrap text-xs leading-6 text-black">{request.supervisorNotes}</p>
-        </Field>
-        {request.supervisorDecision === 'Approved' && <div className="mt-5 border-t border-subtle pt-4">
-          <div className="text-[10px] font-extrabold uppercase tracking-wide text-black">Approved by signature</div>
-          {request.supervisorSignature
-            ? <img src={request.supervisorSignature} alt="Approved by signature"
-                className="mt-2 max-h-16 max-w-full object-contain" />
-            : <p className="mt-2 text-[11px] leading-5 text-black">Digitally approved — no signature image was uploaded.</p>}
-        </div>}
-        <div className="mt-5 flex items-start gap-2 rounded-lg border border-brand px-3 py-3 text-[11px] leading-5 text-black">
-          <FileCheck2 size={15} className="mt-0.5 shrink-0" />
-          <span>
-            This request was sent to Procurement by an authorized Department Supervisor. An approval sends the
-            complete request and its attachments to Procurement immediately.
-          </span>
-        </div>
-      </Section>
+      <button type="button" onClick={continueProcessing} disabled={requestCompleted}
+        title={requestCompleted ? 'This request is completed.' : undefined}
+        className={primaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
+        <FileCheck2 size={14} />Continue Procurement Processing
+      </button>
     </div>
 
-    <Section title={`Requested items (${items.length})`} icon={FileText}>
-      {items.length ? <TableScroll minWidth={900}>
-        <table className="w-full text-left text-xs">
-          <thead className="text-[10px] uppercase text-black">
-            <tr>
-              {['Item #', 'Item description', 'Quantity', 'Unit of measure', 'Remarks'].map((heading) =>
-                <th key={heading} className="whitespace-nowrap border-b border-subtle px-3 py-2.5 font-extrabold">{heading}</th>)}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-subtle">
-            {items.map((item, index) => <tr key={item.id} className="hover:bg-brand">
-              <td className="whitespace-nowrap px-3 py-3 font-bold">{index + 1}</td>
-              <td className="min-w-[240px] px-3 py-3">
-                <span className="font-bold text-black">{item.itemName || '—'}</span>
-                {hasValue(item.description) && <span className="mt-1 block whitespace-pre-wrap text-[11px] text-black">{item.description}</span>}
-              </td>
-              <td className="whitespace-nowrap px-3 py-3">{item.quantity ?? '—'}</td>
-              <td className="whitespace-nowrap px-3 py-3">{item.unit || '—'}</td>
-              <td className="px-3 py-3 text-black">{hasValue(item.remarks) ? item.remarks : '—'}</td>
-            </tr>)}
-          </tbody>
-        </table>
-      </TableScroll> : <EmptyState
-        title="No items recorded"
-        description="The original request did not include item lines."
-      />}
-    </Section>
+    {notice && <p role="status" className="no-print border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p>}
+
+    <MaterialRequestDocument requisition={request} />
+
+    <DocumentSection title="Procurement intake details" className="no-print">
+      <DocumentInfo>
+        <DocumentField label="Request reference" value={displayReference} />
+        <DocumentField label="Current status" value={request.status} />
+        <DocumentField label="Requesting department" value={request.department} />
+        <DocumentField label="Requester name" value={request.requester} />
+        <DocumentField label="Requested At" value={dateTimeLabel(request.submittedAt || request.createdAt)} />
+        <DocumentField label="Location where items are needed" value={request.location} />
+        <DocumentField label="Supervisor name" value={request.supervisorName || request.forwardedByName} />
+        <DocumentField label="Supervisor decision" value={request.supervisorDecision} />
+        <DocumentField label="Forwarded to Procurement" value={dateTimeLabel(request.forwardedAt)} />
+        <DocumentField label="Forwarded by" value={request.forwardedByName || request.supervisorName} />
+        <DocumentField label="Supervisor department" value={request.supervisorDepartment || request.department} />
+      </DocumentInfo>
+      <DocumentNotes label="Purpose of the request:">{request.justification}</DocumentNotes>
+      <DocumentNotes label="Supervisor comments:">{request.supervisorNotes}</DocumentNotes>
+      <DocumentNotes label="Requester response to information request:">{request.informationResponse}</DocumentNotes>
+      {request.supervisorDecision === 'Approved' && <DocumentNotes label="Approved by signature:">
+        {request.supervisorSignature
+          ? <img src={request.supervisorSignature} alt="Approved by signature" className="max-h-16 max-w-full object-contain" />
+          : 'Digitally approved — no signature image was uploaded.'}
+      </DocumentNotes>}
+    </DocumentSection>
 
     {sendOpen && <Modal title="Send requested items to another user" size="lg" onClose={() => !busy && setSendOpen(false)}>
       <form onSubmit={sendToAnotherUser} className="space-y-5">
@@ -424,16 +336,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
           title="No response links yet"
           description="Use Send to another user to create a public response form."
         />}
-      </div>
-    </Modal>}
-
-    {showOfficial && <Modal title="Official material request form" size="xl" onClose={() => setShowOfficial(false)}>
-      <div className="no-print mb-4 flex flex-wrap justify-end gap-2">
-        <PrintButton label="Print official form" />
-        <DownloadButton type="requisition" id={id} format="pdf" label="Download official PDF" />
-      </div>
-      <div className="max-h-[65vh] overflow-auto rounded-lg border border-brand bg-white p-3">
-        <MaterialRequestDocument requisition={request} />
       </div>
     </Modal>}
   </div>;

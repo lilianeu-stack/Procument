@@ -35,6 +35,7 @@ import requestResponse from './request-response.js';
 import committeeReview from './committee-review.js';
 import profile from './profile.js';
 import payments from './payments.js';
+import documentArchive from './document-archive.js';
 
 const router = Router();
 const procurementRoles = ['admin', 'procurement'];
@@ -121,11 +122,12 @@ function sidebarPagesForRole(role) {
   if (role === 'supervisor') {
     return [
       SIDEBAR_PAGES.supervisorApprovals, SIDEBAR_PAGES.supervisorRequests,
-      SIDEBAR_PAGES.departmentMessages, SIDEBAR_PAGES.notifications
+      SIDEBAR_PAGES.requesterRequests, SIDEBAR_PAGES.departmentMessages, SIDEBAR_PAGES.notifications
     ];
   }
   if (role === 'requestor') {
-    return [SIDEBAR_PAGES.requesterRequests, SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications];
+    // Legacy accounts still resolve to the Supervisor portal pages.
+    return [SIDEBAR_PAGES.requesterRequests, SIDEBAR_PAGES.departmentMessages, SIDEBAR_PAGES.notifications];
   }
   if (role === 'storekeeper') {
     return [
@@ -189,8 +191,11 @@ const MODULE_NOTIFICATION_CONDITIONS = {
   [SIDEBAR_PAGES.purchaseOrders]: `(n.link LIKE '/purchase-orders/%' OR n.link LIKE '#/admin/Purchase%20orders%' OR n.link LIKE '#/admin/Purchase orders%')`,
   [SIDEBAR_PAGES.supervisorApprovals]: `n.link LIKE '#/supervisor/Approvals%'`,
   [SIDEBAR_PAGES.supervisorRequests]: `(n.link LIKE '#/supervisor/Procurement%20Requests%' OR n.link LIKE '#/supervisor/Procurement Requests%')`,
-  [SIDEBAR_PAGES.requesterRequests]: `(n.link LIKE '#/requester/My%20Procurement%20Requests%'
+  [SIDEBAR_PAGES.requesterRequests]: `(n.link LIKE '#/supervisor/My%20Procurement%20Requests%'
+    OR n.link LIKE '#/supervisor/My Procurement Requests%'
+    OR n.link LIKE '#/requester/My%20Procurement%20Requests%'
     OR n.link LIKE '#/requester/My Procurement Requests%'
+    OR (n.link LIKE '#/supervisor/Department%20Messages%request=%' AND n.link NOT LIKE '%message=%')
     OR (n.link LIKE '#/requester/Messages%request=%' AND n.link NOT LIKE '%message=%'))`,
   [SIDEBAR_PAGES.stockRequests]: `(n.link LIKE '#/stockkeeper/Requests%20from%20Supervisors%'
     OR n.link LIKE '#/stockkeeper/Requests%20to%20Issue%')`,
@@ -309,9 +314,12 @@ router.get('/sidebar-counts', async (req, res, next) => {
          COALESCE(SUM(CASE WHEN n.link LIKE '#/supervisor/Approvals%' THEN 1 ELSE 0 END), 0) AS approvals,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/supervisor/Procurement%20Requests%'
            OR n.link LIKE '#/supervisor/Procurement Requests%' THEN 1 ELSE 0 END), 0) AS supervisorRequests,
-         COALESCE(SUM(CASE WHEN n.link LIKE '#/requester/My%20Procurement%20Requests%'
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/supervisor/My%20Procurement%20Requests%'
+           OR n.link LIKE '#/supervisor/My Procurement Requests%'
+           OR n.link LIKE '#/requester/My%20Procurement%20Requests%'
            OR n.link LIKE '#/requester/My Procurement Requests%' THEN 1 ELSE 0 END), 0) AS requesterRequests,
-         COALESCE(SUM(CASE WHEN n.link LIKE '#/requester/Messages%request=%'
+         COALESCE(SUM(CASE WHEN (n.link LIKE '#/supervisor/Department%20Messages%request=%'
+           OR n.link LIKE '#/requester/Messages%request=%')
            AND n.link NOT LIKE '%message=%'
            THEN 1 ELSE 0 END), 0) AS requesterRequestMessages,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Display%20before%20delivery%' THEN 1 ELSE 0 END), 0) AS displayBeforeDelivery,
@@ -419,6 +427,7 @@ router.patch('/notifications/read-all', async (req, res, next) => {
 router.use('/profile', profile);
 router.use('/messages', messages);
 router.use('/notifications', notifications);
+router.use(documentArchive);
 
 // Portal boundaries are evaluated against every assigned role. Permission
 // middleware still guards the requested feature; this only blocks unrelated
@@ -437,13 +446,14 @@ router.use((req, res, next) => {
     || req.path === '/notifications' || req.path.startsWith('/notifications/')
     || req.path === '/messages' || req.path.startsWith('/messages/')
     || req.path === '/portal/session'
+    || req.path === '/documents/archive' || req.path.startsWith('/documents/archive/')
     || req.path === '/exports' || req.path.startsWith('/exports/')
     || roles.has('auditor') && (req.path === '/auditor/audit-logs' || req.path.startsWith('/auditor/audit-logs/'))
     || roles.has('committee') && (req.path === '/rfqs' || req.path.startsWith('/rfqs/')
       || req.path === '/committee-recommendations' || req.path.startsWith('/committee-recommendations/')
       || req.path.startsWith('/purchase-order-pricing/requests/'))
-    || roles.has('supervisor') && req.path.startsWith('/portal/supervisor/')
-    || roles.has('requestor') && req.path.startsWith('/portal/requester/')
+    || (roles.has('supervisor') || roles.has('requestor'))
+      && (req.path.startsWith('/portal/supervisor/') || req.path.startsWith('/portal/requester/'))
     || roles.has('storekeeper') && req.path.startsWith('/portal/stockkeeper/')
     || roles.has('approver') && req.path.startsWith('/portal/hod/')
     || roles.has('finance') && req.path.startsWith('/portal/finance/')
@@ -716,7 +726,7 @@ router.get('/requisitions', async (req, res, next) => {
   }
 });
 
-router.post('/requisitions', allowRoles('requestor'), async (req, res, next) => {
+router.post('/requisitions', allowRoles('requestor', 'supervisor'), async (req, res, next) => {
   const { justification, budgetCode } = req.body;
   const items = Array.isArray(req.body.items) ? req.body.items : [{
     itemName: req.body.itemName,

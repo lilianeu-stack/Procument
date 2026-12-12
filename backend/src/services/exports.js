@@ -369,7 +369,7 @@ const EXPORT_DEFINITIONS = {
       ORDER BY cm.last_name, cm.first_name`
   },
   supervisorRequesters: {
-    label: 'Department Requesters',
+    label: 'Department Users',
     role: 'supervisor',
     dateFields: { created: 'u.created_at' },
     defaultField: 'created',
@@ -382,12 +382,12 @@ const EXPORT_DEFINITIONS = {
     ],
     sortable: { name: 'u.name', email: 'u.email', status: 'u.active' },
     sql: `
-      SELECT u.name AS Requester, u.email AS Email, COALESCE(u.phone, '—') AS Phone,
+      SELECT u.name AS User, u.email AS Email, COALESCE(u.phone, '—') AS Phone,
         IF(u.active, 'Active', 'Inactive') AS Status,
         (SELECT COUNT(*) FROM requisitions r WHERE r.requester_id = u.id) AS Requests,
         u.created_at AS 'Created at'
       FROM users u
-      WHERE u.role = 'requestor' AND u.active = TRUE {{dateFilter}}
+      WHERE u.active = TRUE {{dateFilter}}
       ORDER BY u.name`
   },
   supervisorStock: {
@@ -443,7 +443,7 @@ const EXPORT_DEFINITIONS = {
         SELECT requester_id, COUNT(*) AS stockIssues FROM inventory_movements
         WHERE movement_type = 'Issue' AND direction = 'Out' GROUP BY requester_id
       ) issueSummary ON issueSummary.requester_id = u.id
-      WHERE u.role = 'requestor' {{dateFilter}}
+      WHERE u.role IN ('supervisor', 'requestor') {{dateFilter}}
       ORDER BY u.name`
   },
   stockkeeperItems: {
@@ -1111,7 +1111,10 @@ export async function fetchRecord(type, id, user) {
     throw error;
   }
   if (type === 'requisition' && !roles.has('admin')) {
-    let allowed = roles.has('requestor') && Number(row.requesterId) === Number(user.id);
+    // A Supervisor now creates their own requests, so their own record is always
+    // in scope in addition to their Department's records.
+    let allowed = ['requestor', 'supervisor'].some((role) => roles.has(role))
+      && Number(row.requesterId) === Number(user.id);
     if (roles.has('supervisor')) {
       const allowedDepartment = row.supervisorDepartmentId ?? row.requesterDepartmentId;
       allowed ||= Number(user.departmentId) === Number(allowedDepartment);
@@ -1572,92 +1575,65 @@ async function drawGoodsReceiptDocument(doc, record) {
 }
 
 async function drawGenericRecordDocument(doc, record) {
-  drawBrand(doc);
-  let y = 116;
-  doc.font('Helvetica-Bold').fontSize(16).fillColor(THEME.ink).text(record.label, 40, y);
-  y += 20;
-  doc.font('Helvetica').fontSize(10).fillColor(THEME.ink).text(`Reference: ${record.reference}`, 40, y);
-  y += 24;
+  const title = String(record.label || 'BUSINESS DOCUMENT').toUpperCase();
+  const pageStart = officialPageStart(record, title);
+  const margin = 40;
+  const columnWidth = (doc.page.width - 100) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
 
-  function ensure(height) {
-    if (y + height > doc.page.height - 56) {
-      doc.addPage();
-      y = 48;
-      drawBrand(doc);
-      y = 116;
-    }
+  const meta = record.meta || [];
+  for (let index = 0; index < meta.length; index += 2) {
+    y = ensureSpace(doc, y, 34, pageStart);
+    const left = meta[index];
+    const right = meta[index + 1];
+    drawOfficialField(doc, left.label, left.value, margin, y, columnWidth);
+    if (right) drawOfficialField(doc, right.label, right.value, secondColumnX, y, columnWidth);
+    y += 34;
   }
-
-  doc.font('Helvetica-Bold').fontSize(10).fillColor(THEME.ink).text('Record details', 40, y);
-  y += 16;
-  const half = (doc.page.width - 100) / 2;
-  for (let index = 0; index < record.meta.length; index += 2) {
-    ensure(32);
-    const rowY = y;
-    for (const offset of [0, 1]) {
-      const entry = record.meta[index + offset];
-      if (!entry) continue;
-      const x = 40 + offset * half;
-      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.ink).text(entry.label.toUpperCase(), x, rowY);
-      doc.font('Helvetica').fontSize(9).fillColor(THEME.ink)
-        .text(entry.value, x, rowY + 11, { width: half - 12, lineBreak: false, ellipsis: true });
-    }
-    y += 32;
-  }
-  y += 12;
+  y += 8;
 
   if (record.notes) {
-    ensure(60);
-    doc.font('Helvetica-Bold').fontSize(10).fillColor(THEME.ink).text('Notes / justification', 40, y);
-    y += 16;
-    doc.font('Helvetica').fontSize(9).fillColor(THEME.ink)
-      .text(record.notes, 40, y, { width: doc.page.width - 80 });
-    y = doc.y + 14;
-  }
-
-  async function table(title, rows) {
-    if (!rows.length) return;
-    ensure(60);
-    doc.font('Helvetica-Bold').fontSize(10).fillColor(THEME.ink).text(title, 40, y);
-    y += 18;
-    const columns = Object.keys(rows[0]);
-    const usable = doc.page.width - 80;
-    const widths = columns.map((column) => {
-      const longest = Math.max(column.length, ...rows.slice(0, 12).map((row) => displayValue(row[column]).length));
-      return Math.min(220, Math.max(70, longest * 5));
-    });
-    const scale = usable / widths.reduce((sum, width) => sum + width, 0);
-    const scaled = widths.map((width) => width * scale);
-    let x = 40;
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.ink).rect(40, y, usable, 20).fill(THEME.brand);
-    columns.forEach((column, index) => {
-      doc.fillColor(THEME.ink).text(String(column).toUpperCase(), x + 4, y + 6, { width: scaled[index] - 8, ellipsis: true });
-      x += scaled[index];
-    });
-    y += 20;
-    doc.fillColor(THEME.ink).font('Helvetica').fontSize(8);
-    rows.forEach((row, rowIndex) => {
-      if (y + 20 > doc.page.height - 56) {
-        doc.addPage(); y = 48; drawBrand(doc); y = 116;
-        doc.font('Helvetica-Bold').fontSize(10).fillColor(THEME.ink).text(title, 40, y);
-        y += 18;
-        doc.fillColor(THEME.ink).font('Helvetica').fontSize(8);
-      }
-      if (rowIndex % 2 === 1) doc.rect(40, y, usable, 20).fill(THEME.surface);
-      x = 40;
-      columns.forEach((column, index) => {
-        doc.fillColor(THEME.ink).text(displayValue(row[column]), x + 4, y + 6, {
-          width: scaled[index] - 8, ellipsis: true, lineBreak: false
-        });
-        x += scaled[index];
-      });
-      y += 20;
-    });
+    y = ensureSpace(doc, y, 60, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text('PURPOSE / NOTES', margin, y, { width: doc.page.width - 80 });
     y += 14;
+    doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
+      .text(record.notes, margin, y, { width: doc.page.width - 80 });
+    y = Math.max(doc.y + 12, y + 28);
   }
 
-  await table('Items and details', record.items);
-  await table('Activity and approval history', record.activity);
+  function columnsFor(rows) {
+    const keys = Object.keys(rows[0] || {});
+    return keys.map((key) => {
+      const label = key.replace(/([A-Z])/g, ' $1').replace(/^./, (character) => character.toUpperCase());
+      const longest = Math.max(label.length,
+        ...rows.slice(0, 12).map((row) => documentValue(row[key]).length));
+      const numeric = rows.slice(0, 12).every((row) => {
+        const value = documentValue(row[key]);
+        return value === '' || !Number.isNaN(Number(value));
+      });
+      return {
+        key,
+        label,
+        weight: Math.min(3.5, Math.max(0.6, longest / 12)),
+        align: numeric ? 'right' : 'left'
+      };
+    });
+  }
+
+  function table(sectionTitle, rows) {
+    if (!rows || !rows.length) return;
+    y = ensureSpace(doc, y, 60, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(sectionTitle.toUpperCase(), margin, y, { width: doc.page.width - 80 });
+    y += 14;
+    y = drawOfficialTable(doc, { columns: columnsFor(rows), rows, y, pageStart });
+    y += 4;
+  }
+
+  table('Items and details', record.items);
+  table('Activity and approval history', record.activity);
 }
 
 export async function renderRecordPdf(record) {
@@ -1928,8 +1904,8 @@ export async function fetchPortalRequisitions(query, user) {
       error.status = 403;
       throw error;
     }
-    scopes.push('r.department_id = ?');
-    params.push(account.department_id);
+    scopes.push('(r.department_id = ? OR r.requester_id = ?)');
+    params.push(account.department_id, user.id);
   }
   where.push(`(${scopes.join(' OR ')})`);
 

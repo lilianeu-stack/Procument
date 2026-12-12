@@ -5,19 +5,44 @@ import { hasApiPermission, permissionsForApiRequest } from '../src/lib/route-per
 import { rolePermissions } from '../src/seeds/role_permissions.js';
 
 test('authorization unions permissions across all assigned roles', async () => {
+  const roleRows = [
+    { role: 'admin', actionSlug: 'manage_settings', action: 'manage', subject: 'Settings', ownUserOnly: 0 },
+    { role: 'requestor', actionSlug: 'read_profile', action: 'read', subject: 'User', ownUserOnly: 1 }
+  ];
   const database = {
-    execute: async () => [[
-      { role: 'admin', actionSlug: 'manage_settings', action: 'manage', subject: 'Settings', ownUserOnly: 0 },
-      { role: 'requestor', actionSlug: 'read_profile', action: 'read', subject: 'User', ownUserOnly: 1 }
-    ]]
+    execute: async (query) => query.includes('FROM user_permissions')
+      ? [[]]
+      : [roleRows]
   };
   const authorization = await loadAuthorization(database, 7);
   const ability = abilityForPermissions(authorization.permissions, 7);
 
   assert.deepEqual(authorization.roles, ['admin', 'requestor']);
+  assert.deepEqual(authorization.directPermissionSlugs, []);
   assert.equal(ability.can('manage', 'Settings'), true);
   assert.equal(hasPermission(ability, 'read', 'User', { id: 7 }), true);
   assert.equal(hasPermission(ability, 'read', 'User', { id: 8 }), false);
+});
+
+test('authorization adds direct user permissions on top of role permissions', async () => {
+  const roleRows = [
+    { role: 'requestor', actionSlug: 'read_profile', action: 'read', subject: 'User', ownUserOnly: 1 }
+  ];
+  const directRows = [
+    { actionSlug: 'read_payments', action: 'read', subject: 'Payment', ownUserOnly: 0 }
+  ];
+  const database = {
+    execute: async (query) => query.includes('FROM user_permissions')
+      ? [directRows]
+      : [roleRows]
+  };
+  const authorization = await loadAuthorization(database, 9);
+  const ability = abilityForPermissions(authorization.permissions, 9);
+
+  assert.deepEqual(authorization.roles, ['requestor']);
+  assert.deepEqual(authorization.directPermissionSlugs, ['read_payments']);
+  assert.equal(ability.can('read', 'Payment'), true);
+  assert.equal(ability.can('read', 'User'), true);
 });
 
 test('authorization does not restore a primary role excluded from explicit role assignments', async () => {
@@ -26,6 +51,7 @@ test('authorization does not restore a primary role excluded from explicit role 
   ];
   const database = {
     execute: async (query, params) => {
+      if (query.includes('FROM user_permissions')) return [[]];
       if (query.startsWith('SELECT DISTINCT')) return [rows];
       throw new Error(`Unexpected query: ${query}`);
     }
@@ -43,6 +69,7 @@ test('authorization backfills the primary role only when no role assignments exi
   let rows = [];
   const database = {
     execute: async (query, params) => {
+      if (query.includes('FROM user_permissions')) return [[]];
       if (query.startsWith('SELECT DISTINCT')) return [rows];
       if (query.startsWith('INSERT IGNORE INTO user_roles')) {
         rows = [{

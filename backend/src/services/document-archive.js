@@ -1,0 +1,1178 @@
+import pool from '../config/db.js';
+import { createNotification, writeAudit } from '../lib/events.js';
+import { portalForRole, roleLabel } from '../utils/roles.js';
+
+// ---------------------------------------------------------------------------
+// Document Archive
+//
+// Every stored business document is grouped by the calendar year and month of
+// its own creation timestamp. The archive is a read-only projection over the
+// existing document tables: nothing is copied into a second "archive" table,
+// so references, attachments and workflow records stay attached to the record
+// that produced them. Adding a new month or year needs no schema change.
+// ---------------------------------------------------------------------------
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+
+function rolesOf(user) {
+  const assigned = Array.isArray(user?.roles) && user.roles.length ? user.roles : [user?.role];
+  return new Set(assigned.filter(Boolean));
+}
+
+function hasRole(user, ...roles) {
+  const assigned = rolesOf(user);
+  return roles.some((role) => assigned.has(role));
+}
+
+function all() {
+  return { sql: '1 = 1', params: [] };
+}
+
+function hodDepartmentScope(user, departmentColumn) {
+  const clauses = [];
+  const params = [];
+  if (user?.departmentId) {
+    clauses.push(`${departmentColumn} = ?`);
+    params.push(user.departmentId);
+  }
+  clauses.push(`EXISTS (
+    SELECT 1 FROM hod_department_assignments hda
+     WHERE hda.user_id = ? AND hda.department_id = ${departmentColumn})`);
+  params.push(user.id);
+  return { sql: `(${clauses.join(' OR ')})`, params };
+}
+
+function requisitionScope(user) {
+  const assigned = rolesOf(user);
+  if (assigned.has('admin') || assigned.has('procurement')) return all();
+  if (assigned.has('approver')) {
+    const department = hodDepartmentScope(user, 'r.department_id');
+    return {
+      sql: `(${department.sql} OR r.hod_id = ? OR r.supervisor_id = ?)`,
+      params: [...department.params, user.id, user.id]
+    };
+  }
+  if (assigned.has('supervisor')) {
+    return {
+      sql: '(r.requester_id = ? OR r.department_id = ? OR r.supervisor_id = ?)',
+      params: [user.id, user.departmentId || 0, user.id]
+    };
+  }
+  if (assigned.has('requestor')) {
+    return { sql: 'r.requester_id = ?', params: [user.id] };
+  }
+  return null;
+}
+
+function paymentRequestScope(user) {
+  const assigned = rolesOf(user);
+  if (assigned.has('admin')) return all();
+  if (assigned.has('finance')) {
+    return { sql: "(r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL)", params: [] };
+  }
+  if (assigned.has('approver')) {
+    const department = hodDepartmentScope(user, 'pr.department_id');
+    return {
+      sql: `(${department.sql} OR pr.hod_id = ?)`,
+      params: [...department.params, user.id]
+    };
+  }
+  if (assigned.has('petty_cash')) {
+    return {
+      sql: `EXISTS (SELECT 1 FROM petty_cash_instructions pci
+        WHERE pci.payment_request_id = pr.id AND pci.assigned_to = ?)`,
+      params: [user.id]
+    };
+  }
+  return null;
+}
+
+function pettyInstructionScope(user) {
+  const assigned = rolesOf(user);
+  if (assigned.has('admin')) return all();
+  if (assigned.has('petty_cash')) return { sql: 'i.assigned_to = ?', params: [user.id] };
+  if (assigned.has('approver')) {
+    const department = hodDepartmentScope(user, 'i.department_id');
+    return { sql: department.sql, params: department.params };
+  }
+  return null;
+}
+
+function stockMovementScope(user) {
+  const assigned = rolesOf(user);
+  if (assigned.has('admin') || assigned.has('storekeeper') || assigned.has('procurement')) return all();
+  if (assigned.has('supervisor') || assigned.has('requestor')) {
+    return {
+      sql: '(im.department_id = ? OR im.requester_id = ?)',
+      params: [user.departmentId || 0, user.id]
+    };
+  }
+  return null;
+}
+
+// Each source describes one existing document table. `select` must expose the
+// same columns as the first source; `{{scope}}` is replaced with the caller's
+// authorization filter so a user can never see an unauthorized record.
+const SOURCES = [
+  {
+    key: 'requisition',
+    idColumn: 'r.id',
+    dateColumn: 'r.created_at',
+    roles: ['admin', 'procurement', 'approver', 'supervisor', 'requestor'],
+    scope: requisitionScope,
+    select: `
+      SELECT 'requisition' AS sourceKey, r.id AS recordId,
+        r.reference AS reference,
+        COALESCE(NULLIF(r.title, ''), 'Purchase requisition') AS title,
+        'Procurement Requests' AS category,
+        'Purchase Requisition' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        r.created_at AS createdAt,
+        r.status AS status,
+        LEFT(COALESCE(r.justification, ''), 500) AS summary,
+        NULL AS amount
+      FROM requisitions r
+      JOIN users u ON u.id = r.requester_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'storeRequest',
+    idColumn: 'sr.id',
+    dateColumn: 'sr.created_at',
+    roles: ['admin', 'storekeeper'],
+    scope: all,
+    select: `
+      SELECT 'storeRequest' AS sourceKey, sr.id AS recordId,
+        sr.reference AS reference,
+        COALESCE(NULLIF(sr.purpose, ''), 'Store request') AS title,
+        'Other Documents' AS category,
+        'Store Request' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        sr.created_at AS createdAt,
+        sr.status AS status,
+        LEFT(COALESCE(sr.purpose, ''), 500) AS summary,
+        NULL AS amount
+      FROM store_requests sr
+      JOIN users u ON u.id = sr.requester_id
+      LEFT JOIN departments d ON d.id = sr.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'rfq',
+    idColumn: 'f.id',
+    dateColumn: 'f.created_at',
+    roles: ['admin', 'procurement', 'committee'],
+    scope: all,
+    select: `
+      SELECT 'rfq' AS sourceKey, f.id AS recordId,
+        f.reference AS reference,
+        CONCAT('Request for quotation · ', r.reference) AS title,
+        'RFQs' AS category,
+        'Request for Quotation' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        f.created_at AS createdAt,
+        f.status AS status,
+        LEFT(COALESCE(f.message, f.instructions, ''), 500) AS summary,
+        NULL AS amount
+      FROM rfqs f
+      JOIN requisitions r ON r.id = f.requisition_id
+      JOIN users u ON u.id = f.created_by
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'quotation',
+    idColumn: 'q.id',
+    dateColumn: 'q.created_at',
+    roles: ['admin', 'procurement', 'committee'],
+    scope: all,
+    select: `
+      SELECT 'quotation' AS sourceKey, q.id AS recordId,
+        CONCAT(f.reference, '/Q/', q.id) AS reference,
+        CONCAT('Supplier quotation · ', s.name) AS title,
+        'Supplier Quotations' AS category,
+        'RFQ Quotation' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(s.name, 'Supplier') AS createdBy,
+        q.created_at AS createdAt,
+        CASE WHEN q.submitted_at IS NULL THEN 'Pending' ELSE 'Submitted' END AS status,
+        LEFT(COALESCE(q.notes, ''), 500) AS summary,
+        q.amount AS amount
+      FROM quotations q
+      JOIN suppliers s ON s.id = q.supplier_id
+      JOIN rfqs f ON f.id = q.rfq_id
+      JOIN requisitions r ON r.id = f.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'pricingRequest',
+    idColumn: 'req.id',
+    dateColumn: 'req.created_at',
+    roles: ['admin', 'procurement', 'committee', 'finance'],
+    scope: all,
+    select: `
+      SELECT 'pricingRequest' AS sourceKey, req.id AS recordId,
+        req.reference AS reference,
+        CONCAT('Supplier pricing request · ', req.po_reference) AS title,
+        'Supplier Quotations' AS category,
+        'Supplier Pricing Request' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        req.created_at AS createdAt,
+        req.status AS status,
+        LEFT(COALESCE(req.message, ''), 500) AS summary,
+        NULL AS amount
+      FROM purchase_order_pricing_requests req
+      LEFT JOIN requisitions r ON r.id = req.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      LEFT JOIN users u ON u.id = req.created_by
+      WHERE {{scope}}`
+  },
+  {
+    key: 'pricingResponse',
+    idColumn: 'res.id',
+    dateColumn: 'res.created_at',
+    roles: ['admin', 'procurement', 'committee', 'finance'],
+    scope: all,
+    select: `
+      SELECT 'pricingResponse' AS sourceKey, res.id AS recordId,
+        CONCAT(req.reference, '/R/', res.id) AS reference,
+        CONCAT('Supplier pricing response · ', res.supplier_name) AS title,
+        'Supplier Quotations' AS category,
+        'Supplier Pricing Response' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(res.supplier_name, 'Supplier') AS createdBy,
+        res.created_at AS createdAt,
+        res.status AS status,
+        LEFT(COALESCE(res.comments, res.technical_remarks, ''), 500) AS summary,
+        res.total AS amount
+      FROM purchase_order_pricing_responses res
+      JOIN purchase_order_pricing_requests req ON req.id = res.request_id
+      LEFT JOIN requisitions r ON r.id = req.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'purchaseOrder',
+    idColumn: 'p.id',
+    dateColumn: 'p.created_at',
+    roles: ['admin', 'procurement', 'finance'],
+    scope: all,
+    select: `
+      SELECT 'purchaseOrder' AS sourceKey, p.id AS recordId,
+        p.reference AS reference,
+        CONCAT('Purchase order · ', s.name) AS title,
+        'Purchase Orders' AS category,
+        'Purchase Order' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        p.created_at AS createdAt,
+        p.status AS status,
+        LEFT(COALESCE(p.type, ''), 500) AS summary,
+        p.total AS amount
+      FROM purchase_orders p
+      JOIN suppliers s ON s.id = p.supplier_id
+      JOIN users u ON u.id = p.created_by
+      JOIN rfqs f ON f.id = p.rfq_id
+      JOIN requisitions r ON r.id = f.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'goodsReceipt',
+    idColumn: 'g.id',
+    dateColumn: 'g.received_at',
+    roles: ['admin', 'procurement', 'storekeeper'],
+    scope: all,
+    select: `
+      SELECT 'goodsReceipt' AS sourceKey, g.id AS recordId,
+        g.reference AS reference,
+        CONCAT('Goods received note · ', COALESCE(g.source, 'Delivery')) AS title,
+        'Goods Received Notes' AS category,
+        'Goods Received Note' AS documentType,
+        COALESCE(g.receiving_department, d.name, 'Unassigned') AS department,
+        COALESCE(g.received_by_name, u.name, 'System') AS createdBy,
+        g.received_at AS createdAt,
+        COALESCE(g.receipt_method, 'supplier_grn') AS status,
+        LEFT(COALESCE(g.comments, ''), 500) AS summary,
+        NULL AS amount
+      FROM goods_receipts g
+      LEFT JOIN users u ON u.id = g.received_by
+      LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+      LEFT JOIN rfqs f ON f.id = p.rfq_id
+      LEFT JOIN requisitions r ON r.id = f.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'invoice',
+    idColumn: 'i.id',
+    dateColumn: 'i.created_at',
+    roles: ['admin', 'finance', 'procurement'],
+    scope: all,
+    select: `
+      SELECT 'invoice' AS sourceKey, i.id AS recordId,
+        i.reference AS reference,
+        CONCAT('Invoice · ', s.name) AS title,
+        'Payment Documents' AS category,
+        'Invoice' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        i.created_at AS createdAt,
+        i.status AS status,
+        LEFT(COALESCE(p.reference, ''), 500) AS summary,
+        i.amount AS amount
+      FROM invoices i
+      JOIN purchase_orders p ON p.id = i.purchase_order_id
+      JOIN suppliers s ON s.id = p.supplier_id
+      JOIN users u ON u.id = i.submitted_by
+      JOIN rfqs f ON f.id = p.rfq_id
+      JOIN requisitions r ON r.id = f.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'paymentRequest',
+    idColumn: 'pr.id',
+    dateColumn: 'pr.created_at',
+    roles: ['admin', 'finance', 'approver', 'petty_cash'],
+    scope: paymentRequestScope,
+    select: `
+      SELECT 'paymentRequest' AS sourceKey, pr.id AS recordId,
+        pr.reference AS reference,
+        COALESCE(NULLIF(pr.title, ''), 'Payment request') AS title,
+        'Payment Documents' AS category,
+        'Payment Request' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(requester.name, 'System') AS createdBy,
+        pr.created_at AS createdAt,
+        pr.status AS status,
+        LEFT(COALESCE(pr.purpose, ''), 500) AS summary,
+        pr.amount AS amount
+      FROM payment_requests pr
+      JOIN requisitions r ON r.id = pr.requisition_id
+      LEFT JOIN departments d ON d.id = pr.department_id
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'pettyInstruction',
+    idColumn: 'i.id',
+    dateColumn: 'i.created_at',
+    roles: ['admin', 'petty_cash', 'approver'],
+    scope: pettyInstructionScope,
+    select: `
+      SELECT 'pettyInstruction' AS sourceKey, i.id AS recordId,
+        i.reference AS reference,
+        'Petty Cash instruction' AS title,
+        'Petty Cash Documents' AS category,
+        'Petty Cash Instruction' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        i.created_at AS createdAt,
+        i.status AS status,
+        LEFT(COALESCE(i.purpose, ''), 500) AS summary,
+        i.amount AS amount
+      FROM petty_cash_instructions i
+      LEFT JOIN departments d ON d.id = i.department_id
+      LEFT JOIN users u ON u.id = i.forwarded_by
+      WHERE {{scope}}`
+  },
+  {
+    key: 'pettyPayment',
+    idColumn: 'pp.id',
+    dateColumn: 'pp.created_at',
+    roles: ['admin', 'petty_cash'],
+    scope: (user) => (hasRole(user, 'admin') ? all() : {
+      sql: `EXISTS (SELECT 1 FROM petty_cash_instructions pci
+        WHERE pci.id = pp.instruction_id AND pci.assigned_to = ?)`,
+      params: [user.id]
+    }),
+    select: `
+      SELECT 'pettyPayment' AS sourceKey, pp.id AS recordId,
+        COALESCE(NULLIF(pp.payment_reference, ''), CONCAT('PAY-', pp.id)) AS reference,
+        CONCAT('Petty Cash payment · ', COALESCE(i.reference, pp.id)) AS title,
+        'Petty Cash Documents' AS category,
+        'Petty Cash Payment' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, 'System') AS createdBy,
+        pp.created_at AS createdAt,
+        'Paid' AS status,
+        LEFT(COALESCE(pp.remarks, pp.purpose, ''), 500) AS summary,
+        pp.amount AS amount
+      FROM petty_cash_payments pp
+      LEFT JOIN petty_cash_instructions i ON i.id = pp.instruction_id
+      LEFT JOIN departments d ON d.id = i.department_id
+      LEFT JOIN users u ON u.id = pp.paid_by
+      WHERE {{scope}}`
+  },
+  {
+    key: 'stockMovement',
+    idColumn: 'im.id',
+    dateColumn: 'im.created_at',
+    roles: ['admin', 'procurement', 'storekeeper', 'supervisor', 'requestor'],
+    scope: stockMovementScope,
+    select: `
+      SELECT 'stockMovement' AS sourceKey, im.id AS recordId,
+        COALESCE(NULLIF(im.reference_no, ''), CONCAT('MOV-', im.id)) AS reference,
+        CONCAT(im.movement_type, ' · ', i.name) AS title,
+        CASE WHEN im.direction = 'In' THEN 'Stock In Documents' ELSE 'Stock Out Documents' END AS category,
+        CASE WHEN im.direction = 'In' THEN 'Stock In Document' ELSE 'Stock Out Document' END AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(u.name, im.received_by, 'System') AS createdBy,
+        im.created_at AS createdAt,
+        im.movement_type AS status,
+        LEFT(COALESCE(im.description, im.source, ''), 500) AS summary,
+        NULL AS amount
+      FROM inventory_movements im
+      JOIN items i ON i.id = im.item_id
+      LEFT JOIN departments d ON d.id = im.department_id
+      LEFT JOIN users u ON u.id = im.user_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'purchaseOrderApproval',
+    idColumn: 'par.id',
+    dateColumn: 'par.created_at',
+    roles: ['admin', 'procurement', 'approver'],
+    scope: all,
+    select: `
+      SELECT 'purchaseOrderApproval' AS sourceKey, par.id AS recordId,
+        par.po_reference AS reference,
+        CONCAT('Purchase order approval · ', par.recipient_name) AS title,
+        'Approval Documents' AS category,
+        'Purchase Order Approval' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(par.sender_name, 'System') AS createdBy,
+        par.created_at AS createdAt,
+        par.status AS status,
+        LEFT(COALESCE(par.message, ''), 500) AS summary,
+        par.total AS amount
+      FROM purchase_order_approval_requests par
+      JOIN purchase_orders p ON p.id = par.purchase_order_id
+      JOIN rfqs f ON f.id = p.rfq_id
+      JOIN requisitions r ON r.id = f.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  },
+  {
+    key: 'committeeReview',
+    idColumn: 'rv.id',
+    dateColumn: 'rv.created_at',
+    roles: ['admin', 'procurement', 'committee'],
+    scope: all,
+    select: `
+      SELECT 'committeeReview' AS sourceKey, rv.id AS recordId,
+        CONCAT('CR-', rv.id) AS reference,
+        CONCAT('Committee review · ', f.reference) AS title,
+        'Approval Documents' AS category,
+        'Committee Review' AS documentType,
+        COALESCE(d.name, 'Unassigned') AS department,
+        COALESCE(rv.recipient_name, 'Committee') AS createdBy,
+        rv.created_at AS createdAt,
+        rv.status AS status,
+        LEFT(COALESCE(rv.reason, ''), 500) AS summary,
+        NULL AS amount
+      FROM rfq_committee_reviews rv
+      JOIN rfqs f ON f.id = rv.rfq_id
+      JOIN requisitions r ON r.id = f.requisition_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE {{scope}}`
+  }
+];
+
+function sourceForUser(source, user) {
+  if (!source.roles.some((role) => rolesOf(user).has(role))) return null;
+  const scope = source.scope(user);
+  if (!scope) return null;
+  return { ...source, scope };
+}
+
+function visibleSources(user) {
+  return SOURCES.map((source) => sourceForUser(source, user)).filter(Boolean);
+}
+
+function unionSql(sources, range = null) {
+  const params = [];
+  const branches = sources.map((source) => {
+    let scope = source.scope.sql;
+    params.push(...source.scope.params);
+    if (range) {
+      scope = `(${scope}) AND ${source.dateColumn} >= ? AND ${source.dateColumn} < ?`;
+      params.push(range.start, range.end);
+    }
+    return source.select.replace('{{scope}}', scope);
+  });
+  return { sql: branches.join('\nUNION ALL\n'), params };
+}
+
+function monthRange(year, month) {
+  const start = new Date(Date.UTC(year, month - 1, 1));
+  const end = new Date(Date.UTC(year, month, 1));
+  const format = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
+  return { start: format(start), end: format(end) };
+}
+
+function yearRange(year) {
+  return { start: `${year}-01-01 00:00:00`, end: `${year + 1}-01-01 00:00:00` };
+}
+
+// Build a UNION that filters one source by its record id. The id placeholder is
+// appended after that source's own scope parameters.
+function unionForRecord(source, user, recordId) {
+  const scopeSql = `(${source.scope.sql}) AND ${source.idColumn} = ?`;
+  return {
+    sql: source.select.replace('{{scope}}', scopeSql),
+    params: [...source.scope.params, recordId]
+  };
+}
+
+function yearValue(value) {
+  const year = Number(value);
+  return Number.isInteger(year) && year >= 1900 && year <= 9999 ? year : null;
+}
+
+function monthValue(value) {
+  const month = Number(value);
+  return Number.isInteger(month) && month >= 1 && month <= 12 ? month : null;
+}
+
+export async function archiveYears(user) {
+  const sources = visibleSources(user);
+  const currentYear = new Date().getUTCFullYear();
+  if (!sources.length) return [{ year: currentYear, total: 0, monthsWithDocuments: 0, current: true }];
+  const union = unionSql(sources);
+  const [rows] = await pool.query(
+    `SELECT YEAR(createdAt) AS archiveYear, COUNT(*) AS total, COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
+       FROM (${union.sql}) archive_documents
+      GROUP BY YEAR(createdAt)
+      ORDER BY archiveYear DESC`,
+    union.params
+  );
+  const years = new Map(rows.map((row) => [Number(row.archiveYear), {
+    year: Number(row.archiveYear),
+    total: Number(row.total) || 0,
+    monthsWithDocuments: Number(row.monthsWithDocuments) || 0,
+    current: Number(row.archiveYear) === currentYear
+  }]));
+  if (!years.has(currentYear)) {
+    years.set(currentYear, { year: currentYear, total: 0, monthsWithDocuments: 0, current: true });
+  }
+  return [...years.values()].sort((left, right) => right.year - left.year);
+}
+
+export async function archiveMonths(user, yearInput) {
+  const year = yearValue(yearInput);
+  if (!year) return null;
+  const sources = visibleSources(user);
+  const counts = new Map();
+  if (sources.length) {
+    const union = unionSql(sources, yearRange(year));
+    const [rows] = await pool.query(
+      `SELECT MONTH(createdAt) AS archiveMonth, COUNT(*) AS total
+         FROM (${union.sql}) archive_documents
+        GROUP BY MONTH(createdAt)`,
+      union.params
+    );
+    for (const row of rows) counts.set(Number(row.archiveMonth), Number(row.total) || 0);
+  }
+  const months = buildMonthCards(year, counts);
+  return { year, months, total: months.reduce((sum, month) => sum + month.total, 0) };
+}
+
+// Every year always has twelve month cards, including months with no
+// documents. This is what keeps December 2026 and January 2027 in separate,
+// independently addressable archives after the calendar year changes.
+export function buildMonthCards(year, counts = new Map()) {
+  return MONTH_NAMES.map((name, index) => ({
+    month: index + 1,
+    name,
+    year,
+    total: Number(counts.get(index + 1)) || 0
+  }));
+}
+
+function text(value, limit = 200) {
+  return String(value ?? '').trim().slice(0, limit);
+}
+
+export async function archiveDocuments(user, yearInput, monthInput, filters = {}) {
+  const year = yearValue(yearInput);
+  const month = monthValue(monthInput);
+  if (!year || !month) return null;
+  const sources = visibleSources(user);
+  if (!sources.length) {
+    return { year, month, monthName: MONTH_NAMES[month - 1], documents: [], total: 0, page: 1, pageSize: 25, filters: { categories: [], departments: [], creators: [], statuses: [] } };
+  }
+  const union = unionSql(sources, monthRange(year, month));
+  const params = [...union.params];
+  const conditions = ['1 = 1'];
+
+  const category = text(filters.category, 80);
+  const department = text(filters.department, 180);
+  const creator = text(filters.createdBy, 150);
+  const status = text(filters.status, 80);
+  const search = text(filters.search, 120);
+  if (category) { conditions.push('category = ?'); params.push(category); }
+  if (department) { conditions.push('department = ?'); params.push(department); }
+  if (creator) { conditions.push('createdBy = ?'); params.push(creator); }
+  if (status) { conditions.push('status = ?'); params.push(status); }
+  if (search) {
+    const pattern = `%${search}%`;
+    conditions.push('(reference LIKE ? OR title LIKE ? OR documentType LIKE ? OR department LIKE ? OR createdBy LIKE ? OR summary LIKE ?)');
+    params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+  }
+
+  const pageSize = Math.min(100, Math.max(10, Number(filters.pageSize) || 25));
+  const page = Math.max(1, Number(filters.page) || 1);
+  const offset = (page - 1) * pageSize;
+  const where = conditions.join(' AND ');
+
+  const [[countRow]] = await pool.query(
+    `SELECT COUNT(*) AS total FROM (${union.sql}) archive_documents WHERE ${where}`,
+    params
+  );
+  const [documents] = await pool.query(
+    `SELECT sourceKey, recordId, reference, title, category, documentType,
+        department, createdBy, createdAt, status, summary, amount
+       FROM (${union.sql}) archive_documents
+      WHERE ${where}
+      ORDER BY createdAt DESC, sourceKey, recordId DESC
+      LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+
+  const [categoryRows, departmentRows, creatorRows, statusRows] = await Promise.all([
+    pool.query(`SELECT DISTINCT category FROM (${union.sql}) archive_documents ORDER BY category`, union.params),
+    pool.query(`SELECT DISTINCT department FROM (${union.sql}) archive_documents ORDER BY department`, union.params),
+    pool.query(`SELECT DISTINCT createdBy FROM (${union.sql}) archive_documents ORDER BY createdBy`, union.params),
+    pool.query(`SELECT DISTINCT status FROM (${union.sql}) archive_documents ORDER BY status`, union.params)
+  ]);
+  const distinct = (result, key) => (result[0] || []).map((row) => row[key]).filter((value) => value !== null && value !== '');
+
+  return {
+    year,
+    month,
+    monthName: MONTH_NAMES[month - 1],
+    documents: documents.map((row) => ({
+      ...row,
+      recordId: Number(row.recordId),
+      createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt
+    })),
+    total: Number(countRow?.total) || 0,
+    page,
+    pageSize,
+    filters: {
+      categories: distinct(categoryRows, 'category'),
+      departments: distinct(departmentRows, 'department'),
+      creators: distinct(creatorRows, 'createdBy'),
+      statuses: distinct(statusRows, 'status')
+    }
+  };
+}
+
+function archiveDocumentModel(row) {
+  const created = row.createdAt ? new Date(row.createdAt) : null;
+  const dateText = created && !Number.isNaN(created.getTime())
+    ? created.toISOString().slice(0, 16).replace('T', ' ') : '';
+  return {
+    type: row.sourceKey,
+    title: String(row.documentType || 'BUSINESS DOCUMENT').toUpperCase(),
+    subtitle: row.title || '',
+    reference: row.reference || '',
+    status: row.status || '',
+    date: row.createdAt,
+    meta: [
+      { label: 'Document reference', value: row.reference || '—' },
+      { label: 'Document type', value: row.documentType || '—' },
+      { label: 'Category', value: row.category || '—' },
+      { label: 'Department', value: row.department || '—' },
+      { label: 'Created by', value: row.createdBy || '—' },
+      { label: 'Creation date', value: dateText || '—' },
+      { label: 'Status', value: row.status || '—' }
+    ],
+    fields: [],
+    columns: [],
+    rows: [],
+    totals: Number(row.amount) ? [{ label: 'Recorded amount', value: Number(row.amount).toFixed(2) }] : [],
+    notes: row.summary || '',
+    notesLabel: 'Summary',
+    signatures: [
+      { label: 'Prepared by', name: row.createdBy || '', date: dateText },
+      { label: 'Archived / reviewed by', name: row.department ? `${row.department} records office` : 'Records office', date: dateText }
+    ],
+    footerNote: `Archived by creation date: ${dateText || 'unknown'}`
+  };
+}
+
+function itemQueryFor(sourceKey, recordId) {
+  switch (sourceKey) {
+    case 'requisition':
+      return {
+        sql: `SELECT item_name AS Item, COALESCE(description, '') AS Description,
+            quantity AS Quantity, unit AS Unit, COALESCE(remarks, '') AS Remarks
+          FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+        params: [recordId]
+      };
+    case 'storeRequest':
+      return {
+        sql: `SELECT COALESCE(i.name, sri.requested_item_name) AS Item, sri.quantity AS Requested,
+            sri.issued_quantity AS Issued, COALESCE(i.unit, sri.requested_unit) AS Unit
+          FROM store_request_items sri LEFT JOIN items i ON i.id = sri.item_id
+          WHERE sri.store_request_id = ? ORDER BY sri.id`,
+        params: [recordId]
+      };
+    case 'rfq':
+      return {
+        sql: `SELECT s.name AS Supplier, COALESCE(s.email, '') AS Email,
+            COALESCE(q.amount, 0) AS Amount, COALESCE(q.delivery_days, 0) AS 'Delivery days'
+          FROM rfq_suppliers fs JOIN suppliers s ON s.id = fs.supplier_id
+          LEFT JOIN quotations q ON q.rfq_id = fs.rfq_id AND q.supplier_id = s.id
+          WHERE fs.rfq_id = ? ORDER BY s.name`,
+        params: [recordId]
+      };
+    case 'quotation':
+      return {
+        sql: `SELECT item_name AS Item, COALESCE(description, '') AS Description, quantity AS Quantity,
+            unit AS Unit, unit_price AS 'Unit price', line_total AS 'Line total'
+          FROM quotation_items WHERE quotation_id = ? ORDER BY id`,
+        params: [recordId]
+      };
+    case 'purchaseOrder':
+      return {
+        sql: `SELECT item_name AS Item, COALESCE(description, '') AS Description, quantity AS Quantity,
+            unit AS Unit, unit_price AS 'Unit price', line_total AS 'Line total'
+          FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY id`,
+        params: [recordId]
+      };
+    case 'pricingResponse':
+      return {
+        sql: `SELECT item_name AS Item, quantity AS Quantity, unit AS Unit,
+            unit_price AS 'Unit price', line_total AS 'Line total'
+          FROM purchase_order_pricing_response_items WHERE response_id = ? ORDER BY item_no, id`,
+        params: [recordId]
+      };
+    case 'goodsReceipt':
+      return {
+        sql: `SELECT i.name AS Item, gi.quantity AS Quantity, i.unit AS Unit,
+            COALESCE(gi.comment, '') AS Comment
+          FROM goods_receipt_items gi JOIN items i ON i.id = gi.item_id
+          WHERE gi.goods_receipt_id = ? ORDER BY gi.id`,
+        params: [recordId]
+      };
+    case 'paymentRequest':
+      return {
+        sql: `SELECT action AS Action, COALESCE(comments, '') AS Comments, new_status AS Status,
+            created_at AS Timestamp FROM payment_activity
+          WHERE payment_request_id = ? ORDER BY created_at, id`,
+        params: [recordId]
+      };
+    case 'pettyInstruction':
+      return {
+        sql: `SELECT payment_date AS Date, COALESCE(payment_reference, '') AS Reference,
+            COALESCE(recipient_name, '') AS Recipient, amount AS Amount
+          FROM petty_cash_payments WHERE instruction_id = ? ORDER BY payment_date, id`,
+        params: [recordId]
+      };
+    case 'stockMovement':
+      return {
+        sql: `SELECT i.name AS Item, i.sku AS SKU, im.quantity AS Quantity, i.unit AS Unit,
+            im.balance_after AS 'Balance after', COALESCE(im.source, '') AS Source,
+            COALESCE(im.description, '') AS Description
+          FROM inventory_movements im JOIN items i ON i.id = im.item_id
+          WHERE im.id = ?`,
+        params: [recordId]
+      };
+    case 'committeeReview':
+      return {
+        sql: `SELECT s.name AS Supplier, decision AS Decision, COALESCE(reason, '') AS Reason,
+            COALESCE(responder_name, '') AS Responder, decided_at AS 'Decided at'
+          FROM rfq_committee_decisions d JOIN suppliers s ON s.id = d.supplier_id
+          WHERE d.review_id = ? ORDER BY d.id`,
+        params: [recordId]
+      };
+    case 'purchaseOrderApproval':
+      return {
+        sql: `SELECT po_reference AS 'Purchase order', total AS Amount, status AS Status,
+            recipient_name AS Recipient, sent_at AS Sent, COALESCE(decision_comment, '') AS Comment
+          FROM purchase_order_approval_requests WHERE id = ?`,
+        params: [recordId]
+      };
+    case 'invoice':
+      return {
+        sql: `SELECT p.reference AS 'Purchase order', i.amount AS Amount, i.status AS Status,
+            i.invoice_date AS 'Invoice date', i.due_date AS 'Due date'
+          FROM invoices i JOIN purchase_orders p ON p.id = i.purchase_order_id WHERE i.id = ?`,
+        params: [recordId]
+      };
+    default:
+      return null;
+  }
+}
+
+function activityQueryFor(sourceKey, recordId) {
+  if (sourceKey === 'requisition') {
+    return {
+      sql: `SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
+          a.created_at AS Timestamp, COALESCE(a.previous_status, '') AS 'Previous status',
+          COALESCE(a.new_status, '') AS 'New status'
+        FROM requisition_activity a LEFT JOIN users u ON u.id = a.user_id
+        WHERE a.requisition_id = ? ORDER BY a.created_at, a.id`,
+      params: [recordId]
+    };
+  }
+  if (sourceKey === 'paymentRequest' || sourceKey === 'pettyInstruction') {
+    return {
+      sql: `SELECT action AS Action, COALESCE(u.name, 'System') AS Actor, a.created_at AS Timestamp,
+          COALESCE(a.previous_status, '') AS 'Previous status', COALESCE(a.new_status, '') AS 'New status'
+        FROM payment_activity a LEFT JOIN users u ON u.id = a.user_id
+        WHERE ${sourceKey === 'paymentRequest' ? 'a.payment_request_id' : 'a.instruction_id'} = ?
+        ORDER BY a.created_at, a.id`,
+      params: [recordId]
+    };
+  }
+  return null;
+}
+
+async function queryRows(query) {
+  if (!query) return [];
+  const [rows] = await pool.execute(query.sql, query.params);
+  return rows;
+}
+
+export async function archiveDocument(user, sourceKey, recordIdInput) {
+  const recordId = Number(recordIdInput);
+  if (!Number.isSafeInteger(recordId) || recordId <= 0) return null;
+  const source = SOURCES.find((entry) => entry.key === sourceKey);
+  if (!source) return null;
+  const accessible = sourceForUser(source, user);
+  if (!accessible) return null;
+
+  const recordQuery = unionForRecord(accessible, user, recordId);
+  const [rows] = await pool.query(recordQuery.sql, recordQuery.params);
+  const row = rows[0];
+  if (!row) return null;
+
+  const [items, activity] = await Promise.all([
+    queryRows(itemQueryFor(sourceKey, recordId)),
+    queryRows(activityQueryFor(sourceKey, recordId))
+  ]);
+  const model = archiveDocumentModel(row);
+  if (items.length) {
+    const columns = Object.keys(items[0]).map((key, index) => ({
+      key,
+      label: key,
+      weight: index === 0 ? 3 : 1,
+      align: /amount|total|price|quantity|balance/i.test(key) ? 'right' : 'left'
+    }));
+    model.columns = columns;
+    model.rows = items;
+  }
+  return {
+    document: {
+      sourceKey,
+      recordId,
+      reference: row.reference,
+      title: row.title,
+      category: row.category,
+      documentType: row.documentType,
+      department: row.department,
+      createdBy: row.createdBy,
+      createdAt: row.createdAt,
+      status: row.status
+    },
+    official: model,
+    activity,
+    download: { available: true, format: 'pdf' }
+  };
+}
+
+export async function archiveDocumentRecord(user, sourceKey, recordId) {
+  const result = await archiveDocument(user, sourceKey, recordId);
+  if (!result) return null;
+  const official = result.official;
+  return {
+    type: 'archive',
+    label: official.title,
+    reference: official.reference,
+    displayReference: official.reference,
+    row: {
+      status: official.status,
+      createdAt: official.date,
+      submittedAt: official.date
+    },
+    meta: official.meta,
+    items: official.rows,
+    activity: result.activity,
+    notes: official.notes
+  };
+}
+
+export async function archiveSelection(user, yearInput, monthInput = null) {
+  const year = yearValue(yearInput);
+  const month = monthInput === null || monthInput === undefined || monthInput === ''
+    ? null : monthValue(monthInput);
+  if (!year || (monthInput !== null && monthInput !== undefined && monthInput !== '' && !month)) return null;
+  const sources = visibleSources(user);
+  if (!sources.length) return { year, month, documents: [], total: 0 };
+  const union = unionSql(sources, month ? monthRange(year, month) : yearRange(year));
+  const [rows] = await pool.query(
+    `SELECT sourceKey, recordId, reference, title, category, documentType,
+        department, createdBy, createdAt, status, summary, amount
+       FROM (${union.sql}) archive_documents
+      ORDER BY createdAt DESC, sourceKey, recordId DESC`,
+    union.params
+  );
+  return {
+    year,
+    month,
+    documents: rows.map((row) => ({
+      ...row,
+      recordId: Number(row.recordId),
+      createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt
+    })),
+    total: rows.length
+  };
+}
+
+function requestedDocumentKeys(documents) {
+  const unique = new Map();
+  for (const entry of Array.isArray(documents) ? documents : []) {
+    const sourceKey = String(entry?.sourceKey || entry?.source || '').trim();
+    const recordId = Number(entry?.recordId ?? entry?.id);
+    if (!sourceKey || !Number.isSafeInteger(recordId) || recordId <= 0) continue;
+    unique.set(`${sourceKey}:${recordId}`, { sourceKey, recordId });
+  }
+  return [...unique.values()];
+}
+
+// Resolves a mixed list of document keys against the caller's own archive
+// scope in one query per source table. This is also the authorization check for
+// shared documents: an item that is not returned here may not be opened.
+export async function resolveArchiveDocuments(user, documents = []) {
+  const requested = requestedDocumentKeys(documents);
+  if (!requested.length) return [];
+  const bySource = new Map();
+  for (const entry of requested) {
+    if (!bySource.has(entry.sourceKey)) bySource.set(entry.sourceKey, []);
+    bySource.get(entry.sourceKey).push(entry);
+  }
+  const found = new Map();
+  for (const [sourceKey, entries] of bySource) {
+    const source = SOURCES.find((candidate) => candidate.key === sourceKey);
+    const accessible = source ? sourceForUser(source, user) : null;
+    if (!accessible) continue;
+    const ids = entries.map((entry) => entry.recordId);
+    const placeholders = ids.map(() => '?').join(', ');
+    const sql = accessible.select.replace('{{scope}}',
+      `(${accessible.scope.sql}) AND ${accessible.idColumn} IN (${placeholders})`);
+    const [rows] = await pool.query(sql, [...accessible.scope.params, ...ids]);
+    for (const row of rows) {
+      found.set(`${sourceKey}:${Number(row.recordId)}`, { ...row, recordId: Number(row.recordId) });
+    }
+  }
+  return requested.map((entry) => found.get(`${entry.sourceKey}:${entry.recordId}`)).filter(Boolean);
+}
+
+const SHARE_RECIPIENT_ROLES = new Set([
+  'admin', 'procurement', 'supervisor', 'requestor', 'approver',
+  'storekeeper', 'finance', 'petty_cash', 'committee'
+]);
+
+const RECIPIENT_SQL = `
+  SELECT u.id, u.name, u.email, u.role, d.name AS department,
+    GROUP_CONCAT(DISTINCT r.slug ORDER BY r.slug) AS roleSlugs
+  FROM users u
+  LEFT JOIN departments d ON d.id = u.department_id
+  LEFT JOIN user_roles ur ON ur.user_id = u.id
+  LEFT JOIN roles r ON r.id = ur.role_id
+  WHERE u.active = TRUE AND u.id <> ?
+  GROUP BY u.id, u.name, u.email, u.role, d.name`;
+
+function recipientFromRow(row) {
+  const roles = [...new Set([
+    ...String(row.roleSlugs || '').split(',').filter(Boolean),
+    ...(row.role ? [row.role] : [])
+  ])].filter((role) => SHARE_RECIPIENT_ROLES.has(role));
+  if (!roles.length) return null;
+  return {
+    id: Number(row.id),
+    name: row.name,
+    email: row.email,
+    department: row.department || 'Unassigned',
+    roles,
+    roleLabel: roles.map(roleLabel).join(' · ')
+  };
+}
+
+export async function shareRecipients(user) {
+  const [rows] = await pool.execute(`${RECIPIENT_SQL} ORDER BY u.name`, [user.id]);
+  return rows.map(recipientFromRow).filter(Boolean);
+}
+
+async function findShareRecipient(database, recipientId, senderId) {
+  const [rows] = await database.execute(`${RECIPIENT_SQL} HAVING u.id = ?`, [senderId, recipientId]);
+  return recipientFromRow(rows[0]);
+}
+
+function archiveError(status, message, code) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  return error;
+}
+
+export async function createDocumentShare(user, { recipientId, message = '', documents = [] } = {}) {
+  const recipientUserId = Number(recipientId);
+  if (!Number.isSafeInteger(recipientUserId) || recipientUserId <= 0) {
+    throw archiveError(400, 'Select a registered recipient for the documents.');
+  }
+  const requested = requestedDocumentKeys(documents);
+  if (!requested.length) throw archiveError(400, 'Select at least one document to share.');
+  const resolved = await resolveArchiveDocuments(user, requested);
+  if (resolved.length !== requested.length) {
+    throw archiveError(403, 'One or more selected documents are no longer available in your archive scope.');
+  }
+  const note = String(message || '').trim().slice(0, 2000);
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    const recipient = await findShareRecipient(connection, recipientUserId, user.id);
+    if (!recipient) throw archiveError(403, 'This recipient is not authorized to receive shared documents.');
+    await connection.beginTransaction();
+    const [result] = await connection.execute(
+      `INSERT INTO document_shares (sender_id, recipient_id, message, document_count)
+       VALUES (?, ?, ?, ?)`,
+      [user.id, recipientUserId, note || null, resolved.length]
+    );
+    const shareId = result.insertId;
+    for (const row of resolved) {
+      await connection.execute(
+        `INSERT INTO document_share_items
+           (share_id, source_key, record_id, document_reference, document_title,
+            document_type, document_department, document_created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [shareId, row.sourceKey, row.recordId, row.reference || 'Document',
+          row.title || null, row.documentType || null, row.department || null,
+          row.createdAt ? new Date(row.createdAt) : null]
+      );
+    }
+    await writeAudit(connection, user.id, 'document_shared', 'document_share', shareId, {
+      recipientId: recipientUserId,
+      recipientName: recipient.name,
+      documentCount: resolved.length,
+      documentKeys: resolved.map((row) => `${row.sourceKey}:${row.recordId}`)
+    }, { newStatus: 'Shared' });
+    const recipientPortal = portalForRole(
+      recipient.roles.find((role) => portalForRole(role)) || recipient.roles[0]
+    ) || 'admin';
+    await createNotification(
+      connection, recipientUserId, 'Documents shared with you',
+      `${user.name} shared ${resolved.length} document${resolved.length === 1 ? '' : 's'} with you.`,
+      `#/${recipientPortal}/Document%20Archive?shared=${shareId}`,
+      'document',
+      {
+        module: 'Document Archive',
+        relatedRecordId: String(shareId),
+        dedupeKey: `document-share:${shareId}:recipient:${recipientUserId}`.slice(0, 191)
+      }
+    );
+    await connection.commit();
+    return { id: Number(shareId), documentCount: resolved.length, recipient, message: note };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    throw error;
+  } finally {
+    if (connection) connection.release();
+  }
+}
+
+export async function listDocumentShares(user, box = 'received') {
+  const sent = box === 'sent';
+  const [rows] = await pool.execute(
+    `SELECT ds.id, ds.message, ds.document_count AS documentCount,
+        ds.created_at AS createdAt, ds.viewed_at AS viewedAt, ds.downloaded_at AS downloadedAt,
+        sender.name AS senderName, sender.email AS senderEmail,
+        recipient.name AS recipientName, recipient.email AS recipientEmail,
+        recipient.role AS recipientRole, rd.name AS recipientDepartment,
+        sd.name AS senderDepartment
+       FROM document_shares ds
+       JOIN users sender ON sender.id = ds.sender_id
+       JOIN users recipient ON recipient.id = ds.recipient_id
+       LEFT JOIN departments rd ON rd.id = recipient.department_id
+       LEFT JOIN departments sd ON sd.id = sender.department_id
+      WHERE ${sent ? 'ds.sender_id' : 'ds.recipient_id'} = ?
+      ORDER BY ds.created_at DESC, ds.id DESC
+      LIMIT 200`,
+    [user.id]
+  );
+  return rows.map((row) => ({ ...row, id: Number(row.id), documentCount: Number(row.documentCount) || 0 }));
+}
+
+export async function documentShareDetail(user, shareIdInput) {
+  const shareId = Number(shareIdInput);
+  if (!Number.isSafeInteger(shareId) || shareId <= 0) return null;
+  const [rows] = await pool.execute(
+    `SELECT ds.id, ds.message, ds.document_count AS documentCount,
+        ds.created_at AS createdAt, ds.viewed_at AS viewedAt, ds.downloaded_at AS downloadedAt,
+        ds.sender_id AS senderId, ds.recipient_id AS recipientId,
+        sender.name AS senderName, sender.email AS senderEmail,
+        recipient.name AS recipientName, recipient.email AS recipientEmail,
+        recipient.role AS recipientRole, rd.name AS recipientDepartment,
+        sd.name AS senderDepartment
+       FROM document_shares ds
+       JOIN users sender ON sender.id = ds.sender_id
+       JOIN users recipient ON recipient.id = ds.recipient_id
+       LEFT JOIN departments rd ON rd.id = recipient.department_id
+       LEFT JOIN departments sd ON sd.id = sender.department_id
+      WHERE ds.id = ? AND (ds.recipient_id = ? OR ds.sender_id = ?)
+      LIMIT 1`,
+    [shareId, user.id, user.id]
+  );
+  const share = rows[0];
+  if (!share) return null;
+  const [items] = await pool.execute(
+    `SELECT id, source_key AS sourceKey, record_id AS recordId,
+        document_reference AS reference, document_title AS title,
+        document_type AS documentType, document_department AS department,
+        document_created_at AS createdAt
+       FROM document_share_items WHERE share_id = ? ORDER BY id`,
+    [shareId]
+  );
+  const authorized = await resolveArchiveDocuments(user, items.map((item) => ({
+    sourceKey: item.sourceKey, recordId: item.recordId
+  })));
+  const authorizedKeys = new Set(authorized.map((row) => `${row.sourceKey}:${row.recordId}`));
+  if (Number(share.recipientId) === Number(user.id) && !share.viewedAt) {
+    await pool.execute('UPDATE document_shares SET viewed_at = UTC_TIMESTAMP() WHERE id = ? AND viewed_at IS NULL', [shareId]);
+    share.viewedAt = new Date().toISOString();
+  }
+  return {
+    share: {
+      ...share,
+      id: Number(share.id),
+      senderId: Number(share.senderId),
+      recipientId: Number(share.recipientId),
+      documentCount: Number(share.documentCount) || 0,
+      mine: Number(share.recipientId) === Number(user.id)
+    },
+    items: items.map((item) => ({
+      ...item,
+      id: Number(item.id),
+      recordId: Number(item.recordId),
+      authorized: authorizedKeys.has(`${item.sourceKey}:${item.recordId}`)
+    }))
+  };
+}
+
+export { MONTH_NAMES, SOURCES };

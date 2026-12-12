@@ -234,7 +234,7 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
       eyebrow={isSupervisor ? 'Department communication' : 'Your communication'}
       title={isSupervisor ? 'Department messages' : 'Messages'}
       description={isSupervisor
-        ? 'Private conversations with Requesters in your Department, plus Department-wide announcements.'
+        ? 'Private conversations with members of your Department, plus Department-wide announcements.'
         : 'Your direct line to the assigned Department Supervisor, plus Department announcements.'}
       actions={<div className="flex flex-wrap items-center gap-2">
         {isSupervisor && <button type="button" onClick={() => setShowAnnouncementComposer(true)} className={primaryButtonClass()}>
@@ -252,11 +252,11 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
     {showAnnouncementComposer && isSupervisor && <Modal title="New department announcement" size="lg"
       onClose={() => { setShowAnnouncementComposer(false); setAnnouncementError(''); }}>
       <form onSubmit={sendAnnouncement} className="space-y-4">
-        <p className="text-xs text-black">Sent to every active Requester in your Department.</p>
+        <p className="text-xs text-black">Sent to every active member of your Department.</p>
         <label className="block text-xs font-bold">
           Announcement
           <textarea rows="3" value={announcementBody} onChange={(event) => setAnnouncementBody(event.target.value)}
-            placeholder="Share an update with all Requesters…" className="field h-auto py-2" />
+            placeholder="Share an update with your Department…" className="field h-auto py-2" />
         </label>
         <AttachmentPicker files={announcementFiles} onChange={setAnnouncementFiles} />
         <ErrorState message={announcementError} />
@@ -270,14 +270,14 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
     </Modal>}
 
     <div className="grid gap-5 lg:grid-cols-[340px_1fr]">
-      <PageCard title="Conversations" description={`${conversations.length} ${isSupervisor ? 'Requester' : 'Supervisor'} contact${conversations.length === 1 ? '' : 's'}`}>
+      <PageCard title="Conversations" description={`${conversations.length} ${isSupervisor ? 'Department' : 'Supervisor'} member${conversations.length === 1 ? '' : 's'}`}>
         {loading && !initial ? <LoadingState label="Loading conversations…" /> : conversations.length ?
           <div className="max-h-[560px] overflow-y-auto">
             {conversations.map((conversation) => <ConversationRow key={conversation.id} conversation={conversation}
               active={Number(conversation.id) === selectedId} onClick={() => selectConversation(conversation)} />)}
           </div> :
           <EmptyState title="No contacts available" description={isSupervisor
-            ? 'Active Requesters in your Department will appear here.'
+            ? 'Active members of your Department will appear here.'
             : 'Your assigned Department Supervisor will appear here.'} />}
       </PageCard>
 

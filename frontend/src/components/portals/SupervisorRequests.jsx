@@ -192,6 +192,7 @@ export default function SupervisorRequests({ portalApi, query = {}, navigate, in
       requisition={detail}
       portal="supervisor"
       portalApi={portalApi}
+      user={user}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Department Messages', { userId, request })}
       onChanged={async () => { await loadDetail(); await load(); }}

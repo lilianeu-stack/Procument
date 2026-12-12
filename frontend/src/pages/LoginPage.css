@@ -1,5 +1,9 @@
 .login-shell {
   --pims-login-card: var(--pims-reference);
+  --pims-border-subtle: rgb(0 0 0 / 0.08);
+  --pims-border: rgb(0 0 0 / 0.12);
+  --pims-border-strong: rgb(0 0 0 / 0.2);
+  --pims-interaction-border: rgb(124 179 66 / 0.55);
   display: grid;
   min-height: 100vh;
   min-height: 100svh;

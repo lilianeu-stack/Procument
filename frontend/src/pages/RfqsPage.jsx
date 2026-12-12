@@ -9,6 +9,10 @@ import DownloadButton from '../components/ui/DownloadButton.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
 import CommitteeReviewModal from './CommitteeReviewModal.jsx';
 import SignatureUpload from '../components/ui/SignatureUpload.jsx';
+import {
+  DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
+  DocumentSheet, DocumentTitle
+} from '../components/documents/DocumentTemplate.jsx';
 import { currency, dateTimeLabel } from '../utils/format.js';
 import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../utils/dates.js';
 import { reportForPage } from '../utils/reportFields.js';
@@ -520,7 +524,7 @@ export default function RfqsPage({
     </PageCard>
 
     {detailRfq && <Modal title={`RFQ details and supplier responses · ${detailRfq.reference}`} size="xl" onClose={() => setDetailRfq(null)}>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
+      <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-3">
         <span className="text-[10px] font-bold uppercase tracking-wider text-black">{detailRfq.reference} · RFQ record</span>
         <div className="flex flex-wrap items-center gap-2">
           <DownloadButton type="rfq" id={detailRfq.id} format="pdf" label="PDF" />
@@ -530,114 +534,128 @@ export default function RfqsPage({
       </div>
         {responsesLoading ? <div role="status" className="p-5 text-sm text-black">Loading RFQ and supplier response details…</div> :
           loadedResponseDetails ? <>
-            <section className="border-b border-slate-100 px-5 py-4">
-              <h3 className="text-xs font-extrabold uppercase tracking-wide">Invitation sent to suppliers</h3>
-              <dl className="mt-3 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
-                <div><dt className="text-black">Requisition</dt><dd className="mt-1 font-semibold">{loadedResponseDetails.rfq.requisitionDisplayReference || loadedResponseDetails.rfq.requisitionReference}</dd></div>
-                <div><dt className="text-black">Request title</dt><dd className="mt-1 font-semibold">{loadedResponseDetails.rfq.title}</dd></div>
-                <div><dt className="text-black">Department</dt><dd className="mt-1 font-semibold">{loadedResponseDetails.rfq.department || '—'}</dd></div>
-                <div><dt className="text-black">Sent</dt><dd className="mt-1 font-semibold">{dateTimeLabel(loadedResponseDetails.rfq.issuedAt)}</dd></div>
-                <div><dt className="text-black">Response deadline</dt><dd className="mt-1 font-semibold">{dateTimeLabel(loadedResponseDetails.rfq.dueDate)}</dd></div>
-                <div><dt className="text-black">RFQ status</dt><dd className="mt-1 font-semibold">{loadedResponseDetails.rfq.status}</dd></div>
-              </dl>
-              {loadedResponseDetails.rfq.message && <div className="mt-4 rounded-lg bg-slate-50 p-3 text-xs leading-5">
-                <div className="font-bold">Message from Procurement</div>
-                <p className="mt-1 whitespace-pre-wrap text-black">{loadedResponseDetails.rfq.message}</p>
-              </div>}
-              <h4 className="mt-4 text-xs font-bold">Items included in the invitation</h4>
-              {loadedResponseDetails.rfq.requestedItems?.length ? <div className="mt-2 overflow-x-auto">
-                <table className="w-full min-w-[580px] text-left text-xs">
-                  <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Item', 'Quantity'].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
-                  <tbody className="divide-y">{loadedResponseDetails.rfq.requestedItems.map((item, index) => <tr key={`${item.itemName}-${index}`}>
-                    <td className="px-3 py-2 font-semibold">{item.itemName}</td>
-                    <td className="px-3 py-2">{item.quantity} {item.unit}</td>
-                  </tr>)}</tbody>
-                </table>
-              </div> : <p className="mt-2 text-xs text-black">No requested item details were found.</p>}
-            </section>
+            <DocumentSheet label="Official request for quotation">
+              <DocumentHeader meta={[
+                loadedResponseDetails.rfq.requisitionDisplayReference || loadedResponseDetails.rfq.requisitionReference,
+                loadedResponseDetails.rfq.status,
+                dateTimeLabel(loadedResponseDetails.rfq.issuedAt)
+              ]} />
+              <DocumentTitle subtitle={loadedResponseDetails.rfq.title}>REQUEST FOR QUOTATION</DocumentTitle>
 
-            <div className="px-5 py-4">
-              <h3 className="text-xs font-extrabold uppercase tracking-wide">Supplier responses ({loadedResponseDetails.quotations.length})</h3>
-              {loadedResponseDetails.quotations.length ? <div className="mt-3 space-y-3">
-                {loadedResponseDetails.quotations.map((quote) => <article key={quote.id} className="rounded-xl border border-slate-200 p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <h4 className="text-sm font-extrabold">{quote.supplier}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
-                      <p className="mt-1 text-xs text-black">
-                        {quote.supplierContact ? `${quote.supplierContact} · ` : ''}{quote.supplierEmail || 'No email on file'}
-                        {quote.supplierPhone ? ` · ${quote.supplierPhone}` : ''}
-                      </p>
-                      <p className="mt-1 text-[11px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</p>
+              <DocumentInfo>
+                <DocumentField label="RFQ reference" value={loadedResponseDetails.rfq.reference} />
+                <DocumentField label="Requisition" value={loadedResponseDetails.rfq.requisitionDisplayReference || loadedResponseDetails.rfq.requisitionReference} />
+                <DocumentField label="Request title" value={loadedResponseDetails.rfq.title} />
+                <DocumentField label="Department" value={loadedResponseDetails.rfq.department || '—'} />
+                <DocumentField label="Sent" value={dateTimeLabel(loadedResponseDetails.rfq.issuedAt)} />
+                <DocumentField label="Response deadline" value={dateTimeLabel(loadedResponseDetails.rfq.dueDate)} />
+                <DocumentField label="RFQ status" value={loadedResponseDetails.rfq.status} />
+              </DocumentInfo>
+
+              <DocumentSection title="Invitation sent to suppliers">
+                {loadedResponseDetails.rfq.message && <div className="max-h-44 overflow-auto border border-subtle bg-white p-3 text-xs leading-5">
+                  <div className="font-bold">Message from Procurement</div>
+                  <p className="mt-1 whitespace-pre-wrap text-black">{loadedResponseDetails.rfq.message}</p>
+                </div>}
+                <h4 className="mt-4 text-xs font-bold">Items included in the invitation</h4>
+                {loadedResponseDetails.rfq.requestedItems?.length ? <div className="mt-2 overflow-x-auto">
+                  <table className="official-table">
+                    <thead><tr>{['Item', 'Quantity'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+                    <tbody>{loadedResponseDetails.rfq.requestedItems.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+                      <td className="font-semibold">{item.itemName}</td>
+                      <td>{item.quantity} {item.unit}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div> : <p className="mt-2 text-xs text-black">No requested item details were found.</p>}
+              </DocumentSection>
+
+              <DocumentSection title={`Supplier responses (${loadedResponseDetails.quotations.length})`}>
+                {loadedResponseDetails.quotations.length ? <div className="space-y-3">
+                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle">
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle bg-white px-3 py-2">
+                      <div>
+                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
+                        <p className="mt-1 text-xs text-black">
+                          {quote.supplierContact ? `${quote.supplierContact} · ` : ''}{quote.supplierEmail || 'No email on file'}
+                          {quote.supplierPhone ? ` · ${quote.supplierPhone}` : ''}
+                        </p>
+                        <p className="mt-1 text-[11px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</p>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
+                        {Number(quote.deliveryDays) > 0 && <div className="text-xs text-black">Delivery: {quote.deliveryDays} days</div>}
+                        {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
+                          Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
+                        </div>}
+                      </div>
                     </div>
-                    <div className="text-right">
-                      <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
-                      {Number(quote.deliveryDays) > 0 && <div className="text-xs text-black">Delivery: {quote.deliveryDays} days</div>}
-                      {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
-                        Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
+                    <div className="px-3 py-3">
+                      {quote.items.length ? <div className="overflow-x-auto">
+                        <table className="official-table">
+                          <thead><tr>{['Item', 'Description', 'Quantity', 'Unit price', 'Line total', 'Supplier comment'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+                          <tbody>{quote.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+                            <td className="font-semibold">{item.itemName}</td>
+                            <td>{item.description || '—'}</td>
+                            <td>{item.quantity} {item.unit}</td>
+                            <td>{currency(item.unitPrice)}</td>
+                            <td className="font-bold">{currency(item.lineTotal)}</td>
+                            <td className="whitespace-pre-wrap">{item.comment || '—'}</td>
+                          </tr>)}</tbody>
+                        </table>
+                      </div> : <p className="text-xs text-black">No itemized prices were submitted.</p>}
+                      <div className="mt-3 border border-subtle bg-white p-3 text-xs">
+                        <div className="font-bold">Overall supplier comment</div>
+                        <p className="mt-1 whitespace-pre-wrap text-black">{quote.notes || 'No additional comment.'}</p>
+                      </div>
+                      {canAward && <div className="mt-3 flex justify-end">
+                        <button disabled={quote.selected || !['Sent', 'Evaluating'].includes(detailRfq.status)} onClick={() => award(quote.id)} className="no-print rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black disabled:opacity-40">
+                          {quote.selected ? 'Selected supplier' : 'Select supplier'}
+                        </button>
                       </div>}
                     </div>
-                  </div>
-                  {quote.items.length ? <div className="mt-4 overflow-x-auto">
-                    <table className="w-full min-w-[700px] text-left text-xs">
-                      <thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>{['Item', 'Description', 'Quantity', 'Unit price', 'Line total', 'Supplier comment'].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr></thead>
-                      <tbody className="divide-y">{quote.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
-                        <td className="px-3 py-2 font-semibold">{item.itemName}</td>
-                        <td className="px-3 py-2 text-black">{item.description || '—'}</td>
-                        <td className="px-3 py-2">{item.quantity} {item.unit}</td>
-                        <td className="px-3 py-2">{currency(item.unitPrice)}</td>
-                        <td className="px-3 py-2 font-bold">{currency(item.lineTotal)}</td>
-                        <td className="whitespace-pre-wrap px-3 py-2 text-black">{item.comment || '—'}</td>
-                      </tr>)}</tbody>
-                    </table>
-                  </div> : <p className="mt-3 text-xs text-black">No itemized prices were submitted.</p>}
-                  <div className="mt-3 rounded-lg bg-slate-50 p-3 text-xs">
-                    <div className="font-bold">Overall supplier comment</div>
-                    <p className="mt-1 whitespace-pre-wrap text-black">{quote.notes || 'No additional comment.'}</p>
-                  </div>
-                  {canAward && <div className="mt-3 flex justify-end">
-                    <button disabled={quote.selected || !['Sent', 'Evaluating'].includes(detailRfq.status)} onClick={() => award(quote.id)} className="rounded bg-emerald-50 px-3 py-2 text-xs font-bold text-black disabled:opacity-40">
-                      {quote.selected ? 'Selected supplier' : 'Select supplier'}
-                    </button>
-                  </div>}
-                </article>)}
-              </div> : <EmptyState>No supplier responses have been received for this RFQ.</EmptyState>}
-            </div>
+                  </div>)}
+                </div> : <EmptyState>No supplier responses have been received for this RFQ.</EmptyState>}
+              </DocumentSection>
 
-            {(committeeReviews.length > 0 || canSendToCommittee) && <div className="border-t border-slate-100 px-5 py-4">
-              <h3 className="text-xs font-extrabold uppercase tracking-wide">Committee decisions received ({committeeReviews.length})</h3>
-              {committeeReviews.length ? <div className="mt-3 space-y-3">
-                {committeeReviews.map((review) => <article key={review.id} className="rounded-xl border border-slate-200 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-xs font-extrabold">{review.recipientName} · {review.recipientEmail}</h4>
-                    <div className="flex items-center gap-2">
-                      {canSendToCommittee && !review.submittedAt && <button
-                        type="button"
-                        disabled={committeeBusy}
-                        onClick={() => resendCommitteeLink(review)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-brand px-2 py-1 text-[10px] font-bold text-black disabled:opacity-50">
-                        <RefreshCw size={12} />Resend link
-                      </button>}
-                      <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${review.submittedAt ? 'bg-emerald-50 text-black' : 'bg-amber-50 text-black'}`}>
-                        {review.submittedAt ? `Submitted ${dateTimeLabel(review.submittedAt)}` : 'Awaiting decision'}
-                      </span>
+              {(committeeReviews.length > 0 || canSendToCommittee) && <DocumentSection title={`Committee decisions received (${committeeReviews.length})`}>
+                {committeeReviews.length ? <div className="space-y-3">
+                  {committeeReviews.map((review) => <div key={review.id} className="border border-subtle">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-white px-3 py-2">
+                      <h4 className="text-xs font-extrabold">{review.recipientName} · {review.recipientEmail}</h4>
+                      <div className="flex items-center gap-2">
+                        {canSendToCommittee && !review.submittedAt && <button
+                          type="button"
+                          disabled={committeeBusy}
+                          onClick={() => resendCommitteeLink(review)}
+                          className="no-print inline-flex items-center gap-1 rounded-lg border border-brand px-2 py-1 text-[10px] font-bold text-black disabled:opacity-50">
+                          <RefreshCw size={12} />Resend link
+                        </button>}
+                        <span className="text-[10px] font-bold">
+                          {review.submittedAt ? `Submitted ${dateTimeLabel(review.submittedAt)}` : 'Awaiting decision'}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  {review.decisions?.length
-                    ? <ul className="mt-3 space-y-2">
-                      {review.decisions.map((decision) => <li key={`${review.id}-${decision.supplierId}`} className="rounded-lg bg-slate-50 p-3 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold">{decision.supplier}</span>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${decision.decision === 'Accepted' ? 'bg-emerald-50 text-black' : 'bg-red-50 text-black'}`}>
-                            {decision.decision === 'Rejected' ? 'Deny' : decision.decision}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-black">Submitted by <strong className="text-black">{decision.responderName || review.recipientName}</strong>{decision.decidedAt ? ` · ${dateTimeLabel(decision.decidedAt)}` : ''}</p>
-                        {decision.reason && <p className="mt-1 whitespace-pre-wrap text-black">Reason: {decision.reason}</p>}
-                      </li>)}
-                    </ul> : <p className="mt-2 text-xs text-black">No decisions have been submitted from this link yet.</p>}
-                </article>)}
-              </div> : <p className="mt-3 text-xs text-black">No committee results are available for this RFQ yet.</p>}
-            </div>}
+                    <div className="px-3 py-3">
+                      {review.decisions?.length
+                        ? <ul className="space-y-2">
+                          {review.decisions.map((decision) => <li key={`${review.id}-${decision.supplierId}`} className="border border-subtle bg-white p-3 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold">{decision.supplier}</span>
+                              <span className="text-[10px] font-bold">
+                                {decision.decision === 'Rejected' ? 'Deny' : decision.decision}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-black">Submitted by <strong className="text-black">{decision.responderName || review.recipientName}</strong>{decision.decidedAt ? ` · ${dateTimeLabel(decision.decidedAt)}` : ''}</p>
+                            {decision.reason && <p className="mt-1 whitespace-pre-wrap text-black">Reason: {decision.reason}</p>}
+                          </li>)}
+                        </ul> : <p className="text-xs text-black">No decisions have been submitted from this link yet.</p>}
+                    </div>
+                  </div>)}
+                </div> : <p className="text-xs text-black">No committee results are available for this RFQ yet.</p>}
+              </DocumentSection>}
+
+              <DocumentFooter reference={loadedResponseDetails.rfq.reference} note="Request for quotation" />
+            </DocumentSheet>
           </> : <EmptyState>RFQ details could not be loaded.</EmptyState>}
     </Modal>}
 

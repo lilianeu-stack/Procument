@@ -3,14 +3,13 @@ import LoginPage from './pages/LoginPage.jsx';
 import PageContent from './pages/PageContent.jsx';
 import AdminLayout from './components/portals/AdminLayout.jsx';
 import SupervisorLayout from './components/portals/SupervisorLayout.jsx';
-import RequesterLayout from './components/portals/RequesterLayout.jsx';
 import StockKeeperLayout from './components/portals/StockKeeperLayout.jsx';
 import FinanceLayout from './components/portals/FinanceLayout.jsx';
 import HODLayout from './components/portals/HODLayout.jsx';
 import PettyCashLayout from './components/portals/PettyCashLayout.jsx';
 import AccessDenied from './components/portals/AccessDenied.jsx';
 import RoleBasedDashboard from './components/portals/RoleBasedDashboard.jsx';
-import RequesterDashboard from './components/portals/RequesterDashboard.jsx';
+import CombinedDashboard from './components/portals/CombinedDashboard.jsx';
 import PortalPlaceholder from './components/portals/PortalPlaceholder.jsx';
 import RequesterRequests from './components/portals/RequesterRequests.jsx';
 import CreatePurchaseRequestModal from './components/portals/CreatePurchaseRequestModal.jsx';
@@ -18,6 +17,7 @@ import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
 import PortalProfileModal from './components/portals/PortalProfileModal.jsx';
 import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
+import DocumentArchivePage from './components/portals/DocumentArchivePage.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
 import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
 import SupervisorRequests from './components/portals/SupervisorRequests.jsx';
@@ -43,8 +43,9 @@ import {
   markModuleNotificationsRead, shouldMarkModuleOnOpen
 } from './services/sidebarCounts.js';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
-  defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser, roleLabelForUser,
+  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
+  defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
+  resolvePageForUser, roleLabelForUser,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
@@ -157,37 +158,35 @@ async function loadPortalExtras(portal, page) {
     }
     return null;
   }
-  if (portal === 'requester') {
-    if (page === 'Requester Dashboard' || page === 'My Procurement Requests' || page === 'My Request History') {
-      return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
-    }
-    return null;
-  }
   if (portal === 'supervisor') {
     if (page === 'Supervisor Dashboard' || page === 'Department Overview') {
-      const [supervisorRequests, stock, requesters] = await Promise.all([
+      const [supervisorRequests, stock, users] = await Promise.all([
         api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10 })}`),
         api('/portal/supervisor/stock'),
-        api('/portal/supervisor/requesters')
+        api('/portal/supervisor/department-users')
       ]);
-      return { supervisorRequests, stock, requesters };
+      return { supervisorRequests, stock, requesters: users };
     }
-    if (page === 'My Department' || page === 'Requesters') {
-      return { requesters: await api('/portal/supervisor/requesters') };
+    if (page === 'My Department' || page === 'Department Users') {
+      return { requesters: await api('/portal/supervisor/department-users') };
     }
     if (page === 'Procurement Requests') {
-      const [supervisorRequests, requesters] = await Promise.all([
+      const [supervisorRequests, users] = await Promise.all([
         api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10 })}`),
-        api('/portal/supervisor/requesters')
+        api('/portal/supervisor/department-users')
       ]);
-      return { supervisorRequests, requesters };
+      return { supervisorRequests, requesters: users };
     }
     if (page === 'Approvals') {
-      const [approvalRequests, requesters] = await Promise.all([
+      const [approvalRequests, users] = await Promise.all([
         api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10, status: 'Pending Supervisor Review' })}`),
-        api('/portal/supervisor/requesters')
+        api('/portal/supervisor/department-users')
       ]);
-      return { approvalRequests, requesters };
+      return { approvalRequests, requesters: users };
+    }
+    if (page === 'My Procurement Requests' || page === 'My Request History'
+      || page === 'Create Purchase Request') {
+      return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
     }
     if (page === 'Stock Overview') {
       return { stock: await api('/portal/supervisor/stock') };
@@ -221,7 +220,9 @@ export default function App() {
   const primaryPortal = user ? portalForRole(user.role) : null;
   const activePortal = route.portal || primaryPortal;
   const portal = activePortal;
-  const activePage = canonicalPage(route.page) || (user ? defaultPageForUser(user) : activePortal ? defaultPageForPortal(activePortal) : null);
+  const requestedPage = canonicalPage(route.page)
+    || (user ? defaultPageForUser(user) : activePortal ? defaultPageForPortal(activePortal) : null);
+  const activePage = user ? resolvePageForUser(user, requestedPage) : requestedPage;
   const routePortalAllowed = route.page
     ? portalForPage(user, route.page, route.portal) === route.portal
     : portalsForUser(user).includes(route.portal);
@@ -299,7 +300,7 @@ export default function App() {
   // notice appears without a page reload. The sequence prevents an older
   // response from replacing a newer read/dismiss state.
   const refreshNotifications = useCallback(async () => {
-    if (!user) return [];
+    if (!user || !canAccessPermission(user, 'read', 'Notification', 'own')) return [];
     const sequence = ++notificationSequenceRef.current;
     try {
       const result = await api('/notifications?limit=50');
@@ -368,7 +369,56 @@ export default function App() {
       return path.includes('?') ? `${path}&${filterQuery.slice(1)}` : `${path}${filterQuery}`;
     };
     try {
-      if (rolesForUser(user).length === 1 && rolesForUser(user)[0] === 'auditor') {
+      const assignedRoles = rolesForUser(user);
+      if (assignedRoles.length > 1 && activePage === 'Dashboard') {
+        const tasks = [];
+        const add = (key, promise) => tasks.push([key, promise]);
+        const hasRole = (role) => assignedRoles.includes(role);
+        if (canAccessPage(user, 'Overview')) add('administrator', api('/dashboard'));
+        if (canAccessPage(user, RECEIVED_REQUESTS_PAGE)) {
+          add('receivedRequests', api('/procurement/received-requests/stats'));
+        }
+        if ((hasRole('admin') || hasRole('procurement'))
+          && canAccessPermission(user, 'manage', 'RFQ')) {
+          add('rfqs', api('/rfqs/stats'));
+        }
+        if (canAccessPage(user, 'My Procurement Requests')) {
+          add('requester', api('/portal/requester/summary'));
+        }
+        if (hasRole('supervisor') && canAccessPage(user, 'Supervisor Dashboard')) {
+          add('supervisor', api('/portal/supervisor/summary'));
+        }
+        if (hasRole('storekeeper') && canAccessPage(user, 'Stock Overview')) {
+          add('stockkeeper', api('/portal/stockkeeper/summary'));
+        }
+        if (hasRole('finance') && canAccessPage(user, 'Payment Requests')) {
+          add('finance', api('/payments/finance/summary'));
+        }
+        if (hasRole('approver') && canAccessPermission(user, 'review', 'Requisition')) {
+          add('approver', api('/portal/hod/summary'));
+        }
+        if (hasRole('petty_cash') && canAccessPage(user, 'Instructions')) {
+          add('pettyCash', api('/payments/petty-cash/summary'));
+        }
+        const results = await Promise.all(tasks.map(async ([key, promise]) => [key, await promise]));
+        const values = Object.fromEntries(results);
+        const combinedDashboard = {
+          ...values,
+          administrator: values.administrator ? {
+            core: values.administrator,
+            receivedRequests: values.receivedRequests?.stats || {},
+            rfqs: values.rfqs?.stats || {}
+          } : {
+            receivedRequests: values.receivedRequests?.stats || {},
+            rfqs: values.rfqs?.stats || {}
+          }
+        };
+        setData((current) => ({
+          ...initialData,
+          notifications: current.notifications,
+          combinedDashboard
+        }));
+      } else if (assignedRoles.length === 1 && assignedRoles[0] === 'auditor') {
         setData((current) => ({ ...initialData, notifications: current.notifications }));
       } else if (portal === 'admin') {
         const may = (page) => canAccessPage(user, page);
@@ -396,7 +446,10 @@ export default function App() {
           needsInventory && (may('Stock overview') || may('Stock movements') || may('Store requests')
             || may('Goods receipts') || may(PURCHASE_ORDERS_PAGE))
             ? api('/inventory') : Promise.resolve(empty.inventory),
-          (may('Suppliers') || (needsRelatedRfqData && may('RFQs')))
+          // Supplier records back the RFQ and purchase-order forms. A Committee
+          // member only reviews quotations: the supplier register is not part
+          // of that portal, so requesting it would fail the whole page load.
+          (may('Suppliers') || (needsRelatedRfqData && may('RFQs') && canAccessPermission(user, 'read', 'Supplier')))
             ? api(filtered('/suppliers')) : Promise.resolve(empty.suppliers),
           needsRelatedRfqData && may('RFQs') ? api(filtered('/rfqs')) : Promise.resolve(empty.rfqs),
           may(PURCHASE_ORDERS_PAGE) ? api(filtered('/purchase-orders')) : Promise.resolve(empty.purchaseOrders),
@@ -464,7 +517,9 @@ export default function App() {
             : `/portal/${portal}/summary`;
         const [summary, notifications, portalExtras] = await Promise.all([
           api(summaryPath),
-          api('/notifications'),
+          canAccessPermission(user, 'read', 'Notification', 'own')
+            ? api('/notifications')
+            : Promise.resolve({ notifications: [] }),
           loadPortalExtras(portal, activePage).catch(() => null)
         ]);
         setData({ ...initialData, portalSummary: summary, notifications: notifications.notifications, portalExtras });
@@ -653,11 +708,11 @@ export default function App() {
       downloadRequisitionAttachment: (requisitionId, attachmentId) =>
         apiBlob(`/portal/requisitions/${requisitionId}/attachments/${attachmentId}`),
       routeRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/route`, payload),
+      getRequesters: async () => api('/portal/supervisor/department-users'),
       respondToStockVerification: (id, verificationId, payload) =>
         post(`/portal/supervisor/requisitions/${id}/stock-verification/${verificationId}/respond`, payload),
       forwardStockShortfall: (id, payload) =>
         post(`/portal/supervisor/requisitions/${id}/forward-shortfall`, payload),
-      getRequesters: async () => api('/portal/supervisor/requesters'),
       getDepartmentUsers: async () => api('/portal/supervisor/department-users'),
       getDepartments: async () => api('/procurement/departments'),
       getReceivedRequests: (params = {}) => api(`/procurement/received-requests${toQuery(params)}`),
@@ -997,6 +1052,7 @@ export default function App() {
     onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),
     onDeleteRbacRole: (slug) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, {}, 'DELETE'),
     onUpdateUserRoles: (id, roleSlugs) => mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT'),
+    onUpdateUserPermissions: (id, permissionSlugs) => mutate(`/admin/rbac/users/${id}/permissions`, { permissionSlugs }, 'PUT'),
     onUpdateRolePermissions: (slug, permissionSlugs) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT'),
     onCreateRbacPermission: (form) => mutate('/admin/rbac/permissions', form),
     onUpdateRbacPermission: (id, form) => mutate(`/admin/rbac/permissions/${id}`, form, 'PATCH'),
@@ -1009,22 +1065,21 @@ export default function App() {
   };
 
   const dashboardPage = portal === 'supervisor' ? 'Supervisor Dashboard'
-    : portal === 'requester' ? 'Requester Dashboard'
-      : portal === 'finance' ? 'Finance Dashboard'
-        : portal === 'hod' ? 'HOD Dashboard'
-          : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
+    : portal === 'finance' ? 'Finance Dashboard'
+      : portal === 'hod' ? 'HOD Dashboard'
+        : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
   const shellProps = {
     user: displayUser,
     portal: activePortal,
     page: activePage,
-    hidePageHeading: (portal === 'requester' && (activePage === dashboardPage
-      || activePage === 'My Procurement Requests' || activePage === 'My Request History'
-      || activePage === 'Create Purchase Request'))
-      || (portal === 'supervisor' && (
-        activePage === 'My Department'
-        || activePage === 'Procurement Requests'
-        || activePage === 'Stock Overview'
-      )),
+    hidePageHeading: (portal === 'supervisor' && (
+      activePage === 'My Department'
+      || activePage === 'Procurement Requests'
+      || activePage === 'Stock Overview'
+      || activePage === 'My Procurement Requests'
+      || activePage === 'My Request History'
+      || activePage === 'Create Purchase Request'
+    )),
     counts: sidebarCounts,
     notifications: data.notifications,
     refreshing: loading,
@@ -1059,6 +1114,7 @@ export default function App() {
     && activePage !== 'Store requests'
     && activePage !== 'Users'
     && activePage !== ACCESS_CONTROL_PAGE
+    && activePage !== DOCUMENT_ARCHIVE_PAGE
     && activePage !== PROFILE_PAGE;
 
   if (portal === 'admin') {
@@ -1090,26 +1146,22 @@ export default function App() {
   }
 
   const PortalShell = portal === 'supervisor' ? SupervisorLayout
-    : portal === 'requester' ? RequesterLayout
-      : portal === 'finance' ? FinanceLayout
-        : portal === 'hod' ? HODLayout
-          : portal === 'petty-cash' ? PettyCashLayout : StockKeeperLayout;
+    : portal === 'finance' ? FinanceLayout
+      : portal === 'hod' ? HODLayout
+        : portal === 'petty-cash' ? PettyCashLayout : StockKeeperLayout;
   const extras = data.portalExtras || {};
   const navigatePage = (page, query) => go(portal, page, query);
   let portalContent;
 
-  if (activePage === dashboardPage) {
-    if (portal === 'requester') {
-      portalContent = <RequesterDashboard
-        user={displayUser}
-        summary={data.portalSummary}
-        notifications={data.notifications}
-        onNavigate={navigatePage}
-        onOpenNotification={openNotification}
-        portalApi={portalApi}
-        initialRequests={extras.requesterRequests}
-      />;
-    } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {
+  if (activePage === 'Dashboard' && rolesForUser(user).length > 1) {
+    portalContent = <CombinedDashboard
+      dashboard={data.combinedDashboard}
+      user={user}
+      onNavigate={navigatePage}
+      loading={loading}
+    />;
+  } else if (activePage === dashboardPage) {
+    if (['finance', 'hod', 'petty-cash'].includes(portal)) {
       portalContent = <PaymentWorkspace
         portal={portal}
         page={activePage}
@@ -1133,6 +1185,8 @@ export default function App() {
         portalApi={portalApi}
       />;
     }
+  } else if (activePage === DOCUMENT_ARCHIVE_PAGE) {
+    portalContent = <DocumentArchivePage portal={portal} query={route.query || {}} user={displayUser} />;
   } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {
     if (activePage === 'Messages') {
       portalContent = <PortalMessages
@@ -1226,8 +1280,23 @@ export default function App() {
       portalContent = <PortalPlaceholder portal={portal} page={activePage} user={displayUser}
         summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;
     }
-  } else if (portal === 'requester') {
-    if (activePage === 'My Procurement Requests' || activePage === 'My Request History') {
+  } else if (portal === 'supervisor') {
+    if (activePage === 'Department Overview' || activePage === 'My Department') {
+      portalContent = <SupervisorOverview
+        key={activePage}
+        mode={activePage === 'My Department' ? 'department' : 'overview'}
+        summary={data.portalSummary}
+        portalApi={portalApi}
+        navigate={navigatePage}
+        user={displayUser}
+      />;
+    } else if (activePage === 'Department Users') {
+      portalContent = <SupervisorRequesters portalApi={portalApi} navigate={navigatePage} user={displayUser} />;
+    } else if (activePage === 'Procurement Requests') {
+      portalContent = <SupervisorRequests portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.supervisorRequests} user={displayUser} />;
+    } else if (activePage === 'Approvals') {
+      portalContent = <SupervisorApprovals portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.approvalRequests} user={displayUser} />;
+    } else if (activePage === 'My Procurement Requests' || activePage === 'My Request History') {
       portalContent = <RequesterRequests
         key={activePage}
         portalApi={portalApi}
@@ -1240,45 +1309,6 @@ export default function App() {
       />;
     } else if (activePage === 'Create Purchase Request') {
       portalContent = <CreatePurchaseRequestModal portalApi={portalApi} query={route.query || {}} navigate={navigatePage} user={displayUser} />;
-    } else if (activePage === 'Messages') {
-      portalContent = <PortalMessages
-        portal="requester"
-        portalApi={portalApi}
-        query={route.query || {}}
-        userId={user?.id}
-        navigate={navigatePage}
-        initial={extras.conversations}
-      />;
-    } else if (activePage === 'Notifications') {
-      portalContent = <PortalNotifications
-        portal="requester"
-        notifications={data.notifications}
-        counts={sidebarCounts}
-        portalApi={portalApi}
-        onOpenNotification={openNotification}
-        navigate={navigatePage}
-      />;
-    } else if (activePage === PROFILE_PAGE) {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
-    } else {
-      portalContent = <PortalPlaceholder portal={portal} page={activePage} user={displayUser}
-        summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;
-    }
-  } else {
-    if (activePage === 'Department Overview' || activePage === 'My Department') {
-      portalContent = <SupervisorOverview
-        key={activePage}
-        mode={activePage === 'My Department' ? 'department' : 'overview'}
-        summary={data.portalSummary}
-        portalApi={portalApi}
-        navigate={navigatePage}
-      />;
-    } else if (activePage === 'Requesters') {
-      portalContent = <SupervisorRequesters portalApi={portalApi} navigate={navigatePage} user={displayUser} />;
-    } else if (activePage === 'Procurement Requests') {
-      portalContent = <SupervisorRequests portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.supervisorRequests} user={displayUser} />;
-    } else if (activePage === 'Approvals') {
-      portalContent = <SupervisorApprovals portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.approvalRequests} user={displayUser} />;
     } else if (activePage === 'Stock Overview') {
       portalContent = <SupervisorStock portalApi={portalApi} initial={extras.stock} user={displayUser} />;
     } else if (activePage === 'Department Messages') {

@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import SharedUserProfile from './SharedUserProfile.jsx';
 import { dateLabel } from '../../utils/format.js';
+import { defaultPageForPortal } from '../../utils/access.js';
 
 const pageMeta = {
   'Department Overview': { icon: Building2, description: 'Department-level procurement overview and reserved metrics.' },
@@ -20,7 +21,9 @@ export default function PortalPlaceholder({ portal, page, user, summary, notific
   const meta = pageMeta[page] || { icon: ClipboardList, description: 'This area is reserved for the next development phase.' };
   const Icon = page === 'Notifications' ? Bell : page === 'My Profile' ? UserRound : meta.icon;
   const department = summary?.department;
-  const dashboardPage = portal === 'supervisor' ? 'Supervisor Dashboard' : 'Requester Dashboard';
+  const dashboardPage = (page === 'Department Overview' || page === 'My Department')
+    ? 'Supervisor Dashboard'
+    : defaultPageForPortal(portal) || 'Dashboard';
 
   return <div className="space-y-5">
     <button onClick={() => onNavigate(dashboardPage)} className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">

@@ -13,8 +13,9 @@ import {
 import { dateTimeLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { filesToAttachments } from '../../utils/attachments.js';
+import { rolesForUser } from '../../utils/access.js';
 import {
-  isDraft, isInformationRequired, isPendingApproval
+  isDraft, isInformationRequired, isPendingApproval, isReturnedByHod
 } from '../../utils/status.js';
 
 function DetailSection({ title, children }) {
@@ -25,7 +26,7 @@ function DetailSection({ title, children }) {
 }
 
 export default function RequestDetail({
-  requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit
+  requisition, portal = 'requester', issuanceReference = '', onClose, portalApi, onMessage, onChanged, onEdit, user = null
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -39,20 +40,28 @@ export default function RequestDetail({
   const [confirmForwardDestination, setConfirmForwardDestination] = useState('');
   const [clarificationResponse, setClarificationResponse] = useState('');
   const [shortfallNote, setShortfallNote] = useState('');
+  const [submitDestination, setSubmitDestination] = useState('');
 
   useEffect(() => {
     setRoutingComments('');
     setConfirmForwardDestination('');
     setClarificationResponse('');
     setShortfallNote('');
+    setSubmitDestination(requisition?.requestedDestination
+      || (['Stock Keeper', 'Head of Department'].includes(requisition?.routingDestination) ? requisition.routingDestination : ''));
   }, [requisition?.id]);
 
   if (!requisition) return null;
   const isSupervisor = portal === 'supervisor';
+  const canChooseDestination = rolesForUser(user).includes('supervisor');
   const status = requisition.status;
+  const needsResponse = isInformationRequired(status) || isReturnedByHod(status);
   const requestedAt = requisition.submittedAt || requisition.createdAt;
   const displayReference = requisitionDisplayReference(requisition);
   const otherUserId = isSupervisor ? requisition.requesterId : requisition.supervisorId;
+  // A Supervisor may be the requester of their own request (the Requester role
+  // was merged into Supervisor), so never offer to message yourself.
+  const canMessageOther = otherUserId != null && Number(otherUserId) !== Number(user?.id);
   const items = requisition.items || [];
   const routingStock = requisition.routingStock || [];
   const stockVerifications = requisition.stockVerifications || [];
@@ -169,6 +178,7 @@ export default function RequestDetail({
           <KeyValue label="Requester">{requisition.requester || '—'}</KeyValue>
           <KeyValue label="Department">{requisition.department || '—'}</KeyValue>
           <KeyValue label="Location">{requisition.location || '—'}</KeyValue>
+          <KeyValue label="Destination">{requisition.requestedDestination || requisition.routingDestination || '—'}</KeyValue>
           <KeyValue label="Requested At">{dateTimeLabel(requestedAt)}</KeyValue>
           <KeyValue label="Supervisor">{requisition.supervisorName || '—'}</KeyValue>
         </dl>
@@ -178,7 +188,7 @@ export default function RequestDetail({
         {requisition.informationResponse && <p className="mt-2 rounded-lg bg-white p-3 text-xs leading-5 text-black">
           <strong>Your response:</strong> {requisition.informationResponse}
         </p>}
-        {otherUserId && onMessage && <button type="button" onClick={() => onMessage(otherUserId, requisition.id)}
+        {canMessageOther && onMessage && <button type="button" onClick={() => onMessage(otherUserId, requisition.id)}
           className={`${secondaryButtonClass('mt-4')}`}>
           <MessageSquare size={14} />Message {isSupervisor ? 'Requester' : 'Supervisor'}
         </button>}
@@ -220,22 +230,45 @@ export default function RequestDetail({
       </DetailSection>
     </div>
 
-    {!isSupervisor && (isDraft(status) || isInformationRequired(status)) && <DetailSection title={isDraft(status) ? 'Submit this request' : 'Respond and resubmit'}>
+    {!isSupervisor && (isDraft(status) || needsResponse) && <DetailSection title={isDraft(status) ? 'Submit this request' : 'Respond and resubmit'}>
       <div className="space-y-4">
-        {isInformationRequired(status) && <label className="block text-xs font-bold">
-          Response to your Supervisor
+        {needsResponse && <label className="block text-xs font-bold">
+          {isReturnedByHod(status) ? 'Response to the Head of Department' : 'Response to your Supervisor'}
           <textarea rows="3" required value={response} onChange={(event) => setResponse(event.target.value)}
             placeholder="Explain how you addressed the requested information…" className="field h-auto py-2" />
         </label>}
         <AttachmentPicker files={files} onChange={setFiles} error={error && error.includes('attachment') ? error : ''} />
-        <button type="button" disabled={busy || (isInformationRequired(status) && !response.trim())}
+        {canChooseDestination && <fieldset>
+          <legend className="text-xs font-bold">Send this request to *</legend>
+          <p className="mt-1 text-[10px] font-normal leading-4 text-black">Choose one recipient. The request is delivered only to the selected portal.</p>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            {[
+              { value: 'Stock Keeper', title: 'Send to Stock Keeper', description: 'Stock verification, acceptance and issuing only.' },
+              { value: 'Head of Department', title: 'Send to Head of Department', description: 'HOD review and approval only.' }
+            ].map((option) => <label key={option.value}
+              className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${submitDestination === option.value
+                ? 'border-brand bg-accent-tint ring-2 ring-brand' : 'border-gray-300 bg-white hover:border-brand'}`}>
+              <input type="radio" name={`submit-destination-${requisition.id}`} value={option.value} required
+                checked={submitDestination === option.value}
+                onChange={() => setSubmitDestination(option.value)}
+                className="mt-1 h-4 w-4 shrink-0" />
+              <span className="min-w-0">
+                <span className="block text-xs font-bold text-black">{option.title}</span>
+                <span className="mt-1 block text-[10px] font-normal leading-4 text-black">{option.description}</span>
+              </span>
+            </label>)}
+          </div>
+        </fieldset>}
+        <button type="button"
+          disabled={busy || (needsResponse && !response.trim()) || (canChooseDestination && !submitDestination)}
           onClick={() => run(async () => {
             const attachments = files.length ? await filesToAttachments(files) : undefined;
+            const destination = canChooseDestination ? submitDestination : undefined;
             return isDraft(status)
-              ? portalApi.submitRequesterRequest(requisition.id, { attachments })
-              : portalApi.resubmitRequesterRequest(requisition.id, { response: response.trim(), attachments });
-          }, 'Request submitted to your Supervisor.')} className={primaryButtonClass()}>
-          <Send size={14} />{busy ? 'Submitting…' : isDraft(status) ? 'Submit to Supervisor' : 'Resubmit request'}
+              ? portalApi.submitRequesterRequest(requisition.id, { attachments, destination })
+              : portalApi.resubmitRequesterRequest(requisition.id, { response: response.trim(), attachments, destination });
+          }, isDraft(status) ? 'Request submitted to the selected recipient.' : 'Request resubmitted.')} className={primaryButtonClass()}>
+          <Send size={14} />{busy ? 'Submitting…' : isDraft(status) ? 'Submit request' : 'Resubmit request'}
         </button>
         <p className="text-[10px] text-black">Attachments selected above are included when you submit or resubmit.</p>
       </div>

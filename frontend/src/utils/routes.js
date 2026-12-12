@@ -30,8 +30,13 @@ export function parseRoute(hash) {
     page = parts.slice(1).map((part) => decodeURIComponent(part)).join('/') || null;
   } catch {
     return { portal: null, page: null, query: {} };
+  }  if (!VALID_PORTALS.includes(portal)) return { portal: null, page: null, query: {} };
+  // The Requester role was merged into Supervisor. Old `#/requester/...` links
+  // now open the Supervisor portal; its messaging page was renamed.
+  if (portal === 'requester') {
+    portal = 'supervisor';
+    if (page === 'Messages') page = 'Department Messages';
   }
-  if (!VALID_PORTALS.includes(portal)) return { portal: null, page: null, query: {} };
   return { portal, page, query };
 }
 
