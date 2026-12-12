@@ -18,7 +18,11 @@ start_tunnel() {
   : > "$LOG"
   # HTTP/2 over TCP: the default QUIC transport (UDP) times out on networks
   # that block or throttle UDP, which drops every public link.
+  # (Quick tunnels allow a single edge connection; it reconnects by itself
+  # within seconds when the edge closes it.)
   cloudflared tunnel --protocol http2 --edge-ip-version 4 --url http://frontend:5173 >"$LOG" 2>&1 &
+
+
 
   pid=$!
 }

@@ -17,14 +17,26 @@
     <div id="root"><div id="app-fallback" data-placeholder="true"><p>Opening Hope Haven Procurement…</p></div></div>
     <script>
       // Public links are served through a tunnel that can pause for a few
-      // seconds. If the application has not started by then (its script could
-      // not be fetched), show a message instead of an empty white page.
+      // seconds. If the application has not started in time (its script could
+      // not be fetched), retry once automatically, then offer a reload button
+      // instead of an empty white page.
       setTimeout(function () {
         var placeholder = document.querySelector('#root > #app-fallback[data-placeholder]');
         if (!placeholder) return;
+        var key = 'pims-shell-retry';
+        var retried = false;
+        try { retried = sessionStorage.getItem(key) === '1'; } catch (error) { retried = false; }
+        if (!retried) {
+          try { sessionStorage.setItem(key, '1'); } catch (error) { /* storage unavailable */ }
+          placeholder.innerHTML = '<p>Still loading… retrying.</p>';
+          window.location.reload();
+          return;
+        }
+        try { sessionStorage.removeItem(key); } catch (error) { /* storage unavailable */ }
         placeholder.innerHTML = '<p>The page could not be loaded. Please check your connection and try again.</p>'
           + '<button type="button" onclick="window.location.reload()">Reload the page</button>';
-      }, 15000);
+      }, 12000);
+
     </script>
     <script type="module" src="/src/main.jsx"></script>
 
