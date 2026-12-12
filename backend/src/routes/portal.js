@@ -1410,6 +1410,23 @@ router.post('/requester/requisitions/:id/resubmit', allowRoles('requestor', 'sup
       if (![REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD].includes(requisition.status)) {
         throw httpError(409, 'This request is not waiting for additional information.');
       }
+      const requestedType = normalizeRequestType(req.body.requestType);
+      if (requestedType) {
+        const storedType = normalizeRequestType(requisition.requestType);
+        if (storedType && storedType !== requestedType) {
+          throw httpError(409, 'The Goods/Service request type is locked after submission. Ask an Administrator for an authorized correction.');
+        }
+        if (!storedType) {
+          await connection.execute(
+            'UPDATE requisitions SET request_type = ? WHERE id = ? AND request_type IS NULL',
+            [requestedType, id]
+          );
+          requisition.requestType = requestedType;
+          await recordActivity(connection, id, req.user.id, 'request_type_corrected', {
+            requestType: requestedType, reference: requisition.reference
+          }, { previousStatus: requisition.status, newStatus: requisition.status });
+        }
+      }
       return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments), text(req.body.destination, 30)) };
     }, res, next);
   } catch (error) { return next(error); }

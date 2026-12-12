@@ -31,4 +31,5 @@ test('submission requires the classification and preserves it through rejection 
   assert.match(portal, /Select Goods or Service as the request type before submitting/);
   assert.match(portal, /requestType, reason: reason \|\| null/);
   assert.match(portal, /decision, reason, requestType: normalizeRequestType\(requisition\.requestType\)/);
+  assert.match(portal, /The Goods\/Service request type is locked after submission/);
 });

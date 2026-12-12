@@ -42,12 +42,14 @@ export default function RequestDetail({
   const [clarificationResponse, setClarificationResponse] = useState('');
   const [shortfallNote, setShortfallNote] = useState('');
   const [submitDestination, setSubmitDestination] = useState('');
+  const [correctionRequestType, setCorrectionRequestType] = useState('');
 
   useEffect(() => {
     setRoutingComments('');
     setConfirmForwardDestination('');
     setClarificationResponse('');
     setShortfallNote('');
+    setCorrectionRequestType('');
     setSubmitDestination(requisition?.requestedDestination
       || (['Stock Keeper', 'Head of Department'].includes(requisition?.routingDestination) ? requisition.routingDestination : ''));
   }, [requisition?.id]);
@@ -261,14 +263,29 @@ export default function RequestDetail({
             </label>)}
           </div>
         </fieldset>}
+        {needsResponse && !normalizeRequestType(requisition.requestType) && <label className="block text-xs font-bold">
+          Request Type (required correction)
+          <select required value={correctionRequestType} onChange={(event) => setCorrectionRequestType(event.target.value)} className="field mt-1">
+            <option value="">Select Goods or Service</option>
+            <option value="GOODS">Goods</option>
+            <option value="SERVICE">Service</option>
+          </select>
+          <span className="mt-1 block text-[10px] font-normal text-black">
+            This older request has no classification. Goods goes to Procurement after approval; Service goes to Finance.
+          </span>
+        </label>}
         <button type="button"
-          disabled={busy || (needsResponse && !response.trim()) || (canChooseDestination && !submitDestination)}
+          disabled={busy || (needsResponse && !response.trim()) || (canChooseDestination && !submitDestination)
+            || (needsResponse && !normalizeRequestType(requisition.requestType) && !correctionRequestType)}
           onClick={() => run(async () => {
             const attachments = files.length ? await filesToAttachments(files) : undefined;
             const destination = canChooseDestination ? submitDestination : undefined;
             return isDraft(status)
               ? portalApi.submitRequesterRequest(requisition.id, { attachments, destination })
-              : portalApi.resubmitRequesterRequest(requisition.id, { response: response.trim(), attachments, destination });
+              : portalApi.resubmitRequesterRequest(requisition.id, {
+                response: response.trim(), attachments, destination,
+                requestType: correctionRequestType || undefined
+              });
           }, isDraft(status) ? 'Request submitted to the selected recipient.' : 'Request resubmitted.')} className={primaryButtonClass()}>
           <Send size={14} />{busy ? 'Submitting…' : isDraft(status) ? 'Submit request' : 'Resubmit request'}
         </button>

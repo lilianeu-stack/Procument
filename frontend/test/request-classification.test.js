@@ -35,3 +35,9 @@ test('the official request document prints the request type', () => {
   assert.match(document, /requestTypeLabel\(requisition\.requestType\)/);
   assert.match(document, /Request Type:/);
 });
+
+test('legacy unclassified returns can be corrected without changing an existing type', () => {
+  const detail = source('../src/components/portals/RequestDetail.jsx');
+  assert.match(detail, /Request Type \(required correction\)/);
+  assert.match(detail, /requestType: correctionRequestType \|\| undefined/);
+});
