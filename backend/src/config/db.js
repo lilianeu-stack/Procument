@@ -1347,6 +1347,47 @@ export async function applySchemaMigrations() {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT fk_document_archive_year_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
     )`,
+    // Manually archived procurement documents. A linked RFQ/PO/quote keeps only
+    // its source reference; only genuinely uploaded archive files are stored as
+    // attachments here. Metadata holds the type-specific form fields.
+    `CREATE TABLE IF NOT EXISTS archived_documents (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      document_type VARCHAR(60) NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      reference VARCHAR(190) NOT NULL,
+      description TEXT NULL,
+      justification TEXT NULL,
+      department_id INT UNSIGNED NULL,
+      document_date DATE NULL,
+      related_source_key VARCHAR(60) NULL,
+      related_record_id BIGINT UNSIGNED NULL,
+      related_reference VARCHAR(190) NULL,
+      remarks TEXT NULL,
+      metadata JSON NULL,
+      archived_by INT UNSIGNED NOT NULL,
+      status VARCHAR(40) NOT NULL DEFAULT 'Archived',
+      archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_archived_document_type_reference (document_type, reference),
+      CONSTRAINT fk_archived_document_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+      CONSTRAINT fk_archived_document_user FOREIGN KEY (archived_by) REFERENCES users(id) ON DELETE RESTRICT,
+      INDEX idx_archived_document_date (document_date, archived_at),
+      INDEX idx_archived_document_type_date (document_type, document_date),
+      INDEX idx_archived_document_related (related_source_key, related_record_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS archived_document_attachments (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      archived_document_id BIGINT UNSIGNED NOT NULL,
+      uploaded_by INT UNSIGNED NULL,
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(150) NOT NULL,
+      file_size INT UNSIGNED NOT NULL,
+      file_data LONGBLOB NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_archived_attachment_document FOREIGN KEY (archived_document_id) REFERENCES archived_documents(id) ON DELETE CASCADE,
+      CONSTRAINT fk_archived_attachment_user FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_archived_attachment_document (archived_document_id)
+    )`,
     // A share stores references to existing documents, never another copy of
     // their files. Items keep a small snapshot so the recipient still sees what
     // was shared if a source record is later archived or removed.

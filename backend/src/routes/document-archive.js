@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import {
   archiveDays, archiveDocument, archiveDocumentRecord, archiveDocuments, archiveMonths, archiveSelection,
-  archiveYears, createArchiveYear, createDocumentShare, deleteArchiveYear, documentShareDetail,
-  listDocumentShares, shareRecipients
+  archiveYears, archivedDocumentAttachment, createArchiveYear, createArchivedDocument, createDocumentShare,
+  deleteArchiveYear, documentShareDetail, listDocumentShares, searchLinkableDocuments, shareRecipients
 } from '../services/document-archive.js';
 import { renderRecordPdf } from '../services/exports.js';
 
@@ -145,6 +145,40 @@ router.get('/documents/archive/documents/:source/:recordId', async (req, res, ne
     const result = await archiveDocument(req.user, req.params.source, req.params.recordId);
     if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/linkable', async (req, res, next) => {
+  try {
+    const records = await searchLinkableDocuments(req.user, req.query.sourceKeys,
+      req.query.search, req.query.limit);
+    return res.json({ records });
+  } catch (error) { return next(error); }
+});
+
+router.post('/documents/archive/entries', async (req, res, next) => {
+  try {
+    const result = await createArchivedDocument(req.user, req.body || {});
+    return res.status(201).json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/archived-documents/:documentId/attachments/:attachmentId', async (req, res, next) => {
+  try {
+    const attachment = await archivedDocumentAttachment(
+      req.user, req.params.documentId, req.params.attachmentId, req.query.inline === '1'
+    );
+    if (!attachment) return res.status(404).json({ message: 'Archive attachment not found.' });
+    const fileData = Buffer.from(attachment.fileData || []);
+    if (!fileData.length || fileData.length !== Number(attachment.fileSize)) {
+      return res.status(410).json({ message: 'This attachment is empty or incomplete.' });
+    }
+    const fileName = String(attachment.fileName || 'archive-attachment').replace(/["\\\r\n]/g, '_');
+    res.setHeader('Content-Type', attachment.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Length', fileData.length);
+    res.setHeader('Content-Disposition', `${attachment.inline ? 'inline' : 'attachment'}; filename="${fileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(fileData);
   } catch (error) { return next(error); }
 });
 

@@ -6,10 +6,11 @@ import {
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import { api } from '../../services/api.js';
-import { downloadBinary } from '../../utils/attachments.js';
+import { downloadBinary, previewBinary } from '../../utils/attachments.js';
 import { dateTimeLabel } from '../../utils/format.js';
 import { rolesForUser } from '../../utils/access.js';
 import RecordDocument from '../documents/RecordDocument.jsx';
+import ArchiveDocumentForm from './ArchiveDocumentForm.jsx';
 import DocumentShareModal from './DocumentShareModal.jsx';
 import DocumentSharesModal from './DocumentSharesModal.jsx';
 import { EmptyState, ErrorState, LoadingState, TableScroll, secondaryButtonClass } from './PortalUi.jsx';
@@ -213,6 +214,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [feedback, setFeedback] = useState(null);
   const [sharesBox, setSharesBox] = useState(null);
   const [initialShareId, setInitialShareId] = useState(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [yearDialog, setYearDialog] = useState(null);
   const [yearInput, setYearInput] = useState('');
   const [yearError, setYearError] = useState('');
@@ -618,13 +620,34 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                     ['Department', detail.document.department],
                     ['Created by', detail.document.createdBy],
                     ['Creation date', dateTimeLabel(detail.document.createdAt)],
-                    ['Status', detail.document.status]
+                    ['Status', detail.document.status],
+                    ...(detail.related ? [['Linked procurement record', detail.related.reference || `${detail.related.sourceKey} #${detail.related.recordId}`]] : [])
                   ].map(([label, value]) => <div key={label}>
                     <dt className="text-[10px] font-bold uppercase tracking-wide text-black">{label}</dt>
                     <dd className="mt-1 font-semibold text-black">{value || '—'}</dd>
                   </div>)}
                 </dl>
               </section>
+              {detail.attachments?.length > 0 && <section className="border border-brand bg-white">
+                <h3 className="border-b border-subtle px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">Supporting attachments</h3>
+                <ul className="divide-y divide-subtle">
+                  {detail.attachments.map((attachment) => {
+                    const path = `/documents/archive/archived-documents/${detail.document.recordId}/attachments/${attachment.id}`;
+                    return <li key={attachment.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+                      <span className="min-w-0">
+                        <span className="block truncate font-bold text-black">{attachment.fileName}</span>
+                        <span className="block text-[10px] text-black">{attachment.mimeType} · {Math.max(1, Math.round((Number(attachment.fileSize) || 0) / 1024))} KB</span>
+                      </span>
+                      <span className="flex gap-2">
+                        <button type="button" onClick={() => previewBinary(path, attachment.fileName).catch((exception) => showFeedback('error', exception.message))}
+                          className={secondaryButtonClass()}>Preview</button>
+                        <button type="button" onClick={() => downloadBinary(path, attachment.fileName).catch((exception) => showFeedback('error', exception.message))}
+                          className={secondaryButtonClass()}>Download</button>
+                      </span>
+                    </li>;
+                  })}
+                </ul>
+              </section>}
               {detail.activity?.length > 0 && <section className="border border-brand bg-white">
                 <h3 className="border-b border-subtle px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">Activity history</h3>
                 <TableScroll minWidth={600}>
@@ -642,6 +665,14 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
 
   const shareNode = shareOpen ? <DocumentShareModal documents={[...selectedDocuments.values()]}
     onClose={() => setShareOpen(false)} onShared={handleShared}
+    onError={(message) => showFeedback('error', message)} /> : null;
+
+  const archiveNode = archiveOpen ? <ArchiveDocumentForm user={user}
+    onClose={() => setArchiveOpen(false)}
+    onSaved={(result) => {
+      showFeedback('success', `Document ${result.reference || ''} was archived under ${result.documentDate || 'its document date'}.`);
+      void loadYears();
+    }}
     onError={(message) => showFeedback('error', message)} /> : null;
 
   const sharesNode = sharesBox ? <DocumentSharesModal box={sharesBox} initialShareId={initialShareId}
@@ -662,6 +693,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setArchiveOpen(true)}
+            className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover">
+            <Plus size={13} />Archive Document
+          </button>
           {canManageYears && <button type="button" onClick={openCreateYear}
             className="inline-flex items-center gap-1.5 border border-brand bg-brand px-3 py-1.5 text-[11px] font-bold text-black hover:bg-accent-tint">
             <Plus size={13} />Create Year
@@ -897,6 +932,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     {content}
     {feedbackNode}
     {yearDialogNode}
+    {archiveNode}
     {detailNode}
     {shareNode}
     {sharesNode}

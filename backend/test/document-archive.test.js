@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  MONTH_NAMES, SOURCES, archiveDays, archiveSelection, createArchiveYear,
-  createDocumentShare, deleteArchiveYear, documentShareDetail, listDocumentShares,
-  resolveArchiveDocuments, shareRecipients
+  MONTH_NAMES, SOURCES, ARCHIVE_DOCUMENT_TYPES, ARCHIVE_METADATA_LABELS,
+  archiveDays, archiveSelection, archivedDocumentAttachment, createArchiveYear,
+  createArchivedDocument, createDocumentShare, deleteArchiveYear, documentShareDetail,
+  listDocumentShares, resolveArchiveDocuments, searchLinkableDocuments, shareRecipients
 } from '../src/services/document-archive.js';
 import { permissionsForApiRequest } from '../src/lib/route-permissions.js';
 import { permissions } from '../src/seeds/permissions.js';
@@ -55,10 +56,33 @@ test('archive year registry stores only years; months and days stay document-der
   assert.match(schema, /CREATE TABLE IF NOT EXISTS document_archive_years \(/);
   assert.match(schema, /year SMALLINT UNSIGNED NOT NULL PRIMARY KEY/);
   assert.doesNotMatch(schema, /document_archive_months|document_archive_days/);
+});
 
-  for (const fn of [archiveDays, archiveSelection, createArchiveYear, deleteArchiveYear,
-    createDocumentShare, documentShareDetail, listDocumentShares,
-    resolveArchiveDocuments, shareRecipients]) {
+test('the archive form supports every procurement document type and stores real attachments', () => {
+  assert.deepEqual(ARCHIVE_DOCUMENT_TYPES, [
+    'RFQ',
+    'Purchase Order (PO)',
+    'Supplier Response / Quotation',
+    'Recommendation',
+    'Recommendation Justification / Reason',
+    'Goods / Supplies Delivery Document',
+    'Service Document',
+    'Other Procurement Document'
+  ]);
+  assert.equal(ARCHIVE_METADATA_LABELS.reason, 'Reason / Justification');
+  assert.ok(SOURCES.some((source) => source.key === 'archivedDocument'),
+    'manually archived documents must join the existing hierarchy');
+
+  const schema = readFileSync(new URL('../database/schema.sql', import.meta.url), 'utf8');
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS archived_documents \(/);
+  assert.match(schema, /justification TEXT NULL/);
+  assert.match(schema, /metadata JSON NULL/);
+  assert.match(schema, /UNIQUE KEY uq_archived_document_type_reference \(document_type, reference\)/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS archived_document_attachments \(/);
+  assert.match(schema, /file_data LONGBLOB NOT NULL/);
+  assert.match(schema, /ON DELETE CASCADE/);
+
+  for (const fn of [createArchivedDocument, searchLinkableDocuments, archivedDocumentAttachment]) {
     assert.equal(typeof fn, 'function');
   }
 });
