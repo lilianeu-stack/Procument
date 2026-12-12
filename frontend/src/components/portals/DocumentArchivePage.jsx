@@ -525,7 +525,13 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     else selectDocuments(documentRows);
   }
 
+  const archiveAction = <button type="button" onClick={() => setArchiveOpen(true)}
+    className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover">
+    <Plus size={13} />Archive Document
+  </button>;
+
   const sharedActions = <div className="flex flex-wrap gap-2">
+    {archiveAction}
     <button type="button" onClick={() => { setSharesBox('received'); setInitialShareId(null); }}
       className={secondaryButtonClass()}>
       <Inbox size={13} />Shared with me
@@ -584,7 +590,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   </Modal> : null;
 
   const detailNode = (detailLoading || detail || detailError) ? <Modal
-    title={detail?.document?.reference ? `Archive document · ${detail.document.reference}` : 'Archive document'} size="xl"
+    title={detail?.document?.reference ? `Archived document details · ${detail.document.reference}` : 'Archived document details'} size="xl"
     onClose={() => { setDetail(null); setDetailError(''); }}>
     {detailLoading ? <LoadingState label="Loading document…" />
       : detailError ? <ErrorState message={detailError} />
@@ -598,6 +604,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 </button>)}
             </div>
             <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => { setDetail(null); setDetailError(''); setArchiveOpen(true); }}
+                className={secondaryButtonClass()}>
+                <Plus size={14} />Archive Document
+              </button>
               <PrintButton label="Print" />
               <button type="button" onClick={() => download(detail.document)}
                 disabled={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`}
@@ -689,14 +699,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
           <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">Document Archive</h1>
           <p className="mt-2 max-w-3xl text-xs leading-5 text-black">
             Every stored business document is filed automatically under its creation year, month and day.
-            Select a year to open the months that actually contain documents.
+            Select a year to open the months that actually contain documents. Use Archive Document to file
+            RFQs, purchase orders, supplier responses, recommendations and their supporting files.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setArchiveOpen(true)}
-            className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover">
-            <Plus size={13} />Archive Document
-          </button>
           {canManageYears && <button type="button" onClick={openCreateYear}
             className="inline-flex items-center gap-1.5 border border-brand bg-brand px-3 py-1.5 text-[11px] font-bold text-black hover:bg-accent-tint">
             <Plus size={13} />Create Year
