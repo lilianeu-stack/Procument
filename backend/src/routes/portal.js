@@ -183,17 +183,27 @@ async function assignedDepartment(req, res) {
     res.status(403).json({ message: 'Your Department assignment is no longer valid.' });
     return null;
   }
-  return { ...rows[0], userCount: Number(rows[0].userCount), requesterCount: Number(rows[0].requesterCount) };
+  return {
+    ...rows[0],
+    userCount: Number(rows[0].userCount),
+    requesterCount: Number(rows[0].requesterCount),
+    // The Department itself, its parent Departments and its sub-departments:
+    // a Supervisor placed in any of them acts for the whole family.
+    familyIds: await departmentFamilyIds(pool, departmentId)
+  };
 }
 
 async function activeSupervisor(connection, departmentId) {
+  const family = await departmentFamilyIds(connection, departmentId);
+  if (!family.length) return null;
+  const list = placeholderList(family);
   const [rows] = await connection.execute(
     `SELECT u.id, u.name, u.email FROM users u
       JOIN user_roles ur ON ur.user_id = u.id
       JOIN roles r ON r.id = ur.role_id
-      WHERE r.slug = 'supervisor' AND u.active = TRUE AND u.department_id = ?
-      ORDER BY u.id LIMIT 1`,
-    [departmentId]
+      WHERE r.slug = 'supervisor' AND u.active = TRUE AND u.department_id IN (${list})
+      ORDER BY FIELD(u.department_id, ${list}), u.id LIMIT 1`,
+    [...family, ...family]
   );
   return rows[0] || null;
 }
@@ -203,15 +213,16 @@ async function activeSupervisor(connection, departmentId) {
 // the Supervisor creates the request, submits it, then forwards it.
 async function supervisorAssignment(connection, departmentId, actor) {
   const actorId = parseId(actor?.id);
-  if (actorId) {
+  const family = actorId ? await departmentFamilyIds(connection, departmentId) : [];
+  if (actorId && family.length) {
     const [rows] = await connection.execute(
       `SELECT u.id, u.name, u.email FROM users u
         JOIN user_roles ur ON ur.user_id = u.id
         JOIN roles r ON r.id = ur.role_id
         WHERE r.slug = 'supervisor' AND u.active = TRUE AND u.id = ?
-          AND u.department_id = ?
+          AND u.department_id IN (${placeholderList(family)})
         LIMIT 1`,
-      [actorId, departmentId]
+      [actorId, ...family]
     );
     if (rows[0]) return rows[0];
   }
@@ -395,8 +406,9 @@ async function loadRequisition(connection, id, req, accessRole = null) {
     }
     if (roles.has('supervisor')) {
       // Department-wide review access plus the Supervisor's own requests.
-      scopes.push('(r.department_id = ? OR r.requester_id = ?)');
-      params.push(parseId(req.user.departmentId) || 0, req.user.id);
+      const supervisorIds = await departmentFamilyIds(pool, parseId(req.user.departmentId));
+      scopes.push(`(r.department_id IN (${placeholderList(supervisorIds.length ? supervisorIds : [0])}) OR r.requester_id = ?)`);
+      params.push(...(supervisorIds.length ? supervisorIds : [0]), req.user.id);
     }
     if (roles.has('approver')) {
       const hodIds = await hodDepartmentIds(pool, req.user.id, parseId(req.user.departmentId));
@@ -995,8 +1007,9 @@ async function routeRequisition(connection, requisition, req, destination, comme
   };
 }
 
-async function summaryStats(connection, scope, departmentId) {
-  const where = scope === 'requester' ? 'requester_id = ?' : 'department_id = ?';
+async function summaryStats(connection, scope, target) {
+  const ids = Array.isArray(target) ? target : [target];
+  const where = scope === 'requester' ? 'requester_id = ?' : `department_id IN (${placeholderList(ids)})`;
   const [rows] = await connection.execute(
     `SELECT
       COUNT(*) AS total,
@@ -1011,7 +1024,7 @@ async function summaryStats(connection, scope, departmentId) {
       SUM(status = 'Under Procurement Review') AS underReview,
       SUM(status IN ('Completed', 'Procurement Approved')) AS completed
      FROM requisitions WHERE ${where}`,
-    [departmentId]
+    ids
   );
   const result = rows[0] || {};
   return Object.fromEntries(Object.entries(result).map(([key, value]) => [key, Number(value) || 0]));
@@ -1045,15 +1058,15 @@ router.get('/supervisor/summary', allowRoles('supervisor'), async (req, res, nex
         COUNT(*) AS stockItems,
         SUM(quantity <= reorder_level) AS lowStock,
         SUM(quantity = 0) AS outOfStock
-       FROM items WHERE department_id = ? OR department_id IS NULL`,
-      [department.id]
+       FROM items WHERE department_id IN (${placeholderList(department.familyIds)}) OR department_id IS NULL`,
+      department.familyIds
     );
     return res.json({
       portal: 'supervisor',
       user: req.user,
       department,
       stats: {
-        ...await summaryStats(pool, 'supervisor', department.id),
+        ...await summaryStats(pool, 'supervisor', department.familyIds),
         requesters: department.requesterCount,
         stockItems: Number(stock[0]?.stockItems) || 0,
         lowStock: Number(stock[0]?.lowStock) || 0,
@@ -1095,9 +1108,9 @@ router.get('/supervisor/requesters', allowRoles('supervisor'), async (req, res, 
         (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
            FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roleSlugs,
         (SELECT COUNT(*) FROM requisitions r WHERE r.requester_id = u.id) AS requestCount
-       FROM users u WHERE u.department_id = ? AND u.active = TRUE
+       FROM users u WHERE u.department_id IN (${placeholderList(department.familyIds)}) AND u.active = TRUE
        ORDER BY FIELD(u.role, 'supervisor', 'storekeeper', 'approver', 'procurement', 'finance', 'committee', 'admin'), u.name, u.id`,
-      [department.id]
+      department.familyIds
     );
     return res.json({ department, requesters });
   } catch (error) { return next(error); }
@@ -1112,9 +1125,9 @@ router.get('/supervisor/department-users', allowRoles('supervisor'), async (req,
         (SELECT GROUP_CONCAT(r.slug ORDER BY r.slug SEPARATOR ',')
            FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roleSlugs,
         (SELECT COUNT(*) FROM requisitions r WHERE r.requester_id = u.id) AS requestCount
-       FROM users u WHERE u.department_id = ? AND u.active = TRUE
+       FROM users u WHERE u.department_id IN (${placeholderList(department.familyIds)}) AND u.active = TRUE
        ORDER BY FIELD(u.role, 'supervisor', 'storekeeper', 'approver', 'procurement', 'finance', 'committee', 'admin'), u.name, u.id`,
-      [department.id]
+      department.familyIds
     );
     return res.json({ department, users });
   } catch (error) { return next(error); }
@@ -1131,10 +1144,11 @@ router.get('/department', allowRoles('supervisor', 'requestor'), async (req, res
 router.get('/department/:id', allowRoles('supervisor', 'requestor'), async (req, res, next) => {
   const requestedId = parseId(req.params.id);
   if (!requestedId) return res.status(400).json({ message: 'Invalid department identifier.' });
-  if (requestedId !== parseId(req.user.departmentId)) {
-    return res.status(403).json({ message: 'You can only access your assigned Department.' });
-  }
   try {
+    const allowedIds = await departmentFamilyIds(pool, parseId(req.user.departmentId));
+    if (!allowedIds.includes(requestedId)) {
+      return res.status(403).json({ message: 'You can only access your assigned Department.' });
+    }
     const department = await assignedDepartment(req, res);
     if (!department) return;
     return res.json({ department });
@@ -1151,7 +1165,7 @@ function listRequisitions(role) {
       const where = [`1 = 1`];
       const params = [];
       if (role === 'requestor') { where.push('q.requesterId = ?'); params.push(req.user.id); }
-      else { where.push('q.departmentId = ?'); params.push(department.id); }
+      else { where.push(`q.departmentId IN (${placeholderList(department.familyIds)})`); params.push(...department.familyIds); }
       const statusValues = text(req.query.status, 200)
         .split(',')
         .flatMap((value) => normalizeStatuses(value))
@@ -1459,8 +1473,8 @@ router.post('/supervisor/requisitions/:id/decision', allowRoles('supervisor'), a
         `SELECT r.id, r.reference, r.requester_id AS requesterId, r.status, r.department_id AS departmentId,
           r.title, u.name AS requesterName, ${REQUISITION_DISPLAY_SQL}
          FROM requisitions r JOIN users u ON u.id = r.requester_id
-         WHERE r.id = ? AND r.department_id = ? FOR UPDATE`,
-        [id, department.id]
+         WHERE r.id = ? AND r.department_id IN (${placeholderList(department.familyIds)}) FOR UPDATE`,
+        [id, ...department.familyIds]
       );
       const requisition = rows[0];
       if (!requisition) throw httpError(404, 'Request not found in your Department.');
@@ -1523,9 +1537,9 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
            FROM requisitions r
            JOIN users u ON u.id = r.requester_id
            LEFT JOIN departments d ON d.id = r.department_id
-          WHERE r.id = ? AND r.department_id = ?
+          WHERE r.id = ? AND r.department_id IN (${placeholderList(department.familyIds)})
           FOR UPDATE`,
-        [id, department.id]
+        [id, ...department.familyIds]
       );
       const requisition = rows[0];
       if (!requisition) throw httpError(404, 'Request not found in your Department.');
@@ -1537,8 +1551,8 @@ router.post('/supervisor/requisitions/:id/route', allowRoles('supervisor'), asyn
         `SELECT u.id FROM users u
           JOIN user_roles ur ON ur.user_id = u.id
           JOIN roles role ON role.id = ur.role_id
-          WHERE u.id = ? AND role.slug = 'supervisor' AND u.active = TRUE AND u.department_id = ? LIMIT 1`,
-        [req.user.id, department.id]
+          WHERE u.id = ? AND role.slug = 'supervisor' AND u.active = TRUE AND u.department_id IN (${placeholderList(department.familyIds)}) LIMIT 1`,
+        [req.user.id, ...department.familyIds]
       );
       if (!supervisors.length) throw httpError(403, 'Your Supervisor assignment is no longer active.');
       if (requisition.routingDestination || requisition.routedBySupervisor != null || requisition.routedAt != null
@@ -1572,8 +1586,8 @@ router.post('/supervisor/requisitions/:id/stock-verification/:verificationId/res
           `SELECT r.id, r.reference, r.status, r.supervisor_id AS supervisorId, r.requester_id AS requesterId,
               ${REQUISITION_DISPLAY_SQL}
              FROM requisitions r
-            WHERE r.id = ? AND r.department_id = ? FOR UPDATE`,
-          [id, department.id]
+            WHERE r.id = ? AND r.department_id IN (${placeholderList(department.familyIds)}) FOR UPDATE`,
+          [id, ...department.familyIds]
         );
         const requisition = rows[0];
         if (!requisition) throw httpError(404, 'Request not found in your Department.');
@@ -1660,8 +1674,8 @@ router.post('/supervisor/requisitions/:id/forward-shortfall', allowRoles('superv
             r.routed_at AS routedAt, r.routing_destination AS routingDestination,
             ${REQUISITION_DISPLAY_SQL}
            FROM requisitions r
-          WHERE r.id = ? AND r.department_id = ? FOR UPDATE`,
-        [id, department.id]
+          WHERE r.id = ? AND r.department_id IN (${placeholderList(department.familyIds)}) FOR UPDATE`,
+        [id, ...department.familyIds]
       );
       const requisition = rows[0];
       if (!requisition) throw httpError(404, 'Request not found in your Department.');
@@ -2490,9 +2504,9 @@ router.get('/supervisor/stock', allowRoles('supervisor'), async (req, res, next)
         CASE WHEN i.quantity = 0 THEN 'Out of Stock'
           WHEN i.quantity <= i.reorder_level THEN 'Low Stock' ELSE 'Available' END AS stockStatus
        FROM items i
-       WHERE i.department_id = ? OR i.department_id IS NULL
+       WHERE i.department_id IN (${placeholderList(department.familyIds)}) OR i.department_id IS NULL
        ORDER BY i.category, i.name`,
-      [department.id]
+      department.familyIds
     );
     const search = text(req.query.search, 120).toLowerCase();
     const category = text(req.query.category, 100);
@@ -2524,8 +2538,8 @@ router.get('/supervisor/stock/:id', allowRoles('supervisor'), async (req, res, n
         CASE WHEN i.quantity = 0 THEN 'Out of Stock'
           WHEN i.quantity <= i.reorder_level THEN 'Low Stock' ELSE 'Available' END AS stockStatus
        FROM items i LEFT JOIN departments d ON d.id = i.department_id
-       WHERE i.id = ? AND (i.department_id = ? OR i.department_id IS NULL) LIMIT 1`,
-      [id, department.id]
+       WHERE i.id = ? AND (i.department_id IN (${placeholderList(department.familyIds)}) OR i.department_id IS NULL) LIMIT 1`,
+      [id, ...department.familyIds]
     );
     if (!rows[0]) return res.status(404).json({ message: 'Stock item not found for your Department.' });
     const [movements] = await pool.execute(

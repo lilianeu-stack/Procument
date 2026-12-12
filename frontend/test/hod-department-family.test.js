@@ -21,3 +21,10 @@ test('request routing and the HOD portal use the Department family', () => {
   assert.match(payments, /const hodIds = await hodDepartmentIds\(connection, user\.id, user\.departmentId\);/);
   assert.ok(!payments.includes('hda.department_id = pr.department_id'));
 });
+
+test('Supervisors act for the whole Department family as well', () => {
+  assert.match(portal, /familyIds: await departmentFamilyIds\(pool, departmentId\)/);
+  assert.match(portal, /u\.department_id IN \(\$\{list\}\)\n\s+ORDER BY FIELD\(u\.department_id, \$\{list\}\), u\.id LIMIT 1/);
+  assert.match(portal, /r\.department_id IN \(\$\{placeholderList\(department\.familyIds\)\}\) FOR UPDATE/);
+  assert.ok(!portal.includes("where.push('q.departmentId = ?')"));
+});
