@@ -100,7 +100,7 @@ test('Petty Cash instructions expose source-document preview, print, full metada
   assert.ok(paymentWorkspace.includes('<iframe ref={previewFrame}'));
   assert.ok(paymentWorkspace.includes('<Printer size={14} /> Print'));
   assert.ok(paymentWorkspace.includes('isSourceDocument'));
-  assert.ok(paymentWorkspace.includes('openInstruction(item.instructionId)'));
+  assert.ok(paymentWorkspace.includes('openInstruction(item.instructionId, { history: true })'));
 });
 
 test('Petty Cash payment submission pays the full remaining amount to the instruction recipient', () => {

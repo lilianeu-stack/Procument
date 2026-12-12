@@ -718,10 +718,10 @@ async function pettyDetail(connection, row) {
   );
   const [history] = await connection.execute(
     `SELECT pa.id, pa.action, pa.comments, pa.previous_status AS previousStatus,
-        pa.new_status AS newStatus, pa.created_at AS createdAt, u.name AS userName, u.role AS userRole
+        pa.new_status AS newStatus, pa.destination, pa.created_at AS createdAt, u.name AS userName, u.role AS userRole
        FROM payment_activity pa LEFT JOIN users u ON u.id = pa.user_id
-      WHERE pa.instruction_id = ? ORDER BY pa.created_at, pa.id`,
-    [row.id]
+      WHERE pa.payment_request_id = ? OR pa.instruction_id = ? ORDER BY pa.created_at, pa.id`,
+    [row.paymentRequestId, row.id]
   );
   return { ...row, documents, sourceDocuments, payments, history };
 }
@@ -799,16 +799,17 @@ router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, 
           p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
           i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
           pr.original_document_ref AS originalDocumentRef, pr.currency, d.name AS department,
-          u.name AS paidByName
+          u.name AS paidByName, r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL}
          FROM petty_cash_payments p
          JOIN petty_cash_instructions i ON i.id = p.instruction_id
          JOIN payment_requests pr ON pr.id = p.payment_request_id
+         LEFT JOIN requisitions r ON r.id = pr.requisition_id
          LEFT JOIN departments d ON d.id = i.department_id
          JOIN users u ON u.id = p.paid_by
         WHERE i.assigned_to = ? ORDER BY p.payment_date DESC, p.id DESC`,
       [req.user.id]
     );
-    return res.json({ payments });
+    return res.json({ payments: payments.map(withRequisitionDisplay) });
   } catch (error) { return next(error); }
 });
 

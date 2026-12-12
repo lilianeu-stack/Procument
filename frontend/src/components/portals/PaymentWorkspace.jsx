@@ -119,6 +119,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [loadingDocumentId, setLoadingDocumentId] = useState('');
+  const [historyView, setHistoryView] = useState(false);
   const submissionKey = useRef(idempotencyKey());
   const previewFrame = useRef(null);
   const stats = summary?.stats || {};
@@ -189,6 +190,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getFinancePaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('finance');
+      setHistoryView(false);
       const approved = response.request.status === 'Finance Approved';
       const bankRecorded = approved && response.request.paymentMethod === 'Bank Transfer' && Boolean(response.request.bankTransferNumber);
       setFinanceStep(bankRecorded ? 'bank-review' : approved ? 'next' : 'review');
@@ -209,6 +211,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getHodPaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('hod-payment');
+      setHistoryView(false);
     } catch (exception) { setError(exception.message || 'Payment request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -220,16 +223,18 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const requisition = response.requisition;
       setDetail(requisition);
       setDetailKind('hod-requisition');
+      setHistoryView(false);
     } catch (exception) { setError(exception.message || 'Department request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
 
-  async function openInstruction(instructionId) {
+  async function openInstruction(instructionId, options = {}) {
     setLoadingDetail(true); setError('');
     try {
       const response = await portalApi.getPettyCashInstruction(instructionId);
       setDetail(response.instruction);
       setDetailKind('petty');
+      setHistoryView(Boolean(options.history));
       const total = Number(response.instruction.amount || 0) - Number(response.instruction.paidAmount || 0);
       setAmount(total > 0 ? total.toFixed(2) : '');
       setRecipient(response.instruction.recipientName || '');
@@ -462,9 +467,9 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Payment reference', 'Instruction', 'Original request', 'Recipient', 'Payment date', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{filteredRows.map((item) => <tr key={item.id}>
             <td className="px-3 py-3 font-bold">{item.paymentReference}</td><td className="px-3 py-3">{item.instructionReference}</td>
-            <td className="px-3 py-3">{item.originalDocumentRef || item.paymentRequestReference}</td><td className="px-3 py-3">{item.recipientName}</td>
+            <td className="px-3 py-3">{item.requisitionDisplayReference || item.originalDocumentRef || item.paymentRequestReference}</td><td className="px-3 py-3">{item.recipientName}</td>
             <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td><td className="px-3 py-3">{item.paidByName}</td>
-            <td className="px-3 py-3"><button type="button" onClick={() => openInstruction(item.instructionId)} className="font-bold underline">View history</button></td>
+            <td className="px-3 py-3"><button type="button" onClick={() => openInstruction(item.instructionId, { history: true })} className="font-bold underline">View history</button></td>
           </tr>)}</tbody>
         </table></TableScroll>}
     </Panel>;
@@ -801,6 +806,23 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           <td className="px-3 py-2">{payment.recipientName}</td><td className="px-3 py-2">{payment.paidByName || payment.paidBy}</td>
         </tr>)}</tbody>
       </table></TableScroll>
+    </section>}
+    {historyView && detailKind === 'petty' && <section>
+      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Full history</h3>
+      {!(detail.history || []).length
+        ? <p className="text-xs text-black">No actions have been recorded for this request yet.</p>
+        : <TableScroll minWidth={800}><table className="w-full border-collapse border border-brand text-left text-xs">
+          <thead className="text-[10px] uppercase"><tr>{['#', 'Date', 'Action', 'Done by', 'Role', 'Status change', 'Comment'].map((head) => <th key={head} className="border border-brand px-3 py-2 font-extrabold">{head}</th>)}</tr></thead>
+          <tbody>{detail.history.map((entry, index) => <tr key={entry.id}>
+            <td className="border border-brand px-3 py-2">{index + 1}</td>
+            <td className="border border-brand px-3 py-2 whitespace-nowrap">{dateLabel(entry.createdAt)}</td>
+            <td className="border border-brand px-3 py-2 font-semibold">{entry.action}{entry.destination ? ` (${entry.destination})` : ''}</td>
+            <td className="border border-brand px-3 py-2">{entry.userName || 'System'}</td>
+            <td className="border border-brand px-3 py-2">{entry.userRole ? String(entry.userRole).replaceAll('_', ' ') : '—'}</td>
+            <td className="border border-brand px-3 py-2">{entry.previousStatus || entry.newStatus ? `${entry.previousStatus || '—'} → ${entry.newStatus || '—'}` : '—'}</td>
+            <td className="border border-brand px-3 py-2">{entry.comments || '—'}</td>
+          </tr>)}</tbody>
+        </table></TableScroll>}
     </section>}
     </Detail>
     {preview && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-3 sm:p-6">
