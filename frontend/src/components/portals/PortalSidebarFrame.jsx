@@ -53,9 +53,9 @@ export default function PortalSidebarFrame({
                   type="button" aria-label={label || name} aria-current={active ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
                   className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${active ? accent.active : `${accent.mutedText} ${accent.hover}`}`}>
                 <Icon size={17} strokeWidth={1.8} />
-                <span className={`flex-1 ${collapsed ? 'lg:hidden' : ''}`}>{label || name}</span>
+                <span className={`flex-1 whitespace-nowrap ${collapsed ? 'lg:hidden' : ''}`}>{label || name}</span>
                 <SidebarBadge count={counts[name]} floating={collapsed} />
-                {active && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
+                {active && !Number(counts[name]) && <span className={`absolute right-3 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
               </button>;
               })}
             </div>
