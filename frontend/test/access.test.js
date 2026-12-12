@@ -179,7 +179,7 @@ test('multi-role navigation keeps approved links grouped by assigned portal', ()
   };
   assert.equal(canAccessPage(user, 'Dashboard'), false);
   assert.equal(portalForPage(user, 'Dashboard', 'requester'), null);
-  assert.equal(portalForPage(user, 'Finance Dashboard', 'requester'), 'finance');
+  assert.equal(portalForPage(user, 'Finance Dashboard', 'requester'), null);
 
   const groups = roleNavigationGroupsForUser(user);
   assert.deepEqual(groups.map(({ role }) => role), ['supervisor', 'finance']);
@@ -204,7 +204,7 @@ test('legacy Requester and Supervisor roles resolve to Supervisor navigation', (
     ]
   };
   const groups = roleNavigationGroupsForUser(user);
-  assert.deepEqual(groups.map(({ role }) => role), ['requestor', 'supervisor', 'approver']);
+  assert.deepEqual(groups.map(({ role }) => role), ['supervisor', 'approver']);
   assert.equal(groups.some(({ links }) => links.some(({ name }) => name === 'Create Purchase Request')), false);
   assert.ok(groups.every((group) => group.links.every((link) => link.portal === group.portal)));
 });
@@ -230,7 +230,7 @@ test('Finance and Petty Cash multi-role navigation excludes every unassigned por
   ].includes(name)), false);
 });
 
-test('page URLs resolve only to an assigned portal when a page name is shared', () => {
+test('legacy Requester page URLs resolve only into the merged Supervisor portal', () => {
   const user = {
     role: 'requestor',
     roles: ['requestor', 'approver'],
@@ -243,7 +243,7 @@ test('page URLs resolve only to an assigned portal when a page name is shared', 
   };
   assert.equal(portalForPage(user, 'Payment Requests', 'finance'), null);
   assert.equal(portalForPage(user, 'Payment Requests', 'hod'), 'hod');
-  assert.equal(portalForPage(user, 'Messages', 'requester'), 'requester');
+  assert.equal(portalForPage(user, 'Department Messages', 'supervisor'), 'supervisor');
   assert.equal(portalForPage(user, 'Requests from Supervisors', 'stockkeeper'), null);
   assert.equal(portalForPage({ role: 'admin', roles: ['admin', 'finance'] }, 'Messages', 'admin'), 'admin');
   assert.equal(canAccessPage({
@@ -325,7 +325,9 @@ test('Procurement Committee is restricted to administrators and procurement staf
 });
 
 test('portal roles can only open pages in their own portal', () => {
-  for (const page of SUPERVISOR_PAGES) assert.equal(canAccessPage('requestor', page), true, `legacy requestor should see ${page}`);
+  for (const page of SUPERVISOR_PAGES.filter((page) => page !== PROFILE_PAGE)) {
+    assert.equal(canAccessPage('requestor', page), true, `legacy requestor should see ${page}`);
+  }
   for (const page of SUPERVISOR_PAGES) assert.equal(canAccessPage('supervisor', page), true, `supervisor should see ${page}`);
 
   assert.equal(canAccessPage('requestor', 'Overview'), false);
@@ -336,16 +338,11 @@ test('portal roles can only open pages in their own portal', () => {
   assert.equal(canAccessPage('supervisor', 'Department Stock Overview'), true);
 });
 
-test('Requester sidebar has exactly its four authorized navigation pages', () => {
-  const requester = ROLE_NAVIGATION.requestor[0];
-  const menuPages = requester.links.map(({ name }) => name);
-  assert.deepEqual(menuPages, [
-    'Requester Dashboard',
-    'My Procurement Requests',
-    'Create Purchase Request',
-    'My Request History'
-  ]);
-  assert.equal(requester.section, 'REQUESTER');
+test('legacy Requester navigation uses the merged Supervisor links without a create link', () => {
+  const supervisorLinks = ROLE_NAVIGATION.supervisor[0].links.map(({ name }) => name);
+  assert.equal(ROLE_NAVIGATION.requestor, undefined);
+  assert.ok(supervisorLinks.includes('My Procurement Requests'));
+  assert.equal(supervisorLinks.includes('Create Purchase Request'), false);
   assert.ok(!REQUESTER_PAGES.includes(PROFILE_PAGE));
   const sidebarFrame = readFileSync(new URL('../src/components/portals/PortalSidebarFrame.jsx', import.meta.url), 'utf8');
   assert.match(sidebarFrame, /roleNavigationGroupsForUser\(user\)/);
@@ -546,13 +543,11 @@ test('each portal sidebar has one Profile link and Administrator has no Settings
   assert.match(admin, /PROFILE_PAGE/);
   assert.doesNotMatch(admin, /SETTINGS_PAGE|icon: Settings/);
 
-  const requester = read('../src/components/portals/RequesterSidebar.jsx');
   const stockkeeper = read('../src/components/portals/StockKeeperSidebar.jsx');
   const supervisor = read('../src/components/portals/SupervisorSidebar.jsx');
   const finance = read('../src/components/portals/FinanceSidebar.jsx');
   const hod = read('../src/components/portals/HODSidebar.jsx');
   const pettyCash = read('../src/components/portals/PettyCashSidebar.jsx');
-  assert.match(requester, /PROFILE_PAGE/);
   assert.match(stockkeeper, /Profile: UserRound/);
   assert.match(supervisor, /PROFILE_PAGE/);
   assert.doesNotMatch(supervisor, /Create Purchase Request/);

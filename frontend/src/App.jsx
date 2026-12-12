@@ -14,7 +14,7 @@ import RequesterRequests from './components/portals/RequesterRequests.jsx';
 import CreatePurchaseRequestModal from './components/portals/CreatePurchaseRequestModal.jsx';
 import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
-import PortalProfileModal from './components/portals/PortalProfileModal.jsx';
+import PortalProfile from './components/portals/PortalProfile.jsx';
 import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
 import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
@@ -1202,7 +1202,7 @@ export default function App() {
         navigate={navigatePage}
       />;
     } else if (activePage === PROFILE_PAGE) {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+      portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else {
       portalContent = <PaymentWorkspace
         portal={portal}
@@ -1270,7 +1270,7 @@ export default function App() {
         user={displayUser}
       />;
     } else if (activePage === 'Profile') {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+      portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else {
       portalContent = <PortalPlaceholder portal={portal} page={activePage} user={displayUser}
         summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;
@@ -1325,7 +1325,7 @@ export default function App() {
         navigate={navigatePage}
       />;
     } else if (activePage === PROFILE_PAGE) {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+      portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else {
       portalContent = <PortalPlaceholder portal={portal} page={activePage} user={displayUser}
         summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;

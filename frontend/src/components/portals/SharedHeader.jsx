@@ -21,6 +21,7 @@ export default function SharedHeader({
 }) {
   const style = portalStyles[portal] || portalStyles.supervisor;
   const portalHomeRoute = buildRoute(portal, homePage);
+  const pageLabel = page === 'Overview' ? 'Dashboard' : page;
 
   return <header className="sticky top-0 z-20 flex h-[68px] items-center justify-between border-b border-subtle bg-white px-5 backdrop-blur sm:px-8">
     <div className="flex items-center gap-3">
@@ -31,7 +32,7 @@ export default function SharedHeader({
           {style.label}
         </a>
         <ChevronRight size={13} />
-        <span className="font-bold text-black">{page}</span>
+        <span className="font-bold text-black">{pageLabel}</span>
       </div>
       <div className="flex items-center gap-2 sm:hidden">
         <a href={portalHomeRoute} aria-label={`Go to ${style.label} dashboard`}
@@ -39,7 +40,7 @@ export default function SharedHeader({
           {style.label}
         </a>
         <ChevronRight size={12} />
-        <span className="font-bold">{page}</span>
+        <span className="font-bold">{pageLabel}</span>
       </div>
       {refreshing && <span className="hidden text-[10px] text-black md:inline">Refreshing…</span>}
     </div>

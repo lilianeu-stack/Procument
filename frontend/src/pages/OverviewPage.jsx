@@ -49,7 +49,6 @@ function MetricCard({ label, value, icon: Icon, onClick }) {
 function DashboardSkeleton() {
   return <div role="status" aria-label="Loading overview statistics" className="space-y-7">
     {Array.from({ length: 6 }, (_value, index) => <section key={index} aria-hidden="true">
-      <div className="mb-3 h-5 w-48 animate-pulse rounded bg-hover" />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
         {Array.from({ length: index === 1 || index === 3 ? 6 : index === 0 ? 4 : index === 2 ? 3 : index === 4 ? 1 : 2 }, (_card, cardIndex) =>
           <div key={cardIndex} className="min-h-[120px] animate-pulse rounded-xl border border-brand bg-white p-5">
@@ -61,15 +60,15 @@ function DashboardSkeleton() {
   </div>;
 }
 
-function Section({ title, description, metrics }) {
-  if (!metrics.length) return null;
+function Section({ title, metrics }) {
+  // Every rendered card must open a page. Cards without a destination are
+  // dropped rather than shown as dead tiles.
+  const linked = metrics.filter((metric) => typeof metric.onClick === 'function');
+  if (!linked.length) return null;
+  // Cards only: no heading or description above the metrics.
   return <section aria-label={title}>
-    <header className="mb-3">
-      <h2 className="display-font text-base font-extrabold tracking-tight text-black">{title}</h2>
-      {description && <p className="mt-1 text-[11px] leading-4 text-black">{description}</p>}
-    </header>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-      {metrics.map((metric) => <MetricCard key={metric.label} {...metric} />)}
+      {linked.map((metric) => <MetricCard key={metric.label} {...metric} />)}
     </div>
   </section>;
 }

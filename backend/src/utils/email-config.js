@@ -42,10 +42,13 @@ export function emailConfigStatus() {
   if (!EMAIL_PATTERN.test(from)) missing.push('SMTP_FROM');
 
   const secure = /^(1|true|yes|on)$/i.test(value('SMTP_SECURE'));
+  // Prefer the live public tunnel URL file (updated by the tunnel container),
+  // then explicit env URLs. This keeps emailed links working after a tunnel
+  // restart without requiring a backend restart or a manual .env edit.
   const publicBaseUrlFile = value('PUBLIC_BASE_URL_FILE');
-  const appBaseUrl = publicBaseUrlFile
-    ? fileValue('PUBLIC_BASE_URL_FILE')
-    : value('APP_BASE_URL') || value('CLIENT_ORIGIN') || 'http://localhost:5173';
+  const fileBaseUrl = publicBaseUrlFile ? fileValue('PUBLIC_BASE_URL_FILE') : '';
+  const envBaseUrl = value('APP_BASE_URL') || value('CLIENT_ORIGIN') || '';
+  const appBaseUrl = fileBaseUrl || envBaseUrl || 'http://localhost:5173';
   if (!/^https?:\/\//i.test(appBaseUrl)) missing.push('APP_BASE_URL');
 
   return {

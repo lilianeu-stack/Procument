@@ -1,6 +1,6 @@
 import {
   Activity, Archive, ArrowDownToLine, Bell, BookOpen, Boxes, Building2,
-  ClipboardCheck, ClipboardList, FileBarChart, FilePlus2, FileText, History,
+  ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
   Users, UsersRound, Wallet
@@ -9,15 +9,14 @@ import {
   ACCESS_CONTROL_PAGE, canAccessPage, FINANCE_PAGES, HOD_PAGES,
   PETTY_CASH_PAGES, portalForRole, PROCUREMENT_COMMITTEE_PAGE,
   PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
-  RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, rolesForUser, STOCKKEEPER_PAGES,
-  SUPERVISOR_PAGES
+  RECEIVED_REQUESTS_PAGE, rolesForUser, STOCKKEEPER_PAGES
 } from './access.js';
 
 const links = (...items) => items.map(([name, icon, label]) => ({ name, icon, label }));
 
 const ROLE_NAVIGATION_ORDER = [
   'admin', 'procurement', 'committee', 'auditor',
-  'requestor', 'supervisor', 'approver', 'storekeeper', 'finance', 'petty_cash'
+  'supervisor', 'approver', 'storekeeper', 'finance', 'petty_cash'
 ];
 
 const procurementIcons = {
@@ -40,24 +39,20 @@ const procurementIcons = {
 };
 
 const ROLE_NAVIGATION = {
-  requestor: [
-    { section: 'REQUESTER', links: links(
-      [REQUESTER_PAGES[0], LayoutDashboard],
-      [REQUESTER_PAGES[1], ClipboardList],
-      [REQUESTER_PAGES[2], FilePlus2],
-      [REQUESTER_PAGES[3], History]
-    ) }
-  ],
   supervisor: [
     { section: 'SUPERVISOR WORKSPACE', links: links(
-      [SUPERVISOR_PAGES[0], LayoutDashboard],
-      [SUPERVISOR_PAGES[1], Building2],
-      [SUPERVISOR_PAGES[2], Building2, 'My Departments'],
-      [SUPERVISOR_PAGES[3], UsersRound],
-      [SUPERVISOR_PAGES[4], ClipboardList],
-      [SUPERVISOR_PAGES[5], ClipboardCheck],
-      [SUPERVISOR_PAGES[6], Boxes],
-      [SUPERVISOR_PAGES[7], MessageSquare]
+      ['Supervisor Dashboard', LayoutDashboard],
+      ['Department Overview', Building2],
+      ['My Department', Building2],
+      ['Department Users', UsersRound, 'Requesters'],
+      ['Procurement Requests', ClipboardList],
+      ['Approvals', ClipboardCheck],
+      ['My Procurement Requests', ClipboardList, 'My Requests'],
+      ['My Request History', History],
+      ['Stock Overview', Boxes],
+      ['Department Messages', MessageSquare],
+      ['Notifications', Bell],
+      [PROFILE_PAGE, UserRound]
     ) }
   ],
   approver: [
@@ -99,7 +94,7 @@ const ROLE_NAVIGATION = {
   ],
   admin: [
     { section: 'WORKSPACE', links: links(
-      ['Overview', LayoutDashboard],
+      ['Overview', LayoutDashboard, 'Dashboard'],
       [RECEIVED_REQUESTS_PAGE, Inbox],
       ['RFQs', FileText],
       ['Email Inbox', Mail],
@@ -126,7 +121,11 @@ const ROLE_NAVIGATION = {
   ],
   procurement: [
     { section: 'PROCUREMENT WORKSPACE', links: [
-      ...PROCUREMENT_PAGES.map((name) => ({ name, icon: procurementIcons[name] || ClipboardCheck })),
+      ...PROCUREMENT_PAGES.map((name) => ({
+        name,
+        label: name === 'Overview' ? 'Dashboard' : undefined,
+        icon: procurementIcons[name] || ClipboardCheck
+      })),
       { name: PROFILE_PAGE, icon: UserRound }
     ] }
   ],
@@ -147,7 +146,9 @@ const ROLE_NAVIGATION = {
 };
 
 export function roleNavigationGroupsForUser(user) {
-  const assignedRoles = new Set(rolesForUser(user));
+  const assignedRoles = new Set(rolesForUser(user).map((role) =>
+    role === 'requestor' ? 'supervisor' : role
+  ));
   const groups = [];
 
   for (const role of ROLE_NAVIGATION_ORDER) {

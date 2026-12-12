@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, Wallet, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
 import { canAccessPage } from '../../utils/access.js';
@@ -339,31 +339,19 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     // Cards and quick actions only lead to pages the user's permissions open.
     const visibleCards = cards.filter(([, , , target]) => canAccessPage(user, target));
     const workQueuePage = finance ? 'Payment Requests' : hod ? 'Requests from Supervisors' : 'Instructions';
+    // Cards only above: the welcome/hero block was removed. The quick-action
+    // links stay, placed below the cards.
     return <div className="space-y-6">
-      <section className="rounded-2xl border border-brand bg-white p-6 text-black">
-        <div className="flex items-start gap-4">
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl border border-reference/25 bg-reference/10"><Wallet size={23} /></span>
-          <div>
-            <div className="text-[10px] font-extrabold uppercase tracking-[.14em]">{PORTAL_LABELS[portal]} Portal</div>
-            <h2 className="display-font mt-2 text-2xl font-extrabold">Welcome, {user?.name?.split(' ')[0] || 'there'}</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6">
-              {finance ? 'Review authorized Department payment requests, record a decision, then route approved payments to Petty Cash.' :
-                hod ? 'Review Department requests for Procurement and follow existing Finance payments.' :
-                  'Accept authorized payment instructions, record actual disbursements, and retain payment proof.'}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {canAccessPage(user, workQueuePage) && <button type="button" onClick={() => navigate(workQueuePage)} className={primaryButtonClass()}>
-                Open work queue <ArrowRight size={14} />
-              </button>}
-              {canAccessPage(user, 'Messages') && <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
-                <MessageSquare size={14} /> Messages
-              </button>}
-            </div>
-          </div>
-        </div>
-      </section>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {visibleCards.map(([label, value, note, target]) => <Stat key={label} label={label} value={value} note={note} onClick={() => navigate(target)} />)}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {canAccessPage(user, workQueuePage) && <button type="button" onClick={() => navigate(workQueuePage)} className={primaryButtonClass()}>
+          Open work queue <ArrowRight size={14} />
+        </button>}
+        {canAccessPage(user, 'Messages') && <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
+          <MessageSquare size={14} /> Messages
+        </button>}
       </div>
       {error && <ErrorState message={error} />}
     </div>;

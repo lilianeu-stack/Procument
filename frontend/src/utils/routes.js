@@ -89,6 +89,34 @@ export function readRouteFromLocation(location) {
     return { portal: PORTALS.RESPONSE, page: 'Response', query };
   }
 
+  // Supplier RFQ signed link. Older emailed links used the hash form
+  // (#/supplier/RFQ?token=...) and remain supported by the hash fallback below.
+  const supplierRfqPath = /^\/supplier\/rfq\/([^/]+)$/i.exec(path);
+  if (supplierRfqPath) {
+    let token = '';
+    try { token = decodeURIComponent(supplierRfqPath[1]); }
+    catch { token = supplierRfqPath[1]; }
+    return { portal: PORTALS.SUPPLIER, page: 'RFQ', query: token ? { token } : {} };
+  }
+
+  // Supplier pricing signed link (public, token-authorized).
+  const supplierPricingPath = /^\/supplier-pricing\/([^/]+)$/i.exec(path);
+  if (supplierPricingPath) {
+    let token = '';
+    try { token = decodeURIComponent(supplierPricingPath[1]); }
+    catch { token = supplierPricingPath[1]; }
+    return { portal: PORTALS.SUPPLIER_PRICING, page: 'Quote', query: token ? { token } : {} };
+  }
+
+  // Purchase-order approval signed link.
+  const poApprovalPath = /^\/po-approval\/([^/]+)$/i.exec(path);
+  if (poApprovalPath) {
+    let token = '';
+    try { token = decodeURIComponent(poApprovalPath[1]); }
+    catch { token = poApprovalPath[1]; }
+    return { portal: PORTALS.PURCHASE_ORDER_APPROVAL, page: 'Approval', query: token ? { token } : {} };
+  }
+
   const hash = String(location?.hash || '');
   if (hash && hash.length > 1) return parseRoute(hash);
   return parseRoute(hash);

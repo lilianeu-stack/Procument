@@ -17,11 +17,9 @@ function Metric({ label, value, icon: Icon, onClick }) {
     </div>
   </>;
   const className = 'flex min-h-[112px] w-full flex-col rounded-xl border border-brand bg-white p-4 text-left transition sm:min-h-[120px] sm:p-5';
-  return onClick
-    ? <button type="button" onClick={onClick} className={`${className} hover:border-accent-border hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus`}>
-      {content}
-    </button>
-    : <article className={className}>{content}</article>;
+  return <button type="button" onClick={onClick} className={`${className} hover:border-accent-border hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus`}>
+    {content}
+  </button>;
 }
 
 export default function CombinedDashboard({ dashboard, user, onNavigate, loading = false }) {
@@ -31,9 +29,12 @@ export default function CombinedDashboard({ dashboard, user, onNavigate, loading
   const metrics = [];
   const add = (label, value, icon, page, query) => {
     if (value === undefined || value === null) return;
+    // Only add metrics that can actually open a permitted page. Cards without a
+    // destination are omitted so every visible card is a link.
+    if (!page || !canAccessPage(user, page)) return;
     metrics.push({
       label, value, icon,
-      onClick: page && canAccessPage(user, page) ? () => onNavigate(page, query) : undefined
+      onClick: () => onNavigate(page, query)
     });
   };
   const admin = summaries.administrator || {};

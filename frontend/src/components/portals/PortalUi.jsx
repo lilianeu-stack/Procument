@@ -24,8 +24,10 @@ const STAT_TONES = {
 };
 
 export function StatCard({ label, value, note, icon: Icon, tone = 'indigo', onClick }) {
-  return <button type="button" onClick={onClick} disabled={!onClick}
-    className={`group min-h-[168px] rounded-2xl border border-brand bg-white p-5 text-left shadow-[0_1px_2px_rgba(0,0,0,.03)] transition duration-200 sm:p-5 ${onClick ? 'hover:-translate-y-0.5 hover:border-accent-border hover:bg-accent-tint' : 'cursor-default'}`}>
+  // Dashboard cards must be links. A card without a destination is not shown.
+  if (!onClick) return null;
+  return <button type="button" onClick={onClick}
+    className={'group min-h-[168px] rounded-2xl border border-brand bg-white p-5 text-left shadow-[0_1px_2px_rgba(0,0,0,.03)] transition duration-200 sm:p-5 hover:-translate-y-0.5 hover:border-accent-border hover:bg-accent-tint'}>
     <div className="flex items-start justify-between gap-3">
       <span className="pt-1 text-[11px] font-extrabold uppercase leading-4 tracking-[.08em] text-black">{label}</span>
       {Icon && <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${STAT_TONES[tone] || STAT_TONES.indigo}`}>

@@ -143,9 +143,10 @@ test('avatars only request a photo when the record actually has one', () => {
   assert.match(portalMessages, /photo=\{conversation\.photo\}/);
 });
 
-test('profile page removes its heading while preserving profile sections', () => {
-  assert.ok(!portalProfile.includes('eyebrow="Account"'));
-  assert.ok(!portalProfile.includes('title="My profile"'));
+test('profile renders as a full page with a heading and its sections', () => {
+  // Profile is no longer a modal, so its page header is shown again.
+  assert.ok(portalProfile.includes('eyebrow="Account"'));
+  assert.ok(portalProfile.includes('title="My profile"'));
   for (const section of ['Profile photo', 'Personal information', 'Account information', 'Security']) {
     assert.ok(portalProfile.includes(`title="${section}"`), `profile section should remain: ${section}`);
   }

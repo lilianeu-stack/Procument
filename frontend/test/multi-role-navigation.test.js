@@ -1,9 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   canAccessPage, defaultPageForUser, portalForPage, recoveryTargetForUser, rolesForUser
 } from '../src/utils/access.js';
 import { roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
+
+test('Overview navigation entries display as Dashboard', () => {
+  const sidebar = readFileSync(new URL('../src/components/layout/Sidebar.jsx', import.meta.url), 'utf8');
+  const roleNavigation = readFileSync(new URL('../src/utils/roleNavigation.js', import.meta.url), 'utf8');
+  assert.match(sidebar, /\{\s*name:\s*'Overview',\s*label:\s*'Dashboard'/);
+  assert.match(roleNavigation, /\['Overview', LayoutDashboard, 'Dashboard'\]/);
+  assert.match(roleNavigation, /name\s*===\s*'Overview'\s*\?\s*'Dashboard'\s*:/);
+});
 
 // These grants mirror the role permissions in backend/src/seeds/permissions.js
 // so the navigation test exercises the same permission filtering real users get.

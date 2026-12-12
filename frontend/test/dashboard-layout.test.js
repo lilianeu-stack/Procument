@@ -34,7 +34,7 @@ test('requester overview shows only authenticated-user request context and autho
   assert.match(rendered, /data-testid="workspace-grid"/);
   assert.match(rendered, /cards\.map\(\(card\) => <WorkspaceCard/);
   for (const required of [
-    'welcome-title', 'Requester quick access', 'My recent requests',
+    'Requester quick access', 'My recent requests',
     'Recent notifications', 'Messages'
   ]) {
     assert.ok(rendered.includes(required), `requester dashboard should render ${required}`);

@@ -49,32 +49,30 @@ function appUrl(path) {
   return `${config.appBaseUrl.replace(/\/+$/, '')}${path}`;
 }
 
+// Public signed links use real path segments (not hash/query) so mail clients,
+// link scanners and copied links do not strip the token. Legacy hash links
+// remain supported by the frontend route parser.
 export function supplierLink(token) {
-  return appUrl(`/#/supplier/RFQ?token=${encodeURIComponent(token)}`);
+  return appUrl(`/supplier/rfq/${encodeURIComponent(token)}`);
 }
 
 // Each Committee member receives their own token, so a decision submitted from
 // one link cannot be attributed to or used to change another member's review.
-// The token is a real path segment rather than a hash fragment or query string:
-// mail clients and link scanners are far less likely to strip it. The older
-// hash and query links are still supported by the app.
 export function committeeReviewLink(token) {
   return appUrl(`/committee-review/${encodeURIComponent(token)}`);
 }
 
-// Requisition response forms use the same real token path so the link works in
-// any mail client and on any device. Older hash links remain supported by the
-// frontend for forms that were sent before this change.
+// Requisition response forms use the same real token path.
 export function requestResponseLink(token) {
   return appUrl(`/response/${encodeURIComponent(token)}`);
 }
 
 export function purchaseOrderReviewLink(token) {
-  return appUrl(`/#/po-approval/review?token=${encodeURIComponent(token)}`);
+  return appUrl(`/po-approval/${encodeURIComponent(token)}`);
 }
 
 export function supplierPricingLink(token) {
-  return appUrl(`/#/supplier-pricing/quote?token=${encodeURIComponent(token)}`);
+  return appUrl(`/supplier-pricing/${encodeURIComponent(token)}`);
 }
 
 // This invitation deliberately contains no administrative prices or financial

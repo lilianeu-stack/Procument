@@ -32,12 +32,10 @@ function WorkspaceCard({ label, value, note, icon: Icon, onClick, testId }) {
 }
 
 export default function RequesterDashboard({
-  user, summary, initialRequests, notifications = [], onNavigate, onOpenNotification
+  summary, initialRequests, notifications = [], onNavigate, onOpenNotification
 }) {
   const stats = summary?.stats || {};
   const statValue = (key) => stats[key] ?? '—';
-  const requester = user || summary?.user || {};
-  const department = summary?.department?.name || requester.department || 'No Department assigned';
   const requests = initialRequests?.requisitions || [];
   const quickLinks = [
     { page: 'Requester Dashboard', label: 'Requester Dashboard', icon: ClipboardList },
@@ -74,16 +72,6 @@ export default function RequesterDashboard({
   ];
 
   return <div data-testid="requester-dashboard" className="space-y-6">
-    <header className="rounded-2xl border border-brand bg-white p-5 sm:p-6">
-      <p className="text-[10px] font-extrabold uppercase tracking-[.12em] text-black">Requester workspace</p>
-      <h2 data-testid="welcome-title" className="display-font mt-2 text-2xl font-extrabold">
-        Welcome, {requester.name || 'Requester'}
-      </h2>
-      <p className="mt-2 text-xs text-black">
-        {department} <span aria-hidden="true">·</span> {requester.roleLabel || 'Requester'}
-      </p>
-    </header>
-
     <nav aria-label="Requester quick access" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
       {quickLinks.map(({ page, label, icon: Icon }) => <button key={page} type="button"
         onClick={() => onNavigate(page)} className={secondaryButtonClass('justify-start')}>

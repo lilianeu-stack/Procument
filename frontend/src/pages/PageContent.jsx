@@ -22,7 +22,7 @@ import {
 } from '../utils/access.js';
 import { reportForPage } from '../utils/reportFields.js';
 import { SUPERVISOR_PENDING } from '../utils/status.js';
-import PortalProfileModal from '../components/portals/PortalProfileModal.jsx';
+import PortalProfile from '../components/portals/PortalProfile.jsx';
 import CombinedDashboard from '../components/portals/CombinedDashboard.jsx';
 
 const EmailInboxPage = lazy(() => import('./EmailInboxPage.jsx'));
@@ -96,12 +96,11 @@ export default function PageContent({
       onNavigate={actions.onNavigate}
     />;
   } else if (page === PROFILE_PAGE) {
-    content = <PortalProfileModal
+    content = <PortalProfile
       user={data.user}
       summary={data.portalSummary}
       portal="admin"
       onUpdated={actions.onProfileUpdated}
-      onClose={() => navigate(defaultPageForUser(data.user))}
     />;
   } else if (page === ACCESS_CONTROL_PAGE) {
     content = <AccessControlPage

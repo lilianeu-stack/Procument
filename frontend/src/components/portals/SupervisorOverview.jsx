@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowRight, Boxes, Building2, ClipboardCheck, ClipboardList,
+  Boxes, Building2, ClipboardCheck, ClipboardList,
   Mail, MessageSquare, PackageSearch, UsersRound
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import {
-  EmptyState, ErrorState, LoadingState, PageHeader, PortalBadge,
+  EmptyState, ErrorState, LoadingState, PortalBadge,
   TableScroll, TextLink, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel } from '../../utils/format.js';
@@ -94,15 +94,6 @@ export default function SupervisorOverview({ mode = 'overview', summary, portalA
   </>;
 
   return <>
-    <PageHeader
-      eyebrow="Department overview"
-      title={department.name || 'Your Department'}
-      description="A live snapshot of request activity, routing workload and stock in your Department."
-      actions={mayOpen('Procurement Requests') ? <button type="button" onClick={() => navigate('Procurement Requests')} className={secondaryButtonClass()}>
-        All requests <ArrowRight size={14} />
-      </button> : null}
-    />
-
     <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map((card) => <button key={card.label} type="button" onClick={() => navigate(card.page)}
         className="rounded-xl border border-brand bg-white p-5 text-left transition hover:bg-accent-tint hover:border-accent-border hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">

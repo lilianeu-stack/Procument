@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight, Bell, Boxes, CheckCircle2, ClipboardCheck, ClipboardList,
-  Clock3, FilePlus2, History, Inbox, MessageSquare, Plus, ShieldCheck, UsersRound, XCircle
+  Clock3, History, Inbox, MessageSquare, Plus, UsersRound, XCircle
 } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import {
   EmptyState, ErrorState, LoadingState, TableScroll, TextLink, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel } from '../../utils/format.js';
-import { canAccessPage, roleLabel } from '../../utils/access.js';
+import { canAccessPage } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
 function WorkspaceStatCard({ label, value, note, icon: Icon, page, onClick, accent = 'emerald' }) {
@@ -55,46 +55,12 @@ function useRecentRequests(portalApi, portal, enabled = true) {
   return { ...state, reload: () => setToken((value) => value + 1) };
 }
 
-function Hero({ portal, user, departmentName }) {
-  const isSupervisor = portal === 'supervisor';
-  const HeroIcon = isSupervisor ? ShieldCheck : FilePlus2;
-  return <section className="relative overflow-hidden rounded-2xl border border-brand bg-white px-6 py-7 text-black shadow-[0_1px_2px_rgba(0,0,0,.02)] sm:px-8">
-    <div className="absolute -right-16 -top-28 h-72 w-72 rounded-full border border-reference/20" />
-    <div className="absolute -bottom-32 right-28 h-64 w-64 rounded-full border border-reference/10" />
-    <div className="relative flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-      <div className="max-w-2xl">
-        <span className="inline-flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[.14em] text-black">
-          <span className="h-2 w-2 rounded-full bg-reference ring-4 ring-reference/10" />
-          {isSupervisor ? 'Department Supervisor Portal' : 'Requester Portal'}
-        </span>
-        <h2 className="display-font mt-3 text-2xl font-extrabold leading-tight tracking-[-0.02em] sm:text-[32px]">
-          Good day, {user?.name?.split(' ')[0] || 'there'}
-        </h2>
-        <p className="mt-2 max-w-xl text-sm leading-6 text-black">
-          {isSupervisor
-            ? 'Review Department requests, work with your Department and keep an eye on stock — all from one workspace.'
-            : 'Create purchase requests, follow their progress and stay connected with your Department Supervisor.'}
-        </p>
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] font-semibold text-black">
-          <span>{departmentName}</span>
-          <span className="h-1 w-1 rounded-full bg-black/25" />
-          <span>{roleLabel(user?.role)}</span>
-        </div>
-      </div>
-      <div className="hidden h-20 w-20 shrink-0 place-items-center rounded-2xl border border-reference/25 bg-reference/10 sm:grid">
-        <HeroIcon size={34} strokeWidth={1.5} />
-      </div>
-    </div>
-  </section>;
-}
-
 export default function RoleBasedDashboard({
   portal, user, summary, notifications = [], onNavigate, portalApi, onOpenNotification
 }) {
   const isSupervisor = portal === 'supervisor';
   const department = summary?.department || {};
   const stats = summary?.stats || {};
-  const departmentName = department.name || user?.department || 'No Department assigned';
   const recent = useRecentRequests(portalApi, portal, !isSupervisor);
   const unreadNotifications = stats.unreadNotifications ?? notifications.filter((item) => !item.isRead).length ?? 0;
   const unreadMessages = stats.unreadMessages ?? 0;
@@ -137,20 +103,7 @@ export default function RoleBasedDashboard({
   </div>;
 
   return <div className="space-y-6">
-    <Hero portal={portal} user={user} departmentName={departmentName} />
-
     <section>
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <div className="text-[10px] font-extrabold uppercase tracking-[.12em] text-black">
-            {isSupervisor ? 'Department overview' : 'My workspace'}
-          </div>
-          <h3 className="display-font mt-1 text-lg font-extrabold tracking-tight">
-            {isSupervisor ? 'Operational snapshot' : 'Request activity'}
-          </h3>
-        </div>
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-black">Select a card to view details</span>
-      </div>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {visibleCards.map((card) => <WorkspaceStatCard
           key={card.label}
