@@ -151,8 +151,8 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   const [requisition] = await pool.execute(
     `INSERT INTO requisitions
       (reference, requester_id, department_id, title, location, justification, budget_code,
-       required_by, status, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', ?, ?, NOW(), ?)`,
+       required_by, status, request_type, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', 'SERVICE', ?, ?, NOW(), ?)`,
     [reference, requester.id, departmentId, 'QA payment request', 'Main office',
       'Purchase required Department equipment', 'QA-PAY-01', supervisor.id, supervisor.id, hod.id]
   );
@@ -214,12 +214,19 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(forbidden.status, 403);
 
   const approvalWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
-    method: 'POST', user: finance, body: { decision: 'Approved' }
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Reviewed the request.' }
   });
   assert.equal(approvalWithoutAmount.status, 400, JSON.stringify(approvalWithoutAmount.data));
   assert.match(approvalWithoutAmount.data.message, /positive payment amount/i);
-  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+  const approvalWithoutComment = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
     method: 'POST', user: finance, body: { decision: 'Approved', amount: '100.00' }
+  });
+  assert.equal(approvalWithoutComment.status, 400, JSON.stringify(approvalWithoutComment.data));
+  assert.match(approvalWithoutComment.data.message, /comment is required/i);
+  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: {
+      decision: 'Approved', amount: '100.00', reason: 'Approved for payment.'
+    }
   });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
   const [[amountAfterApproval]] = await pool.execute(
@@ -315,7 +322,7 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(unchangedPayment.recipientName, requester.name);
   assert.equal(unchangedPayment.status, 'Returned for Clarification');
   const reapproved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
-    method: 'POST', user: finance, body: { decision: 'Approved' }
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved after clarification.' }
   });
   assert.equal(reapproved.status, 200, JSON.stringify(reapproved.data));
   const reforwarded = await request(`/payments/finance/requests/${paymentRequestId}/forward`, {

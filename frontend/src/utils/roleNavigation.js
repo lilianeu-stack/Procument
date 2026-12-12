@@ -1,23 +1,22 @@
 import {
-  Activity, Archive, ArrowDownToLine, Bell, BookOpen, Boxes, Building2,
+  Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
-  Users, UsersRound, Wallet
+  Users, Wallet
 } from 'lucide-react';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, FINANCE_PAGES, HOD_PAGES,
+  ACCESS_CONTROL_PAGE, canAccessPage, DOCUMENT_ARCHIVE_PAGE, FINANCE_PAGES, HOD_PAGES,
   PETTY_CASH_PAGES, portalForRole, PROCUREMENT_COMMITTEE_PAGE,
   PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
-  RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, rolesForUser, STOCKKEEPER_PAGES,
-  SUPERVISOR_PAGES
+  RECEIVED_REQUESTS_PAGE, rolesForUser, STOCKKEEPER_PAGES
 } from './access.js';
 
 const links = (...items) => items.map(([name, icon, label]) => ({ name, icon, label }));
 
 const ROLE_NAVIGATION_ORDER = [
   'admin', 'procurement', 'committee', 'auditor',
-  'requestor', 'supervisor', 'approver', 'storekeeper', 'finance', 'petty_cash'
+  'supervisor', 'approver', 'storekeeper', 'finance', 'petty_cash'
 ];
 
 const procurementIcons = {
@@ -40,23 +39,15 @@ const procurementIcons = {
 };
 
 const ROLE_NAVIGATION = {
-  requestor: [
-    { section: 'REQUESTER', links: links(
-      [REQUESTER_PAGES[0], LayoutDashboard],
-      [REQUESTER_PAGES[1], ClipboardList],
-      [REQUESTER_PAGES[3], History],
-      [REQUESTER_PAGES[4], MessageSquare]
-    ) }
-  ],
   supervisor: [
     { section: 'SUPERVISOR WORKSPACE', links: links(
-      [SUPERVISOR_PAGES[0], LayoutDashboard],
-      [SUPERVISOR_PAGES[1], Building2],
-      [SUPERVISOR_PAGES[2], Building2, 'My Departments'],
-      [SUPERVISOR_PAGES[3], UsersRound],
-      [SUPERVISOR_PAGES[4], ClipboardList],
-      [SUPERVISOR_PAGES[5], ClipboardCheck],
-      [SUPERVISOR_PAGES[6], ClipboardList]
+      ['Supervisor Dashboard', LayoutDashboard],
+      ['My Procurement Requests', ClipboardList, 'My Requests'],
+      ['My Request History', History],
+      ['Stock Overview', Boxes],
+      ['Notifications', Bell],
+      [DOCUMENT_ARCHIVE_PAGE, Archive],
+      [PROFILE_PAGE, UserRound]
     ) }
   ],
   approver: [
@@ -66,7 +57,8 @@ const ROLE_NAVIGATION = {
       [HOD_PAGES[2], Wallet],
       [HOD_PAGES[3], MessageSquare],
       [HOD_PAGES[4], Bell],
-      [HOD_PAGES[5], UserRound]
+      [HOD_PAGES[5], Archive],
+      [HOD_PAGES[6], UserRound]
     ) }
   ],
   storekeeper: [
@@ -77,7 +69,9 @@ const ROLE_NAVIGATION = {
       [STOCKKEEPER_PAGES[4], PackageMinus],
       [STOCKKEEPER_PAGES[5], PackageCheck, 'Display Before Delivery'],
       [STOCKKEEPER_PAGES[6], PackageSearch],
-      [STOCKKEEPER_PAGES[7], FileBarChart]
+      [STOCKKEEPER_PAGES[7], FileBarChart],
+      [STOCKKEEPER_PAGES[10], Archive],
+      [STOCKKEEPER_PAGES[11], UserRound]
     ) }
   ],
   finance: [
@@ -91,14 +85,13 @@ const ROLE_NAVIGATION = {
   petty_cash: [
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
-      [PETTY_CASH_PAGES[1], Wallet],
-      [PETTY_CASH_PAGES[2], FileText],
-      [PETTY_CASH_PAGES[3], BookOpen]
+      [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
+      [PETTY_CASH_PAGES[2], FileText]
     ) }
   ],
   admin: [
     { section: 'WORKSPACE', links: links(
-      ['Overview', LayoutDashboard],
+      ['Overview', LayoutDashboard, 'Dashboard'],
       [RECEIVED_REQUESTS_PAGE, Inbox],
       ['RFQs', FileText],
       ['Email Inbox', Mail],
@@ -125,7 +118,11 @@ const ROLE_NAVIGATION = {
   ],
   procurement: [
     { section: 'PROCUREMENT WORKSPACE', links: [
-      ...PROCUREMENT_PAGES.map((name) => ({ name, icon: procurementIcons[name] || ClipboardCheck })),
+      ...PROCUREMENT_PAGES.map((name) => ({
+        name,
+        label: name === 'Overview' ? 'Dashboard' : undefined,
+        icon: procurementIcons[name] || ClipboardCheck
+      })),
       { name: PROFILE_PAGE, icon: UserRound }
     ] }
   ],
@@ -146,13 +143,16 @@ const ROLE_NAVIGATION = {
 };
 
 export function roleNavigationGroupsForUser(user) {
-  const assignedRoles = new Set(rolesForUser(user));
+  const assignedRoles = new Set(rolesForUser(user).map((role) =>
+    role === 'requestor' ? 'supervisor' : role
+  ));
   const groups = [];
 
   for (const role of ROLE_NAVIGATION_ORDER) {
     if (!assignedRoles.has(role)) continue;
     const portal = portalForRole(role);
-    for (const group of ROLE_NAVIGATION[role] || []) {
+    const roleGroups = role === 'auditor' ? ROLE_NAVIGATION.admin : ROLE_NAVIGATION[role] || [];
+    for (const group of roleGroups) {
       const visibleLinks = group.links
         .filter((link) => canAccessPage(user, link.name))
         .map((link) => ({ ...link, portal }));

@@ -103,22 +103,23 @@ test('Petty Cash instructions expose source-document preview, print, full metada
   assert.ok(paymentWorkspace.includes('openInstruction(item.instructionId)'));
 });
 
-test('Petty Cash payment submission sends the entered recipient', () => {
-  assert.match(paymentWorkspace, /recordPettyCashPayment\(detail\.id,\s*\{\s*amount,\s*paymentDate,\s*paymentReference,\s*recipientName:\s*recipient,/);
+test('Petty Cash payment submission pays the full remaining amount to the instruction recipient', () => {
+  assert.match(paymentWorkspace, /recordPettyCashPayment\(detail\.id,\s*\{\s*amount: remaining\.toFixed\(2\),\s*paymentDate,\s*paymentReference,\s*recipientName:\s*recipient,/);
 });
 
-test('HOD requisition decisions can route to Procurement or Finance', () => {
-  assert.ok(paymentWorkspace.includes('Approve to Procurement'));
-  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Procurement'"));
-  assert.ok(paymentWorkspace.includes('Send to Finance'));
-  assert.ok(paymentWorkspace.includes("decision: 'Approve', destination: 'Finance', reason"));
+test('HOD requisition decisions route automatically from the saved request type', () => {
+  assert.ok(paymentWorkspace.includes('Request Type'));
+  assert.ok(paymentWorkspace.includes('Recommended Destination'));
+  assert.ok(paymentWorkspace.includes('Approve and send to'));
+  assert.ok(paymentWorkspace.includes("decision: 'Approve', reason"));
+  assert.doesNotMatch(paymentWorkspace, /destination: 'Procurement'|destination: 'Finance'/);
   assert.doesNotMatch(paymentWorkspace, /Payment amount \(required for Finance\)|financeCurrency/);
   assert.ok(paymentWorkspace.includes('Payment amount (required for Finance review)'));
   assert.ok(paymentWorkspace.includes("decision: 'Approved', reason, amount"));
   assert.doesNotMatch(paymentWorkspace, /hasFinanceEstimate/);
   assert.ok(paymentWorkspace.includes('Send to Petty Cash'));
   assert.doesNotMatch(paymentWorkspace, /Forward to Petty Cash/);
-  assert.ok(paymentWorkspace.includes("detail.status !== 'Finance Approved'"));
+  assert.ok(paymentWorkspace.includes("detail.status === 'Finance Approved' && financeStep === 'payment'"));
   assert.ok(paymentWorkspace.includes('Return for clarification'));
   assert.ok(paymentWorkspace.includes('>Reject</button>'));
   assert.doesNotMatch(paymentWorkspace, /label: '(Authorized amount|Paid to date|Remaining)'/);
@@ -143,7 +144,7 @@ test('non-document views hide money while supplier and Finance-to-Petty-Cash doc
     assert.doesNotMatch(source, /Unit cost|Unit Price|Total Price|Total Amount|currency\(.*(?:amount|total|unitCost|estimatedUnitCost)/i, `${name} exposes a money value`);
   }
   assert.doesNotMatch(paymentWorkspace, /Estimated unit cost|Payment reference', 'Instruction', 'Original request', 'Recipient', 'Amount'/);
-  assert.ok(paymentWorkspace.includes("'Purpose', 'Amount', 'Received'"), 'Petty Cash instruction document must retain its amount');
+  assert.ok(paymentWorkspace.includes("'Department', 'Amount', 'Received'"), 'Petty Cash instruction document must retain its amount');
   assert.ok(supplierQuote.includes('money(item.unitPrice'), 'supplier-origin quotations must retain their prices');
 });
 

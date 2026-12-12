@@ -110,6 +110,7 @@ async function submit(itemName, quantity, suffix, options = {}) {
       location: 'QA store',
       justification: `Routing workflow verification ${suffix}`,
       budgetCode: `RT-${suffix}`,
+      requestType: 'GOODS',
       items: [{ itemName, description: 'Routing QA line', quantity, unit: 'unit', estimatedUnitCost: 10 }],
       ...(options.attachments ? { attachments: options.attachments } : {})
     }
@@ -542,6 +543,7 @@ test('Scenario E - a Supervisor creates a request and sends it directly to the H
       justification: 'The Reviewer creates and sends their own request.',
       budgetCode: 'RT-self',
       destination: 'Head of Department',
+      requestType: 'GOODS',
       items: [{ itemName: item.name, description: 'Self-service line', quantity: 2, unit: 'unit', estimatedUnitCost: 10 }]
     }
   });
@@ -593,6 +595,7 @@ test('Scenario F - a Supervisor request sent to the Stock Keeper at creation rea
       justification: 'Send directly to the Stock Keeper from the creation form.',
       budgetCode: 'RT-stock-destination',
       destination: 'Stock Keeper',
+      requestType: 'GOODS',
       items: [{ itemName: item.name, description: 'Direct stock line', quantity: 4, unit: 'unit', estimatedUnitCost: 10 }]
     }
   });
@@ -655,6 +658,7 @@ test('Scenario G - a Supervisor submission without a destination is rejected and
       location: 'QA store',
       justification: 'This submission must be rejected.',
       budgetCode: 'RT-no-destination',
+      requestType: 'GOODS',
       items: [{ itemName: item.name, description: 'Missing destination line', quantity: 1, unit: 'unit', estimatedUnitCost: 10 }]
     }
   });
@@ -680,6 +684,7 @@ test('Scenario H - a Supervisor draft keeps the chosen destination until it is s
       justification: 'The destination choice must survive saving and reopening the draft.',
       budgetCode: 'RT-draft-destination',
       destination: 'Stock Keeper',
+      requestType: 'GOODS',
       items: [{ itemName: item.name, description: 'Draft destination line', quantity: 2, unit: 'unit', estimatedUnitCost: 10 }]
     }
   });
@@ -1389,6 +1394,7 @@ test('Critical regression - unrelated Stock Keepers stay blocked and central Sto
       location: 'QA store',
       justification: 'No Stock Keeper is assigned to this department',
       budgetCode: 'QA-UNASSIGNED',
+      requestType: 'GOODS',
       items: [{ itemName: 'Unassigned department item', quantity: 1, unit: 'unit', estimatedUnitCost: 10 }]
     }
   });

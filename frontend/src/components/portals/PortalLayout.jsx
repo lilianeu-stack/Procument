@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import SharedHeader from './SharedHeader.jsx';
 import {
-  canAccessPage, defaultPageForPortal, PROFILE_PAGE, rolesForUser
+  canAccessPage, defaultPageForPortal, pageDisplayLabel, PROFILE_PAGE, rolesForUser
 } from '../../utils/access.js';
 import { formatDate } from '../../utils/format.js';
 
@@ -57,7 +57,7 @@ export default function PortalLayout({
           <div className="mb-1 text-[11px] font-semibold text-black">
             {formatDate(new Date())}
           </div>
-          <h1 className="display-font text-[25px] font-extrabold tracking-tight">{page}</h1>
+          <h1 className="display-font text-[25px] font-extrabold tracking-tight">{pageDisplayLabel(page)}</h1>
         </div>}
         {children}
       </div>

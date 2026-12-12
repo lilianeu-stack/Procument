@@ -3,15 +3,6 @@ import { RefreshCw } from 'lucide-react';
 import Sidebar from './Sidebar.jsx';
 import Topbar from './Topbar.jsx';
 import { PROFILE_PAGE, RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
-import { DISPLAY_TIMEZONE } from '../../utils/dates.js';
-
-const overviewDate = new Intl.DateTimeFormat('en-US', {
-  timeZone: DISPLAY_TIMEZONE,
-  weekday: 'short',
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric'
-});
 
 export default function AppLayout({
   user, portal, page, counts = {}, notifications, mobileNav, notificationsOpen, refreshing,
@@ -35,12 +26,7 @@ export default function AppLayout({
         {page !== 'Suppliers' && page !== 'Purchase orders' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
           page !== 'Email Inbox' && page !== RECEIVED_REQUESTS_PAGE && page !== 'RFQs' && (isOverview ? <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
-            <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-bold uppercase tracking-[.14em] text-black">
-              <span>{portalLabel}</span><span aria-hidden="true" className="text-black">·</span>
-              <time dateTime={new Date().toISOString()}>{overviewDate.format(new Date())}</time>
-            </div>
-            <h1 className="display-font text-[30px] font-extrabold leading-tight tracking-[-0.02em] sm:text-[34px]">Overview</h1>
-            <p className="mt-1.5 max-w-2xl text-xs leading-5 text-black">Monitor requests, purchase orders, suppliers, and stock at a glance.</p>
+            <h1 className="display-font text-[30px] font-extrabold leading-tight tracking-[-0.02em] sm:text-[34px]">Dashboard</h1>
           </div>
           {onRefresh && <button
             type="button"

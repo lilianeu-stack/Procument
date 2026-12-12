@@ -118,12 +118,12 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   ], requesterCreateRules), true);
 });
 
-test('Requester requisition API grants are limited to reading and creating own requests', () => {
+test('Supervisor requisition API grants support the merged Requester workflow', () => {
   const createRules = permissionsForApiRequest('POST', '/portal/requester/requisitions');
   const readRules = permissionsForApiRequest('GET', '/portal/requester/requisitions/42');
-  const requestorPermissionSlugs = rolePermissions.requestor;
+  const supervisorPermissionSlugs = rolePermissions.supervisor;
 
-  assert.ok(requestorPermissionSlugs.includes('create_requisitions'));
+  assert.ok(supervisorPermissionSlugs.includes('create_requisitions'));
   assert.equal(hasApiPermission([
     { action: 'create', subject: 'Requisition', ownUserOnly: true }
   ], createRules), true);
@@ -139,14 +139,26 @@ test('notification self-service is scoped to the authenticated user', () => {
   assert.equal(readRules[0].scope, 'own');
   assert.equal(createRules[0].action, 'create');
   assert.equal(createRules[0].scope, 'own');
-  for (const role of ['requestor', 'supervisor']) {
-    assert.ok(rolePermissions[role].includes('read_notifications'));
-    assert.ok(rolePermissions[role].includes('create_notifications'));
-    assert.equal(hasApiPermission([
-      { action: 'read', subject: 'Notification', ownUserOnly: true }
-    ], readRules), true);
-    assert.equal(hasApiPermission([
-      { action: 'create', subject: 'Notification', ownUserOnly: true }
-    ], createRules), true);
-  }
+  assert.ok(rolePermissions.supervisor.includes('read_notifications'));
+  assert.ok(rolePermissions.supervisor.includes('create_notifications'));
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'Notification', ownUserOnly: true }
+  ], readRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'create', subject: 'Notification', ownUserOnly: true }
+  ], createRules), true);
+});
+
+test('Auditor role grants read-only access to the audit log endpoint', () => {
+  const auditLogRules = permissionsForApiRequest('GET', '/auditor/audit-logs');
+  const supplierRules = permissionsForApiRequest('GET', '/suppliers');
+  assert.ok(rolePermissions.auditor.includes('read_audit_logs'));
+  assert.equal(auditLogRules[0].action, 'read');
+  assert.equal(auditLogRules[0].subject, 'AuditLog');
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'AuditLog', ownUserOnly: false }
+  ], auditLogRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'manage', subject: 'Supplier', ownUserOnly: false }
+  ], supplierRules), true);
 });

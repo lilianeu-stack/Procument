@@ -303,6 +303,10 @@ export async function applySchemaMigrations() {
     // Destination chosen on the request creation form before the request is
     // submitted. `routing_destination` records the destination actually applied.
     { table: 'requisitions', column: 'requested_destination', ddl: "ALTER TABLE requisitions ADD COLUMN requested_destination ENUM('Stock Keeper','Head of Department') NULL AFTER forwarded_by_supervisor" },
+    // Goods/Service classification. It is chosen by the Supervisor on the
+    // request form and is the only input to the Approver's routing decision:
+    // GOODS -> Procurement, SERVICE -> Finance.
+    { table: 'requisitions', column: 'request_type', ddl: "ALTER TABLE requisitions ADD COLUMN request_type ENUM('GOODS','SERVICE') NULL AFTER requested_destination" },
     // Supervisor routing decision metadata. The destination is independent of
     // the legacy approval decision; `Split` records a controlled partial issue.
     { table: 'requisitions', column: 'routing_destination', ddl: "ALTER TABLE requisitions ADD COLUMN routing_destination ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL AFTER forwarded_by_supervisor" },
@@ -631,6 +635,7 @@ export async function applySchemaMigrations() {
     { table: 'users', column: 'role', values: USER_ROLES, required: "'storekeeper'", definition: `ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'supervisor'` },
     { table: 'requisitions', column: 'status', values: REQUISITION_STATUSES, required: "'Awaiting Stock Issue'", definition: `ENUM(${REQUISITION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
+    { table: 'requisitions', column: 'request_type', values: ['GOODS', 'SERVICE'], required: "'GOODS'", definition: "ENUM('GOODS','SERVICE') NULL" },
     { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }
   ];
   for (const update of enumUpdates) {
@@ -1334,6 +1339,55 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_payment_doc_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
       INDEX idx_payment_doc_request (payment_request_id, document_type)
     )`,
+    // A year can be registered before it contains documents. Months and days
+    // are never stored here: they are derived from actual document dates.
+    `CREATE TABLE IF NOT EXISTS document_archive_years (
+      year SMALLINT UNSIGNED NOT NULL PRIMARY KEY,
+      created_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_document_archive_year_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    )`,
+    // Manually archived procurement documents. A linked RFQ/PO/quote keeps only
+    // its source reference; only genuinely uploaded archive files are stored as
+    // attachments here. Metadata holds the type-specific form fields.
+    `CREATE TABLE IF NOT EXISTS archived_documents (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      document_type VARCHAR(60) NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      reference VARCHAR(190) NOT NULL,
+      description TEXT NULL,
+      justification TEXT NULL,
+      department_id INT UNSIGNED NULL,
+      document_date DATE NULL,
+      related_source_key VARCHAR(60) NULL,
+      related_record_id BIGINT UNSIGNED NULL,
+      related_reference VARCHAR(190) NULL,
+      remarks TEXT NULL,
+      metadata JSON NULL,
+      archived_by INT UNSIGNED NOT NULL,
+      status VARCHAR(40) NOT NULL DEFAULT 'Archived',
+      archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_archived_document_type_reference (document_type, reference),
+      CONSTRAINT fk_archived_document_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+      CONSTRAINT fk_archived_document_user FOREIGN KEY (archived_by) REFERENCES users(id) ON DELETE RESTRICT,
+      INDEX idx_archived_document_date (document_date, archived_at),
+      INDEX idx_archived_document_type_date (document_type, document_date),
+      INDEX idx_archived_document_related (related_source_key, related_record_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS archived_document_attachments (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      archived_document_id BIGINT UNSIGNED NOT NULL,
+      uploaded_by INT UNSIGNED NULL,
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(150) NOT NULL,
+      file_size INT UNSIGNED NOT NULL,
+      file_data LONGBLOB NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_archived_attachment_document FOREIGN KEY (archived_document_id) REFERENCES archived_documents(id) ON DELETE CASCADE,
+      CONSTRAINT fk_archived_attachment_user FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_archived_attachment_document (archived_document_id)
+    )`,
     // A share stores references to existing documents, never another copy of
     // their files. Items keep a small snapshot so the recipient still sees what
     // was shared if a source record is later archived or removed.
@@ -1461,7 +1515,9 @@ export async function applySchemaMigrations() {
   const paymentColumns = [
     { table: 'payment_documents', column: 'source_requisition_attachment_id', ddl: 'ALTER TABLE payment_documents ADD COLUMN source_requisition_attachment_id BIGINT UNSIGNED NULL AFTER payment_id' },
     { table: 'petty_cash_payments', column: 'idempotency_key', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN idempotency_key VARCHAR(64) NULL AFTER payment_request_id' },
-    { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' }
+    { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' },
+    { table: 'payment_requests', column: 'bank_name', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_name VARCHAR(150) NULL AFTER payment_method' },
+    { table: 'payment_requests', column: 'bank_transfer_number', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_transfer_number VARCHAR(100) NULL AFTER bank_name' }
   ];
   for (const migration of paymentColumns) {
     if (!(await columnExists(migration.table, migration.column))) await pool.query(migration.ddl);

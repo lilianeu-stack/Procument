@@ -3,7 +3,7 @@ export const accessRolePermissions = {
     'review_procurement_requests', 'read_payments', 'manage_payments', 'read_messages',
     'send_messages', 'read_notifications', 'create_notifications', 'manage_notifications', 'read_audit_logs',
     'manage_invoices', 'manage_requisition_decisions', 'approve_purchase_orders',
-    'read_department_users'
+    'read_department_users', 'read_document_archive'
   ],
   supervisor: [
     'read_department_users', 'read_inventory', 'read_messages', 'send_messages',

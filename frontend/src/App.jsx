@@ -15,7 +15,7 @@ import RequesterRequests from './components/portals/RequesterRequests.jsx';
 import CreatePurchaseRequestModal from './components/portals/CreatePurchaseRequestModal.jsx';
 import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
-import PortalProfileModal from './components/portals/PortalProfileModal.jsx';
+import PortalProfile from './components/portals/PortalProfile.jsx';
 import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
 import DocumentArchivePage from './components/portals/DocumentArchivePage.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
@@ -418,8 +418,6 @@ export default function App() {
           notifications: current.notifications,
           combinedDashboard
         }));
-      } else if (assignedRoles.length === 1 && assignedRoles[0] === 'auditor') {
-        setData((current) => ({ ...initialData, notifications: current.notifications }));
       } else if (portal === 'admin') {
         const may = (page) => canAccessPage(user, page);
         const empty = {
@@ -687,6 +685,7 @@ export default function App() {
       getFinancePaymentRequest: (id) => api(`/payments/finance/requests/${id}`),
       decideFinancePaymentRequest: (id, payload) => post(`/payments/finance/requests/${id}/decision`, payload),
       setPaymentMethod: (id, payload) => post(`/payments/finance/requests/${id}/payment-method`, payload),
+      completeBankTransfer: (id) => post(`/payments/finance/requests/${id}/complete`, {}),
       getPettyCashUsers: () => api('/payments/finance/petty-cash-users'),
       forwardPaymentToPettyCash: (id, assignedUserId) =>
         post(`/payments/finance/requests/${id}/forward`, { assignedUserId }),
@@ -1207,7 +1206,7 @@ export default function App() {
         navigate={navigatePage}
       />;
     } else if (activePage === PROFILE_PAGE) {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+      portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else {
       portalContent = <PaymentWorkspace
         portal={portal}
@@ -1275,7 +1274,7 @@ export default function App() {
         user={displayUser}
       />;
     } else if (activePage === 'Profile') {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+      portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else {
       portalContent = <PortalPlaceholder portal={portal} page={activePage} user={displayUser}
         summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;
@@ -1330,7 +1329,7 @@ export default function App() {
         navigate={navigatePage}
       />;
     } else if (activePage === PROFILE_PAGE) {
-      portalContent = <PortalProfileModal user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} onClose={() => navigatePage(dashboardPage)} />;
+      portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else {
       portalContent = <PortalPlaceholder portal={portal} page={activePage} user={displayUser}
         summary={data.portalSummary} notifications={data.notifications} onNavigate={navigatePage} />;

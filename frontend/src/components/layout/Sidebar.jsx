@@ -14,7 +14,7 @@ import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 const groups = [
   { section: 'WORKSPACE', links: [
-    { name: 'Overview', icon: LayoutDashboard },
+    { name: 'Overview', label: 'Dashboard', icon: LayoutDashboard },
     { name: RECEIVED_REQUESTS_PAGE, icon: Inbox },
     { name: 'RFQs', icon: FileText },
     { name: 'Email Inbox', icon: Mail },
@@ -75,11 +75,11 @@ export default function Sidebar({ user, portal, page, counts = {}, open, collaps
       .map((name) => ({ name, icon: pageIcons[name] || LayoutDashboard }))
   })).filter((group) => group.links.length);
   const isMultiRole = rolesForUser(user).length > 1;
-  // A user with several roles gets the same combined, permission-filtered menu
-  // in every portal shell: one Dashboard entry, one copy of each shared page,
-  // and the same order whichever layout is active.
+  const useRoleNavigation = isMultiRole || rolesForUser(user).includes('auditor');
+  // Multi-role users and permission-driven Auditors get the same permission-
+  // filtered role navigation in every portal shell.
   const knownIcons = new Map(groups.flatMap((group) => group.links.map((link) => [link.name, link.icon])));
-  const navigationGroups = isMultiRole
+  const navigationGroups = useRoleNavigation
     ? roleNavigationGroupsForUser(user)
     : [...groups, ...additionalGroups];
   const hasArchive = navigationGroups.some((group) => group.links.some((link) => link.name === DOCUMENT_ARCHIVE_PAGE));
@@ -111,7 +111,7 @@ export default function Sidebar({ user, portal, page, counts = {}, open, collaps
                 return <button key={name} type="button" onClick={() => { onNavigate(name, undefined, linkPortal || portal); onClose(); }}
                   aria-label={label || name} aria-current={active ? 'page' : undefined} title={collapsed ? (label || name) : undefined}
                   className={`relative flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${collapsed ? 'lg:justify-center lg:px-0' : ''} ${active ? 'bg-reference text-black shadow-sm' : 'text-black hover:bg-hover hover:text-black'}`}>
-                <Icon size={17} strokeWidth={1.8} /><span className={`flex-1 ${collapsed ? 'lg:hidden' : ''}`}>{name}</span>
+                <Icon size={17} strokeWidth={1.8} /><span className={`flex-1 ${collapsed ? 'lg:hidden' : ''}`}>{label || name}</span>
                 <SidebarBadge count={counts[name]} showText={name === 'Email Inbox'} floating={collapsed} />
                 {active && !Number(counts[name]) && <span className={`h-1.5 w-1.5 rounded-full bg-success ${collapsed ? 'lg:hidden' : ''}`} aria-hidden="true" />}
               </button>;

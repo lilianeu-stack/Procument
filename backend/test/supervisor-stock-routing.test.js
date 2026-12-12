@@ -95,6 +95,7 @@ async function submitItems(items, suffix) {
       location: 'QA store',
       justification: `Stock routing verification ${suffix}`,
       budgetCode: `SR-${suffix}`,
+      requestType: 'GOODS',
       items: items.map((item) => ({
         itemName: item.itemName,
         description: 'Stock routing QA line',

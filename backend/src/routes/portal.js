@@ -289,6 +289,7 @@ function requisitionQuery(where = '') {
       r.submitted_at AS submittedAt, r.created_at AS createdAt, r.forwarded_at AS forwardedAt,
       r.forwarded_by_supervisor AS forwardedBySupervisor, fwd.name AS forwardedByName,
       r.requested_destination AS requestedDestination,
+      r.request_type AS requestType,
       r.routing_destination AS routingDestination, r.routing_comments AS routingComments,
       r.routed_by_supervisor AS routedBySupervisor, r.routed_at AS routedAt,
       router.name AS routedByName,
@@ -736,6 +737,13 @@ async function submitRequisition(connection, requisition, req, response = '', at
   const storedDestination = normalizeRouteDestination(requisition.routingDestination);
   const routeDestination = requestedDestination
     || (selfReviewed ? storedDestination : null);
+  const requestType = normalizeRequestType(requisition.requestType);
+  if (!requestType) {
+    throw httpError(400, 'Select Goods or Service as the request type before submitting.');
+  }
+  if (requestType === 'SERVICE' && routeDestination === 'Stock Keeper') {
+    throw httpError(400, 'Service requests must be sent to the Head of Department for approval.');
+  }
 
   await connection.execute(
     `UPDATE requisitions
@@ -755,7 +763,7 @@ async function submitRequisition(connection, requisition, req, response = '', at
       : requisition.status === REQUISITION_STATUS.RETURNED_BY_HOD ? 'resubmitted_after_hod_return' : 'submitted',
     {
       supervisorId: supervisor.id, supervisorName: supervisor.name, response: response || null,
-      destination: routeDestination || null
+      destination: routeDestination || null, requestType
     },
     { previousStatus: requisition.status, newStatus: REQUISITION_STATUS.PENDING });
 
@@ -780,10 +788,22 @@ async function submitRequisition(connection, requisition, req, response = '', at
 }
 
 const ROUTE_DESTINATIONS = ['Stock Keeper', 'Head of Department'];
+const REQUEST_TYPES = ['GOODS', 'SERVICE'];
 
 function normalizeRouteDestination(value) {
   const destination = text(value, 30);
   return ROUTE_DESTINATIONS.includes(destination) ? destination : null;
+}
+
+function normalizeRequestType(value) {
+  const type = text(value, 20).toUpperCase();
+  return REQUEST_TYPES.includes(type) ? type : null;
+}
+
+function destinationForRequestType(type) {
+  if (type === 'GOODS') return 'Procurement';
+  if (type === 'SERVICE') return 'Finance';
+  return null;
 }
 
 // Loads the request fields needed by the routing workflow. Submission uses this
@@ -794,6 +814,7 @@ async function loadRouteRequisition(connection, id) {
     `SELECT r.id, r.reference, r.status, r.department_id AS departmentId,
         r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
         r.supervisor_decision AS supervisorDecision,
+        r.request_type AS requestType,
         r.routing_destination AS routingDestination, r.routed_by_supervisor AS routedBySupervisor,
         r.routed_at AS routedAt, r.forwarded_by_supervisor AS forwardedBySupervisor,
         r.forwarded_at AS forwardedAt, r.title, r.justification, r.required_by AS requiredBy,
@@ -839,6 +860,7 @@ async function routeRequisition(connection, requisition, req, destination, comme
     await recordActivity(connection, requisition.id, req.user.id, 'forwarded_to_hod', {
       destination, reference: requisition.reference, supervisorId: req.user.id,
       supervisorName: req.user.name, department: requisition.departmentName,
+      requestType: normalizeRequestType(requisition.requestType),
       hodId: hod.id, hodName: hod.name, comments: comments || null,
       stockVerification: stockVerification.map((line) => ({
         requisitionItemId: line.requisitionItemId,
@@ -867,6 +889,10 @@ async function routeRequisition(connection, requisition, req, destination, comme
       forwardedToHodBy: req.user.id, hodId: hod.id, hodName: hod.name,
       message: `Request forwarded to ${hod.name}, Head of Department.`
     };
+  }
+
+  if (normalizeRequestType(requisition.requestType) === 'SERVICE') {
+    throw httpError(400, 'Service requests cannot be routed to the Stock Keeper. Send them to the Head of Department for approval and Finance processing.');
   }
 
   const requestItems = await snapshotRoutingStock(connection, requisition.id, departmentId);
@@ -1223,17 +1249,24 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
     const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
     const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
     const requestedDestination = normalizeRouteDestination(req.body.destination);
+    const requestType = normalizeRequestType(req.body.requestType);
     if (action === 'submit' && (!title || !location || !justification)) {
       return res.status(400).json({ message: 'Complete the title, location, and description or purpose before submitting.' });
+    }
+    if (action === 'submit' && !requestType) {
+      return res.status(400).json({ message: 'Select Goods or Service as the request type before submitting.' });
+    }
+    if (action === 'submit' && requestType === 'SERVICE' && requestedDestination === 'Stock Keeper') {
+      return res.status(400).json({ message: 'Service requests must be sent to the Head of Department for approval.' });
     }
     return await transaction(async (connection) => {
       const reqReference = await reference();
       const [result] = await connection.execute(
         `INSERT INTO requisitions
-          (reference, requester_id, department_id, title, location, justification, budget_code, required_by, priority, status, requested_destination)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (reference, requester_id, department_id, title, location, justification, budget_code, required_by, priority, status, requested_destination, request_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [reqReference, req.user.id, department.id, title || null, location || null,
-          justification, budgetCode, requiredBy, priority, REQUISITION_STATUS.DRAFT, requestedDestination]
+          justification, budgetCode, requiredBy, priority, REQUISITION_STATUS.DRAFT, requestedDestination, requestType]
       );
       const requisitionId = Number(result.insertId);
       for (const item of items) {
@@ -1287,6 +1320,7 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
       const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
       const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
       const requestedDestination = normalizeRouteDestination(req.body.destination);
+      const requestType = normalizeRequestType(req.body.requestType);
 
       const [currentRows] = await connection.execute(
         'SELECT id FROM requisition_items WHERE requisition_id = ?',
@@ -1302,10 +1336,11 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
       await connection.execute(
         `UPDATE requisitions
             SET title = ?, location = ?, justification = ?, budget_code = ?,
-              required_by = ?, priority = ?, requested_destination = COALESCE(?, requested_destination)
+              required_by = ?, priority = ?, requested_destination = COALESCE(?, requested_destination),
+              request_type = COALESCE(?, request_type)
           WHERE id = ? AND status = ?`,
         [title || null, location || null, justification, budgetCode, requiredBy, priority,
-          requestedDestination, id, REQUISITION_STATUS.DRAFT]
+          requestedDestination, requestType, id, REQUISITION_STATUS.DRAFT]
       );
 
       const keptIds = [];
@@ -1374,6 +1409,23 @@ router.post('/requester/requisitions/:id/resubmit', allowRoles('requestor', 'sup
       const requisition = await loadRequisition(connection, id, req, 'requestor');
       if (![REQUISITION_STATUS.INFORMATION, REQUISITION_STATUS.RETURNED_BY_HOD].includes(requisition.status)) {
         throw httpError(409, 'This request is not waiting for additional information.');
+      }
+      const requestedType = normalizeRequestType(req.body.requestType);
+      if (requestedType) {
+        const storedType = normalizeRequestType(requisition.requestType);
+        if (storedType && storedType !== requestedType) {
+          throw httpError(409, 'The Goods/Service request type is locked after submission. Ask an Administrator for an authorized correction.');
+        }
+        if (!storedType) {
+          await connection.execute(
+            'UPDATE requisitions SET request_type = ? WHERE id = ? AND request_type IS NULL',
+            [requestedType, id]
+          );
+          requisition.requestType = requestedType;
+          await recordActivity(connection, id, req.user.id, 'request_type_corrected', {
+            requestType: requestedType, reference: requisition.reference
+          }, { previousStatus: requisition.status, newStatus: requisition.status });
+        }
       }
       return { body: await submitRequisition(connection, requisition, req, text(req.body.response, 2000), parseAttachments(req.body.attachments), text(req.body.destination, 30)) };
     }, res, next);
@@ -1802,13 +1854,9 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   const decision = text(req.body.decision, 30);
-  const destination = text(req.body.destination, 30);
   const reason = text(req.body.reason ?? req.body.comments, 2000);
   if (!['Approve', 'Reject', 'Return'].includes(decision)) {
     return res.status(400).json({ message: 'Choose Approve, Reject, or Return for Clarification.' });
-  }
-  if (decision === 'Approve' && !['Procurement', 'Finance'].includes(destination)) {
-    return res.status(400).json({ message: 'HOD approvals must be sent to Procurement or Finance.' });
   }
   if (decision !== 'Approve' && !reason) {
     return res.status(400).json({ message: 'A reason is required when rejecting or returning a request.' });
@@ -1818,6 +1866,7 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
       const [rows] = await connection.execute(
         `SELECT r.id, r.reference, r.title, r.status, r.department_id AS departmentId,
            r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
+           r.request_type AS requestType,
            r.forwarded_to_hod_by AS forwardedToHodBy, r.forwarded_to_hod_at AS forwardedToHodAt,
            r.hod_id AS hodId, r.required_by AS requiredBy, u.name AS requesterName, su.name AS supervisorName,
            d.name AS departmentName, r.justification AS justification, ${REQUISITION_DISPLAY_SQL}
@@ -1842,6 +1891,14 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
         // A second HOD may act only if they are also explicitly responsible for
         // this Department. The original owner is recorded but not locked out of
         // a shared Department.
+      }
+
+      // The saved Goods/Service classification is authoritative. A caller
+      // cannot choose or override the destination in the request body.
+      const requestType = normalizeRequestType(requisition.requestType);
+      const destination = destinationForRequestType(requestType);
+      if (decision === 'Approve' && !destination) {
+        throw httpError(409, 'This request has no Goods or Service classification. Ask the Supervisor to correct it before approval.');
       }
 
       const requesterLink = `#/supervisor/My%20Procurement%20Requests?request=${id}`;
@@ -1895,7 +1952,7 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
           );
         }
         await recordActivity(connection, id, req.user.id, 'hod_approved', {
-          decision, destination, reason: reason || null, reference: requisition.reference,
+          decision, destination, requestType, reason: reason || null, reference: requisition.reference,
           department: requisition.departmentName, requesterName: requisition.requesterName,
           supervisorName: requisition.supervisorName
         }, { previousStatus: requisition.status, newStatus: status });
@@ -1927,7 +1984,8 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
         await recordActivity(connection, id, req.user.id,
           decision === 'Reject' ? 'hod_rejected' : 'returned_by_hod',
           {
-            decision, reason, reference: requisition.reference,
+            decision, reason, requestType: normalizeRequestType(requisition.requestType),
+            reference: requisition.reference,
             department: requisition.departmentName
           }, { previousStatus: requisition.status, newStatus: status });
         const title = decision === 'Reject'

@@ -439,6 +439,9 @@ router.use((req, res, next) => {
   if (['admin', 'procurement'].some((role) => roles.has(role))) return next();
   const isolatedRoles = ['finance', 'approver', 'petty_cash', 'storekeeper', 'supervisor', 'requestor', 'committee', 'auditor'];
   if (!isolatedRoles.some((role) => roles.has(role))) return next();
+  // Auditor access is permission-driven across the Admin workspace. The
+  // permission middleware has already authorized this request when set.
+  if (roles.has('auditor') && req.permissionAuthorized) return next();
 
   const allowed = req.path === '/auth/me'
     || req.path === '/sidebar-counts'
@@ -707,6 +710,7 @@ router.get('/requisitions', async (req, res, next) => {
         r.created_at AS createdAt, r.updated_at AS updatedAt, u.name AS requester, d.name AS department,
         su.name AS supervisorName, r.supervisor_decision AS supervisorDecision,
         r.supervisor_notes AS supervisorNotes,
+      r.request_type AS requestType,
         (SELECT COUNT(*) FROM requisitions rr
            WHERE rr.requester_id = r.requester_id
              AND rr.department_id <=> r.department_id
@@ -841,6 +845,7 @@ function receivedListQuery() {
       r.supervisor_decision AS supervisorDecision,
       r.supervisor_decision_at AS supervisorDecisionAt,
       r.supervisor_notes AS supervisorNotes,
+      r.request_type AS requestType,
       r.department_id AS departmentId, d.name AS department,
       r.requester_id AS requesterId, u.name AS requester, u.email AS requesterEmail, u.phone AS requesterPhone,
       r.supervisor_id AS supervisorId, su.name AS supervisorName,

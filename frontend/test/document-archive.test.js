@@ -5,21 +5,24 @@ import { canAccessPage, DOCUMENT_ARCHIVE_PAGE } from '../src/utils/access.js';
 
 const source = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 
-test('every document-bearing role can open the archive it is authorized for', () => {
+test('every document-bearing role needs the Document Archive permission', () => {
+  const archivePermission = { subject: 'DocumentArchive', action: 'read' };
   const cases = [
-    ['admin', 'users', [{ subject: 'PurchaseOrder', action: 'manage' }]],
-    ['procurement', 'rfqs', [{ subject: 'RFQ', action: 'manage' }]],
-    ['supervisor', 'approvals', [{ subject: 'Requisition', action: 'review' }]],
-    ['requestor', 'requests', [{ subject: 'Requisition', action: 'read', ownUserOnly: true }]],
-    ['approver', 'hod', [{ subject: 'Requisition', action: 'review' }]],
-    ['storekeeper', 'stock', [{ subject: 'Inventory', action: 'read' }]],
-    ['finance', 'finance', [{ subject: 'Payment', action: 'read' }]],
-    ['petty_cash', 'petty', [{ subject: 'Payment', action: 'read' }]],
-    ['committee', 'committee', [{ subject: 'Quotation', action: 'review' }]]
+    ['admin', [{ subject: 'PurchaseOrder', action: 'manage' }, archivePermission]],
+    ['procurement', [{ subject: 'RFQ', action: 'manage' }, archivePermission]],
+    ['supervisor', [{ subject: 'Requisition', action: 'review' }, archivePermission]],
+    ['requestor', [{ subject: 'Requisition', action: 'read', ownUserOnly: true }, archivePermission]],
+    ['approver', [{ subject: 'Requisition', action: 'review' }, archivePermission]],
+    ['storekeeper', [{ subject: 'Inventory', action: 'read' }, archivePermission]],
+    ['finance', [{ subject: 'Payment', action: 'read' }, archivePermission]],
+    ['petty_cash', [{ subject: 'Payment', action: 'read' }, archivePermission]],
+    ['committee', [{ subject: 'Quotation', action: 'review' }, archivePermission]]
   ];
-  for (const [role, _label, permissions] of cases) {
+  for (const [role, permissions] of cases) {
     assert.equal(canAccessPage({ role, roles: [role], permissions }, DOCUMENT_ARCHIVE_PAGE), true,
-      `${role} should reach the archive`);
+      `${role} should reach the archive when granted`);
+    assert.equal(canAccessPage({ role, roles: [role], permissions: permissions.filter((entry) => entry.subject !== 'DocumentArchive') }, DOCUMENT_ARCHIVE_PAGE), false,
+      `${role} must not reach the archive without the independent permission`);
   }
 });
 
@@ -29,7 +32,7 @@ test('Document Archive is available from every staff portal', async () => {
   for (const list of ['STOCKKEEPER_PAGES', 'SUPERVISOR_PAGES', 'FINANCE_PAGES', 'HOD_PAGES', 'PETTY_CASH_PAGES', 'PROCUREMENT_PAGES']) {
     assert.match(access, new RegExp(`${list} = \\[[\\s\\S]*?DOCUMENT_ARCHIVE_PAGE`), `${list} must include the archive`);
   }
-  assert.match(access, /\[DOCUMENT_ARCHIVE_PAGE\]: \[/);
+  assert.match(access, /\[DOCUMENT_ARCHIVE_PAGE\]: \[\['read', 'DocumentArchive'\]\]/);
 });
 
 test('Document Archive navigation is appended once and opens the archive page', () => {
@@ -53,7 +56,7 @@ test('Document Archive lists documents with search, filters and official actions
     assert.ok(page.includes(action), `missing archive action: ${action}`);
   }
   assert.match(page, /\/documents\/archive\/years/);
-  assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/documents/);
+  assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/days\/\$\{selectedDay\}\/documents/);
   assert.match(page, /filters\.category/);
   assert.match(page, /filters\.department/);
   assert.match(page, /filters\.createdBy/);
@@ -62,9 +65,9 @@ test('Document Archive lists documents with search, filters and official actions
   assert.match(page, /<RecordDocument document=\{detail\.official\}/);
 });
 
-test('Finance can combine individual, month and year selections without duplicates', () => {
+test('Finance can combine individual, day, month and year selections without duplicates', () => {
   const page = source('../src/components/portals/DocumentArchivePage.jsx');
-  for (const label of ['Select All in Month', 'Select All in Year', 'Clear Selection', 'Share Selected Documents']) {
+  for (const label of ['Select All in Day', 'Select All in Month', 'Select All in Year', 'Clear Selection', 'Share Selected Documents']) {
     assert.ok(page.includes(label), `missing selection label: ${label}`);
   }
   assert.match(page, /useState\(\(\) => new Map\(\)\)/);
@@ -75,8 +78,32 @@ test('Finance can combine individual, month and year selections without duplicat
   assert.match(page, /function removeYear\(/);
   assert.match(page, /\/documents\/archive\/years\/\$\{entry\.year\}\/months\/\$\{entry\.month\}\/selection/);
   assert.match(page, /\/documents\/archive\/years\/\$\{year\}\/selection/);
+  assert.match(page, /\/days\/\$\{entry\.day\}\/selection/);
   assert.match(page, /Select Document \$\{row\.reference \|\| row\.recordId\}/);
   assert.match(page, /Select All on This Page/);
+});
+
+test('archive navigates Year to Month to Day and only renders available periods', () => {
+  const page = source('../src/components/portals/DocumentArchivePage.jsx');
+  assert.match(page, /function DayCard\(/);
+  assert.match(page, /function openDay\(day\)/);
+  assert.match(page, /\/months\/\$\{selectedMonth\}\/days/);
+  assert.match(page, /No months available/);
+  assert.match(page, /No days available/);
+  assert.match(page, /Months appear only when documents exist/);
+  assert.match(page, /Days appear only when documents exist/);
+  assert.match(page, /All days of \{periodLabel\(selectedYear, monthName\)\}/);
+});
+
+test('only Admin can create or delete archive years', () => {
+  const page = source('../src/components/portals/DocumentArchivePage.jsx');
+  assert.match(page, /rolesForUser\(user\)\.includes\('admin'\)/);
+  assert.match(page, /Create Year/);
+  assert.match(page, /Delete Year/);
+  assert.match(page, /method: 'POST', body: JSON\.stringify\(\{ year \}\)/);
+  assert.match(page, /method: 'DELETE'/);
+  assert.match(page, /Confirm Delete/);
+  assert.match(page, /Archived documents are never deleted by this action/);
 });
 
 test('document sharing requires recipient review and backend confirmation', () => {
@@ -96,4 +123,3 @@ test('document sharing requires recipient review and backend confirmation', () =
   assert.match(inbox, /Authorized/);
   assert.match(inbox, /Restricted/);
 });
-

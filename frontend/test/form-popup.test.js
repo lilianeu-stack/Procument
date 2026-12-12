@@ -21,22 +21,21 @@ test('requester form opens as a popup instead of a full page', () => {
   assert.match(form, /\{!inModal && <button/);
 });
 
-test('profile forms open as popups in every portal', () => {
+test('profile renders as a normal page (not a popup) in every portal', () => {
   const app = read('../src/App.jsx');
   const pageContent = read('../src/pages/PageContent.jsx');
-  const modal = read('../src/components/portals/PortalProfileModal.jsx');
   const form = read('../src/components/portals/PortalProfile.jsx');
 
-  assert.match(modal, /<Modal title="My profile" size="xl" onClose=\{onClose\}>/);
-  assert.match(modal, /<PortalProfile[\s\S]*inModal/);
   assert.match(form, /inModal = false/);
   assert.match(form, /\{!inModal && <PageHeader/);
 
-  assert.equal((app.match(/<PortalProfileModal/g) || []).length, 3);
-  assert.doesNotMatch(app, /<PortalProfile /);
-  assert.match(pageContent, /import PortalProfileModal from/);
-  assert.match(pageContent, /<PortalProfileModal[\s\S]*onClose=\{\(\) => navigate\('Overview'\)\}/);
-  assert.doesNotMatch(pageContent, /<PortalProfile\s/);
+  // No modal wrapper; profile is rendered directly as page content.
+  assert.doesNotMatch(app, /PortalProfileModal/);
+  assert.doesNotMatch(pageContent, /PortalProfileModal/);
+  assert.match(app, /import PortalProfile from '\.\/components\/portals\/PortalProfile\.jsx'/);
+  assert.match(pageContent, /import PortalProfile from '\.\.\/components\/portals\/PortalProfile\.jsx'/);
+  assert.equal((app.match(/<PortalProfile /g) || []).length, 3);
+  assert.match(pageContent, /<PortalProfile[\s\S]*onUpdated=\{actions\.onProfileUpdated\}/);
 });
 
 test('message composers open as popups instead of inline forms', () => {

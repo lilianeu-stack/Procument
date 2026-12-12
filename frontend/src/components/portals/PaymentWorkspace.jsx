@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, Wallet, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
+import { destinationForRequestType, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
 import { canAccessPage } from '../../utils/access.js';
-import { EmptyState, ErrorState, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
+import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
+import { EmptyState, ErrorState, KeyValue, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
 
 const PORTAL_LABELS = {
   finance: 'Finance',
@@ -38,7 +40,7 @@ function Panel({ title, children, action }) {
       <h2 className="text-sm font-extrabold text-black">{title}</h2>
       {action}
     </header>
-    <div className="p-5">{children}</div>
+    <div className="space-y-6 p-5">{children}</div>
   </section>;
 }
 
@@ -51,13 +53,12 @@ function Detail({ title, onBack, children }) {
   </div>;
 }
 
-function InfoGrid({ values }) {
-  return <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+// Plain label/value pairs, matching the profile "Personal information" layout:
+// no boxes, borders, colours or backgrounds around the values.
+function FormGrid({ values }) {
+  return <dl className="grid gap-5 sm:grid-cols-2">
     {values.filter((item) => item.value !== undefined && item.value !== null && item.value !== '').map((item) =>
-      <div key={item.label} className="rounded-xl border border-brand bg-white p-3">
-        <dt className="text-[10px] font-extrabold uppercase tracking-wide text-black">{item.label}</dt>
-        <dd className="mt-1 break-words text-sm font-semibold text-black">{item.value}</dd>
-      </div>
+      <KeyValue key={item.label} label={item.label}>{item.value}</KeyValue>
     )}
   </dl>;
 }
@@ -104,9 +105,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [reason, setReason] = useState('');
+  const [financeStep, setFinanceStep] = useState('review');
   const [amount, setAmount] = useState('');
   const [recipient, setRecipient] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('Petty Cash');
+  const [bankName, setBankName] = useState('');
+  const [bankTransferNumber, setBankTransferNumber] = useState('');
   const [pettyCashUsers, setPettyCashUsers] = useState([]);
   const [assignedUserId, setAssignedUserId] = useState('');
   const [paymentDate, setPaymentDate] = useState(localDate());
@@ -169,17 +173,19 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       setAssignedUserId('');
       return;
     }
+    if (financeStep !== 'payment') return;
     let active = true;
     portalApi.getPettyCashUsers()
       .then((response) => {
         if (!active) return;
         const users = response.users || [];
         setPettyCashUsers(users);
-        if (!assignedUserId && users.length) setAssignedUserId(String(users[0].id));
+        setAssignedUserId((current) => current || (users.length ? String(users[0].id) : ''));
       })
       .catch((exception) => { if (active) setError(exception.message || 'Petty Cash officers could not be loaded.'); });
     return () => { active = false; };
-  }, [assignedUserId, detail?.status, detailKind, portalApi]);
+  // Re-run when Finance reaches the payment step so the officer list loads.
+  }, [detail?.id, detail?.status, detailKind, financeStep, portalApi]);
 
   async function openFinanceRequest(requestId) {
     setLoadingDetail(true); setError('');
@@ -187,6 +193,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getFinancePaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('finance');
+      const approved = response.request.status === 'Finance Approved';
+      const bankRecorded = approved && response.request.paymentMethod === 'Bank Transfer' && Boolean(response.request.bankTransferNumber);
+      setFinanceStep(bankRecorded ? 'bank-review' : approved ? 'next' : 'review');
+      setPaymentMethod(response.request.paymentMethod || 'Petty Cash');
+      setBankName(response.request.bankName || '');
+      setBankTransferNumber(response.request.bankTransferNumber || '');
+      setPettyCashUsers([]);
+      setAssignedUserId('');
       const currentAmount = Number(response.request.amount || 0);
       setAmount(currentAmount > 0 ? currentAmount.toFixed(2) : '');
     } catch (exception) { setError(exception.message || 'Payment request could not be opened.'); }
@@ -227,7 +241,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     finally { setLoadingDetail(false); }
   }
 
-  async function runAction(action, callback) {
+  async function runAction(action, callback, financeStepAfterReload = null) {
     setBusy(true); setError('');
     try {
       await callback();
@@ -236,6 +250,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       else if (detailKind === 'hod-requisition') await openHodRequisition(detail.id);
       else if (detailKind === 'hod-payment') await openHodPaymentRequest(detail.id);
       else if (detailKind === 'petty') await openInstruction(detail.id);
+      if (detailKind === 'finance' && financeStepAfterReload) setFinanceStep(financeStepAfterReload);
       if (action) setRows((current) => current.map((row) => row.id === detail.id ? { ...row, status: action } : row));
     } catch (exception) {
       setError(exception.message || 'The payment workflow action failed.');
@@ -343,31 +358,19 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     // Cards and quick actions only lead to pages the user's permissions open.
     const visibleCards = cards.filter(([, , , target]) => canAccessPage(user, target));
     const workQueuePage = finance ? 'Payment Requests' : hod ? 'Requests from Supervisors' : 'Instructions';
+    // Cards only above: the welcome/hero block was removed. The quick-action
+    // links stay, placed below the cards.
     return <div className="space-y-6">
-      <section className="rounded-2xl border border-brand bg-white p-6 text-black">
-        <div className="flex items-start gap-4">
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl border border-reference/25 bg-reference/10"><Wallet size={23} /></span>
-          <div>
-            <div className="text-[10px] font-extrabold uppercase tracking-[.14em]">{PORTAL_LABELS[portal]} Portal</div>
-            <h2 className="display-font mt-2 text-2xl font-extrabold">Welcome, {user?.name?.split(' ')[0] || 'there'}</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6">
-              {finance ? 'Review authorized Department payment requests, record a decision, then route approved payments to Petty Cash.' :
-                hod ? 'Review Department requests for Procurement and follow existing Finance payments.' :
-                  'Accept authorized payment instructions, record actual disbursements, and retain payment proof.'}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {canAccessPage(user, workQueuePage) && <button type="button" onClick={() => navigate(workQueuePage)} className={primaryButtonClass()}>
-                Open work queue <ArrowRight size={14} />
-              </button>}
-              {canAccessPage(user, 'Messages') && <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
-                <MessageSquare size={14} /> Messages
-              </button>}
-            </div>
-          </div>
-        </div>
-      </section>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {visibleCards.map(([label, value, note, target]) => <Stat key={label} label={label} value={value} note={note} onClick={() => navigate(target)} />)}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {canAccessPage(user, workQueuePage) && <button type="button" onClick={() => navigate(workQueuePage)} className={primaryButtonClass()}>
+          Open work queue <ArrowRight size={14} />
+        </button>}
+        {canAccessPage(user, 'Messages') && <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
+          <MessageSquare size={14} /> Messages
+        </button>}
       </div>
       {error && <ErrorState message={error} />}
     </div>;
@@ -475,7 +478,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const isPettyInstructionQueue = portal === 'petty-cash' && page === 'Instructions';
   const queueTitle = portal === 'finance' ? 'Finance payment requests'
     : portal === 'hod' ? (isHodDepartmentQueue ? 'Requests from Supervisors' : 'Department payment requests')
-      : 'Petty Cash instructions';
+      : 'Requests from Finance';
   const listRows = filteredRows;
   if (!detail && !loadingDetail && ['Payment Requests', 'Requests from Supervisors', 'Instructions'].includes(page)) {
     return <Panel title={queueTitle}>
@@ -490,10 +493,10 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       </div>
       {error && <ErrorState message={error} />}
       {!listRows.length ? <EmptyState title="No records found" description="Requests routed to your role will appear here." /> :
-        <TableScroll minWidth={isPettyInstructionQueue ? 1500 : 900}><table className="w-full text-left text-xs">
+        <TableScroll minWidth={isPettyInstructionQueue ? 1100 : 900}><table className="w-full text-left text-xs">
           <thead className="border-b border-subtle text-[10px] uppercase"><tr>
             {(isPettyInstructionQueue
-              ? ['Instruction reference', 'Original request', 'Document title', 'Department', 'Requested by', 'Recipient', 'Purpose', 'Amount', 'Received', 'Required by', 'Finance officer', 'Status', 'Action']
+              ? ['Original request', 'Document title', 'Department', 'Amount', 'Received', 'Required by', 'Sent by', 'Status', 'Action']
               : isHodDepartmentQueue
               ? ['Request', 'Requester', 'Department', 'Submitted', 'Status', 'Action']
               : ['Reference', 'Original request', 'Department', 'Recipient', 'Status', 'Action']).map((head) => <th key={head} className="px-3 py-3">{head}</th>)}
@@ -501,27 +504,23 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           <tbody className="divide-y divide-subtle">
             {listRows.map((item) => <tr key={item.id}>
               {isPettyInstructionQueue ? <>
-                <td className="px-3 py-3 font-bold">{item.instructionReference}</td>
-                <td className="px-3 py-3">{item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
+                <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
                 <td className="px-3 py-3">{item.title || '—'}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
-                <td className="px-3 py-3">{item.requesterName || '—'}</td>
-                <td className="px-3 py-3">{item.recipientName || '—'}</td>
-                <td className="max-w-56 px-3 py-3">{item.purpose || '—'}</td>
                 <td className="px-3 py-3">{currency(item.amount, item.currency)}</td>
                 <td className="px-3 py-3">{dateLabel(item.forwardedAt || item.receivedAt)}</td>
                 <td className="px-3 py-3">{dateLabel(item.requiredPaymentDate)}</td>
                 <td className="px-3 py-3">{item.financeName || '—'}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.instructionStatus} /></td>
               </> : isHodDepartmentQueue ? <>
-                <td className="px-3 py-3 font-bold">{item.reference}</td>
+                <td className="px-3 py-3 font-bold">{requisitionDisplayReference(item)}</td>
                 <td className="px-3 py-3">{item.requester || item.requesterName || '—'}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{dateLabel(item.submittedAt || item.createdAt)}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
               </> : <>
                 <td className="px-3 py-3 font-bold">{isHodDepartmentQueue ? item.reference : item.instructionReference || item.reference}</td>
-                <td className="px-3 py-3">{isHodDepartmentQueue ? item.requester : item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
+                <td className="px-3 py-3">{isHodDepartmentQueue ? item.requester : item.requisitionDisplayReference || item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{item.recipientName || item.requester || '—'}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status || item.instructionStatus} /></td>
@@ -546,14 +545,22 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const backPage = detailKind === 'hod-requisition' ? 'Requests from Supervisors'
     : detailKind === 'petty' && page !== 'Instructions' ? page
       : detailKind === 'petty' ? 'Instructions' : 'Payment Requests';
-  const heading = detailKind === 'finance' ? `Payment request ${detail.reference}`
+  // Department requests show the HHR/<department>/<MM>/<YY>/<0001> reference;
+  // the stored PR-... value still drives lookups and links.
+  const requestReference = detailKind === 'hod-requisition'
+    ? requisitionDisplayReference(detail)
+    : detail.requisitionDisplayReference || detail.originalDocumentRef || detail.requisitionReference || detail.reference;
+  // Finance reviews the official document itself, with the decision actions
+  // directly beneath it, instead of the field-by-field summary.
+  const heading =detailKind === 'finance' ? `Payment request ${detail.reference}`
     : detailKind === 'hod-payment' ? `Payment request ${detail.reference}`
-      : detailKind === 'hod-requisition' ? `Department request ${detail.reference}`
+      : detailKind === 'hod-requisition' ? `Department request ${requestReference}`
         : `Petty Cash instruction ${detail.instructionReference}`;
   const openMessages = () => navigate('Messages', {
     referenceType: detailKind === 'hod-requisition' ? 'requisition' : 'payment_request',
     referenceId: detailKind === 'petty' ? detail.paymentRequestId : detail.id,
-    referenceLabel: detailKind === 'petty' ? detail.instructionReference : detail.reference
+    referenceLabel: detailKind === 'petty' ? detail.instructionReference
+      : detailKind === 'hod-requisition' ? requestReference : detail.reference
   });
   const paymentDocuments = detail.documents || [];
   const sourceDocuments = detail.sourceDocuments || detail.attachments || [];
@@ -562,13 +569,15 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const remaining = Math.max(0, authorized - paid);
   const isPartial = detail.instructionStatus === 'Partially Paid'
     || detail.paymentStatus === 'Partially Paid' || detail.status === 'Partially Paid';
+  const hodRequestType = normalizeRequestType(detail.requestType);
+  const hodDestination = destinationForRequestType(hodRequestType);
   const officialReference = detailKind === 'petty'
     ? detail.instructionReference : detail.reference;
   const officialDocument = buildRecordDocument({
     type: detailKind === 'petty' ? 'pettyCash' : 'payment',
     record: {
       reference: officialReference,
-      displayReference: detail.originalDocumentRef || detail.requisitionReference || detail.reference,
+      displayReference: requestReference,
       date: detail.forwardedAt || detail.receivedAt || detail.createdAt,
       department: detail.department || detail.departmentName,
       status: detail.instructionStatus || detail.status || detail.paymentStatus,
@@ -579,11 +588,16 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     extra: {
       subtitle: detail.title || detail.requisitionTitle,
       fields: [
-        { label: 'Original request', value: detail.originalDocumentRef || detail.requisitionReference || detail.reference },
+        { label: 'Original request', value: requestReference },
         { label: 'Document title', value: detail.title || detail.requisitionTitle },
         { label: 'Department', value: detail.department || detail.departmentName },
         { label: 'Requested by', value: detail.requesterName || detail.requester },
         { label: 'Recipient', value: detail.recipientName },
+        { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
+        { label: 'HOD decision', value: detail.hodDecision },
+        { label: 'HOD decision date', value: dateLabel(detail.hodDecisionAt) },
+        { label: 'HOD reviewer', value: detail.hodName },
+        { label: 'HOD comments', value: detail.hodComments || detail.hodRejectionReason, wide: true },
         { label: 'Finance officer', value: detail.financeName },
         { label: 'Payment method', value: detail.paymentMethod },
         { label: 'Purpose', value: detail.purpose || detail.justification, wide: true },
@@ -612,21 +626,28 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     {isPartial && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">
       Partial payment recorded
     </div>}
-    <InfoGrid values={[
-      { label: 'Original request', value: detail.originalDocumentRef || detail.requisitionReference || detail.reference },
-      { label: 'Document title', value: detail.title || detail.requisitionTitle },
-      { label: 'Department', value: detail.department || detail.departmentName },
-      { label: 'Requested by', value: detail.requesterName || detail.requester },
-      { label: 'Recipient', value: detail.recipientName },
-      { label: 'Status', value: <StatusBadge value={detail.status || detail.paymentStatus || detail.instructionStatus} /> },
-      { label: 'Purpose', value: detail.purpose || detail.justification },
-      { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
-      { label: 'Finance officer', value: detail.financeName },
-      { label: 'Payment method', value: detail.paymentMethod }
-    ]} />
+    <div className="grid gap-8 lg:grid-cols-2">
+    <section>
+      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Request details</h3>
+      <FormGrid values={[
+        { label: 'Original request', value: requestReference },
+        { label: 'Document title', value: detail.title || detail.requisitionTitle },
+        { label: 'Department', value: detail.department || detail.departmentName },
+        { label: 'Requested by', value: detail.requesterName || detail.requester },
+        { label: 'Recipient', value: detail.recipientName },
+        { label: 'Status', value: <StatusBadge value={detail.status || detail.paymentStatus || detail.instructionStatus} /> },
+        { label: 'Purpose', value: detail.purpose || detail.justification },
+        { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
+        { label: 'Finance officer', value: detail.financeName },
+        ...(detailKind === 'hod-requisition' ? [
+          { label: 'Request Type', value: requestTypeLabel(detail.requestType) },
+          { label: 'Recommended destination', value: hodDestination || 'No classification' }
+        ] : [])
+      ]} />
+    </section>
     {['finance', 'hod-payment', 'petty'].includes(detailKind) && <section>
-      <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Approval and routing details</h3>
-      <InfoGrid values={[
+      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Approval and routing details</h3>
+      <FormGrid values={[
         { label: 'HOD decision', value: detail.hodDecision },
         { label: 'HOD decision date', value: dateLabel(detail.hodDecisionAt) },
         { label: 'HOD reviewer', value: detail.hodName },
@@ -636,22 +657,22 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         { label: 'Finance reviewer', value: detail.financeName },
         { label: 'Finance comments', value: detail.financeReason || detail.financeNotes },
         { label: 'Forwarded to Petty Cash by', value: detail.forwardedByName },
-        { label: 'Instruction received', value: dateLabel(detail.forwardedAt || detail.forwardedToPettyCashAt) }
+        { label: 'Instruction received', value: dateLabel(detail.forwardedAt || detail.forwardedToPettyCashAt) },
+        { label: 'Payment method', value: detail.paymentMethod },
+        { label: 'Bank name', value: detail.bankName },
+        { label: 'Bank transfer number', value: detail.bankTransferNumber }
       ]} />
     </section>}
-    <div className="flex flex-wrap gap-2">
-      <button type="button" onClick={() => setOfficialOpen(true)} className={secondaryButtonClass()}><FileText size={14} /> View official document</button>
-      <button type="button" onClick={openMessages} className={secondaryButtonClass()}><MessageSquare size={14} /> Discuss this payment</button>
-      {detailKind === 'finance' && detail.requisitionId && <button type="button" onClick={() => navigate('All Documents')} className={secondaryButtonClass()}><FileText size={14} /> All Documents</button>}
     </div>
 
     {detail.items?.length > 0 && <section>
-      <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Requested items</h3>
-      <TableScroll minWidth={600}><table className="w-full text-left text-xs">
-        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Item', 'Description', 'Quantity', 'Unit'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
-        <tbody className="divide-y divide-subtle">{detail.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
-          <td className="px-3 py-2 font-semibold">{item.itemName}</td><td className="px-3 py-2">{item.description || '—'}</td>
-          <td className="px-3 py-2">{item.quantity}</td><td className="px-3 py-2">{item.unit}</td>
+      <h3 className="mb-3 mt-2 text-xs font-extrabold uppercase tracking-wide">Requested items</h3>
+      <TableScroll minWidth={600}><table className="w-full border-collapse border border-brand text-left text-xs">
+        <thead className="text-[10px] uppercase"><tr>{['#', 'Item', 'Description', 'Quantity', 'Unit'].map((head) => <th key={head} className="border border-brand px-3 py-2 font-extrabold">{head}</th>)}</tr></thead>
+        <tbody>{detail.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+          <td className="border border-brand px-3 py-2">{index + 1}</td>
+          <td className="border border-brand px-3 py-2 font-semibold">{item.itemName}</td><td className="border border-brand px-3 py-2">{item.description || '—'}</td>
+          <td className="border border-brand px-3 py-2">{item.quantity}</td><td className="border border-brand px-3 py-2">{item.unit}</td>
         </tr>)}</tbody>
       </table></TableScroll>
     </section>}
@@ -663,9 +684,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           busy={loadingDocumentId === `source-${file.id}`} onView={openDocumentPreview} onDownload={downloadFile} />)}
       </ul>
     </section>}
-    {detailKind === 'petty' && !sourceDocuments.length && <p role="status" className="rounded-lg border border-brand bg-white p-3 text-xs text-black">
-      No original requisition files were attached to this instruction.
-    </p>}
     {paymentDocuments.length > 0 && <section>
       <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Supporting documents and payment proof</h3>
       <ul className="space-y-2">
@@ -676,58 +694,102 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
     {detailKind === 'finance' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Finance review</h3>
-      {['Pending Finance Review', 'Returned for Clarification'].includes(detail.status) ? <>
+      {['Pending Finance Review', 'Returned for Clarification'].includes(detail.status) && financeStep === 'review' ? <>
         <label className="block text-xs font-bold">Payment amount (required for Finance review)
           <input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" placeholder="0.00" />
         </label>
-        <label className="block text-xs font-bold">Decision note (required for rejection or clarification)
+        <label className="block text-xs font-bold">Finance comment (required for every decision)
           <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={3000} />
         </label>
         <div className="flex flex-wrap gap-2">
-          <button disabled={busy || !amount.trim() || !Number.isFinite(Number(amount)) || Number(amount) <= 0} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason, amount }))} className={primaryButtonClass()}>Approve</button>
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Finance Rejected', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Rejected', reason }))} className={secondaryButtonClass()}>Reject</button>
-          <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Returned for Clarification', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Returned for Clarification', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
+          <button disabled={busy || !reason.trim() || !amount.trim() || !Number.isFinite(Number(amount)) || Number(amount) <= 0} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason, amount }))} className={primaryButtonClass()}>Approve</button>
+          <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Returned for Clarification', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Returned for Clarification', reason }))} className={secondaryButtonClass()}>Request more information</button>
         </div>
-      </> : <p className="text-xs text-black">Finance decision: {detail.financeDecision || detail.status}. {detail.financeReason}</p>}
-      {detail.status === 'Finance Approved' && <>
+      </> : detail.status === 'Finance Approved' && financeStep === 'next' ? <>
+        <p className="text-xs text-black">Finance approved this request. Continue to choose the payment method and assign it to Petty Cash.</p>
+        <button type="button" onClick={() => setFinanceStep('payment')} className={primaryButtonClass()}>Next</button>
+      </> : detail.status === 'Finance Approved' && financeStep === 'payment' ? <>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold">Payment method
             <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)} className="field mt-1 w-full bg-white">
-              <option>Petty Cash</option><option disabled>Bank transfer (not enabled)</option>
+              <option>Petty Cash</option><option>Bank Transfer</option>
             </select>
           </label>
-          <label className="text-xs font-bold">Assign Petty Cash officer
+          {paymentMethod === 'Petty Cash' ? <label className="text-xs font-bold">Assign Petty Cash officer
             <select value={assignedUserId} onChange={(event) => setAssignedUserId(event.target.value)} className="field mt-1 w-full bg-white">
-              <option value="">Select an active officer</option>
-              {pettyCashUsers.map((officer) => <option key={officer.id} value={officer.id}>{officer.name}</option>)}
+              <option value="">{pettyCashUsers.length ? 'Select an active officer' : 'No active Petty Cash officer found'}</option>
+              {pettyCashUsers.map((officer) => <option key={officer.id} value={officer.id}>{officer.name}{officer.email ? ` · ${officer.email}` : ''}</option>)}
             </select>
-          </label>
-          <div className="flex flex-wrap items-end gap-2">
-            <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.setPaymentMethod(detail.id, { method: paymentMethod }))} className={secondaryButtonClass()}>Save method</button>
-          </div>
+          </label> : <>
+            <label className="text-xs font-bold">Bank name
+              <input value={bankName} onChange={(event) => setBankName(event.target.value)} maxLength={150} className="field mt-1 w-full bg-white" placeholder="e.g. Bank of Kigali" />
+            </label>
+            <label className="text-xs font-bold">Bank transfer number
+              <input value={bankTransferNumber} onChange={(event) => setBankTransferNumber(event.target.value)} maxLength={100} className="field mt-1 w-full bg-white" placeholder="Transfer or transaction reference" />
+            </label>
+          </>}
         </div>
-        <p className="text-[11px] text-black">Approval does not mark the request as paid. Petty Cash must accept, disburse, and save proof before completion.</p>
-      </>}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          disabled={busy || detail.status !== 'Finance Approved' || detail.paymentMethod !== 'Petty Cash' || !assignedUserId}
-          type="button"
-          onClick={() => runAction('Pending Petty Cash Acceptance', () => portalApi.forwardPaymentToPettyCash(detail.id, assignedUserId))}
-          className={primaryButtonClass()}
-        >Send to Petty Cash</button>
-        {detail.status !== 'Finance Approved' && <p className="text-[11px] text-black">Available after Finance approval.</p>}
-        {detail.status === 'Finance Approved' && (detail.paymentMethod !== 'Petty Cash' || !assignedUserId) && <p className="text-[11px] text-black">Select Petty Cash and assign an active officer to enable sending.</p>}
-      </div>
+        {paymentMethod === 'Petty Cash'
+          ? <p className="text-[11px] text-black">Approval does not mark the request as paid. Petty Cash must accept, disburse, and save proof before completion.</p>
+          : <p className="text-[11px] text-black">Recording saves the bank transfer details. You then review them and complete the request.</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setFinanceStep('next')} className={secondaryButtonClass()}>Back</button>
+          {paymentMethod === 'Petty Cash' ? <button
+            disabled={busy || paymentMethod !== 'Petty Cash' || !assignedUserId}
+            type="button"
+            onClick={() => runAction('Pending Petty Cash Acceptance', async () => {
+              await portalApi.setPaymentMethod(detail.id, { method: paymentMethod });
+              await portalApi.forwardPaymentToPettyCash(detail.id, assignedUserId);
+            })}
+            className={primaryButtonClass()}
+          >Send to Petty Cash</button> : <button
+            disabled={busy || !bankName.trim() || !bankTransferNumber.trim()}
+            type="button"
+            onClick={() => runAction('', () => portalApi.setPaymentMethod(detail.id, {
+              method: 'Bank Transfer', bankName: bankName.trim(), bankTransferNumber: bankTransferNumber.trim()
+            }))}
+            className={primaryButtonClass()}
+          >Record bank transfer</button>}
+        </div>
+      </> : detail.status === 'Finance Approved' && financeStep === 'bank-review' ? <>
+        <p className="text-xs text-black">Bank transfer recorded. Check the details below, then complete the request.</p>
+        <FormGrid values={[
+          { label: 'Payment method', value: detail.paymentMethod },
+          { label: 'Bank name', value: detail.bankName },
+          { label: 'Bank transfer number', value: detail.bankTransferNumber },
+          { label: 'Amount', value: currency(detail.amount, detail.currency) },
+          { label: 'Recorded on', value: dateLabel(detail.paymentMethodSelectedAt) },
+          { label: 'Recorded by', value: detail.paymentMethodSelectedByName || user?.name }
+        ]} />
+        <p className="text-[11px] text-black">Completing marks this request as paid in full and notifies the requester, Supervisor and Head of Department.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setFinanceStep('payment')} className={secondaryButtonClass()}>Edit details</button>
+          <button disabled={busy} type="button" onClick={() => runAction('Payment Completed', () => portalApi.completeBankTransfer(detail.id))} className={primaryButtonClass()}>Complete the request</button>
+        </div>
+      </> : <p className="text-xs text-black">Finance decision: {detail.financeDecision || detail.status}. {detail.financeReason}</p>}
     </section>}
 
     {detailKind === 'hod-requisition' && ['Forwarded to Head of Department', 'Pending HOD Review'].includes(detail.status) && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Head of Department decision</h3>
+      <dl className="grid gap-3 text-xs sm:grid-cols-2">
+        <div><dt className="font-bold text-black">Request Type</dt><dd className="mt-1">{requestTypeLabel(detail.requestType)}</dd></div>
+        <div><dt className="font-bold text-black">Recommended Destination</dt><dd className="mt-1 font-extrabold">{hodDestination || 'No classification'}</dd></div>
+      </dl>
+      <p className="border border-brand bg-white px-3 py-2 text-[11px] leading-5 text-black">
+        {hodDestination
+          ? `${requestTypeLabel(detail.requestType)} requests are routed automatically to ${hodDestination} after approval.`
+          : 'This request has no Goods or Service classification. Ask the Supervisor to correct it before approval.'}
+      </p>
       <label className="block text-xs font-bold">Decision note
         <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={2000} />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Procurement', reason }))} className={primaryButtonClass()}>Approve to Procurement</button>
-        <button disabled={busy} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', destination: 'Finance', reason }))} className={primaryButtonClass()}>Send to Finance</button>
+        <button disabled={busy || !hodDestination} type="button"
+          onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', reason }))}
+          className={primaryButtonClass('disabled:opacity-40')}>
+          Approve and send to {hodDestination || 'destination'}
+        </button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Reject', reason }))} className={secondaryButtonClass()}>Reject</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Return', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
       </div>
@@ -735,25 +797,27 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
     {detailKind === 'petty' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
       <h3 className="text-sm font-extrabold">Petty Cash action</h3>
+      {detail.instructionStatus === 'Pending' && <label className="block text-xs font-bold">Comment to Finance (required for every action)
+        <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} maxLength={3000} className="field mt-1 w-full bg-white" placeholder="Explain your decision. Finance receives this comment as a notification." />
+      </label>}
       {detail.instructionStatus === 'Pending' && <div className="flex flex-wrap gap-2">
-        <button disabled={busy} type="button" onClick={() => runAction('Accepted', () => portalApi.actOnPettyCashInstruction(detail.id, { action: 'Accept' }))} className={primaryButtonClass()}>Accept instruction</button>
+        <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('In Progress', async () => {
+          // Accepting moves straight into payment: no separate "Start payment" step.
+          await portalApi.actOnPettyCashInstruction(detail.id, { action: 'Accept', reason });
+          await portalApi.actOnPettyCashInstruction(detail.id, { action: 'Start Payment' });
+        })} className={primaryButtonClass()}>Accept request</button>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Rejected', () => portalApi.actOnPettyCashInstruction(detail.id, { action: 'Reject', reason }))} className={secondaryButtonClass()}>Reject</button>
-      </div>}
-      {['Pending', 'Accepted'].includes(detail.instructionStatus) && <div className="flex flex-wrap items-end gap-2">
-        <label className="min-w-[220px] flex-1 text-xs font-bold">Message to Finance
-          <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={3000} className="field mt-1 w-full bg-white" />
-          <span className="mt-1 block font-normal">This message is saved in the Messages thread linked to {detail.instructionReference}.</span>
-        </label>
         <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Clarification Requested', () => portalApi.actOnPettyCashInstruction(detail.id, { action: 'Clarification', reason }))} className={secondaryButtonClass()}>Send clarification to Finance</button>
       </div>}
-      {detail.instructionStatus === 'Accepted' && <button disabled={busy} type="button" onClick={() => runAction('In Progress', () => portalApi.actOnPettyCashInstruction(detail.id, { action: 'Start Payment' }))} className={primaryButtonClass()}>Start payment</button>}
-      {['In Progress', 'Partially Paid'].includes(detail.instructionStatus) && remaining > 0 && <form className="space-y-3 border-t border-brand pt-4" onSubmit={async (event) => {
+      {['Accepted', 'In Progress', 'Partially Paid'].includes(detail.instructionStatus) && remaining > 0 && <form className="space-y-3 border-t border-brand pt-4" onSubmit={async (event) => {
         event.preventDefault();
-        if (!proof) { setError('Attach the proof of payment before confirming.'); return; }
         await runAction('', async () => {
-          const proofData = await filePayload(proof);
+          // Instructions accepted before this change may still be waiting to start.
+          if (detail.instructionStatus === 'Accepted') await portalApi.actOnPettyCashInstruction(detail.id, { action: 'Start Payment' });
+          const proofData = proof ? await filePayload(proof) : null;
+          // Confirming pays the full remaining balance so the request closes in one step.
           await portalApi.recordPettyCashPayment(detail.id, {
-            amount, paymentDate, paymentReference, recipientName: recipient, remarks,
+            amount: remaining.toFixed(2), paymentDate, paymentReference, recipientName: recipient, remarks,
             proof: proofData, idempotencyKey: submissionKey.current
           });
           submissionKey.current = idempotencyKey();
@@ -761,29 +825,29 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         });
       }}>
         <h4 className="text-xs font-extrabold uppercase tracking-wide">Record actual disbursement</h4>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold">Amount paid
-            <input required type="number" min="0.01" max={remaining} step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" />
+            <input readOnly type="number" value={remaining.toFixed(2)} className="field mt-1 w-full bg-white" aria-label="Amount paid (full authorized amount)" />
           </label>
           <label className="text-xs font-bold">Payment date
             <input required type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="field mt-1 w-full bg-white" />
-          </label>
-          <label className="text-xs font-bold">Payment reference
-            <input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} maxLength={120} className="field mt-1 w-full bg-white" />
-          </label>
-          <label className="text-xs font-bold">Recipient
-            <input value={recipient} onChange={(event) => setRecipient(event.target.value)} maxLength={190} className="field mt-1 w-full bg-white" />
           </label>
         </div>
         <label className="block text-xs font-bold">Remarks
           <textarea value={remarks} onChange={(event) => setRemarks(event.target.value)} rows={2} className="field mt-1 w-full bg-white" maxLength={3000} />
         </label>
-        <label className="block text-xs font-bold">Proof of payment (required, maximum 5 MB)
-          <input required type="file" accept=".pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.webp" onChange={(event) => setProof(event.target.files?.[0] || null)} className="field mt-1 w-full bg-white" />
+        <label className="block text-xs font-bold">Proof of payment (optional, maximum 5 MB)
+          <input type="file" accept=".pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.webp" onChange={(event) => setProof(event.target.files?.[0] || null)} className="field mt-1 w-full bg-white" />
         </label>
         <button disabled={busy} type="submit" className={primaryButtonClass()}>Confirm actual payment</button>
+        <p className="text-[11px] text-black">Confirming records the full authorized amount, closes this request and notifies Finance. Attach proof if you have it.</p>
       </form>}
-      <p className="text-[11px] text-black">Partial disbursements are recorded separately. Completion occurs only when the full authorized amount has been paid and proof is saved.</p>
+      {detail.instructionStatus === 'Completed' && <p role="status" className="text-xs font-semibold text-black">
+        Payment confirmed. This request is closed and Finance has been notified.
+      </p>}
+      {detail.instructionStatus === 'Rejected' && <p role="status" className="text-xs font-semibold text-black">
+        This request was rejected and returned to Finance.
+      </p>}
     </section>}
 
     {(detail.payments || []).length > 0 && <section>
@@ -795,14 +859,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           <td className="px-3 py-2">{payment.recipientName}</td><td className="px-3 py-2">{payment.paidByName || payment.paidBy}</td>
         </tr>)}</tbody>
       </table></TableScroll>
-    </section>}
-    {(detail.history || []).length > 0 && <section>
-      <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Transaction history</h3>
-      <ol className="space-y-2">{detail.history.map((entry) => <li key={entry.id} className="rounded-lg border border-brand bg-white p-3">
-        <div className="flex flex-wrap justify-between gap-2 text-xs"><strong>{entry.action}</strong><time>{dateLabel(entry.createdAt)}</time></div>
-        <p className="mt-1 text-xs text-black">{entry.userName || 'System'}{entry.comments ? ` · ${entry.comments}` : ''}</p>
-        {entry.previousStatus && <p className="mt-1 text-[10px] text-black">{entry.previousStatus} → {entry.newStatus}</p>}
-      </li>)}</ol>
     </section>}
     </Detail>
     {officialOpen && <Modal title={`Official document · ${officialReference || ''}`} size="xl" onClose={() => setOfficialOpen(false)}>
