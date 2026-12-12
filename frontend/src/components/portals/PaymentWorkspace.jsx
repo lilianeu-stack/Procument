@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Download, Eye, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
+import DownloadButton from '../ui/DownloadButton.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
 import { destinationForRequestType, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
 import { canAccessPage } from '../../utils/access.js';
@@ -576,6 +577,10 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   return <>
     <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
     {error && <ErrorState message={error} />}
+    {detailKind === 'petty' && <div className="flex flex-wrap justify-end gap-2">
+      <DownloadButton type="pettyCashInstruction" id={detail.id} format="pdf" label="Download PDF" />
+      <DownloadButton type="pettyCashInstruction" id={detail.id} format="xlsx" label="Download Excel" />
+    </div>}
     {isPartial && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">
       Partial payment recorded
     </div>}

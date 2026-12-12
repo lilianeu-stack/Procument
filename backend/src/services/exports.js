@@ -12,7 +12,7 @@ import { getSettings } from './settings.js';
 import {
   RECEIVED_STATUS_GROUPS, REQUISITION_STATUS
 } from '../utils/requisition-status.js';
-import { requisitionDisplayReference } from '../utils/requisition-display.js';
+import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_CANDIDATES = [
@@ -845,6 +845,57 @@ const RECORD_QUERIES = {
       FROM requisition_activity a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.requisition_id = ? ORDER BY a.created_at, a.id`
   },
+  pettyCashInstruction: {
+    roles: ['admin', 'finance', 'petty_cash'],
+    label: 'Petty Cash Payment Record',
+    requisitionDisplay: true,
+    sql: `
+      SELECT i.id, i.assigned_to AS assignedToId, pr.requisition_id AS requisitionId,
+        i.reference, pr.original_document_ref AS originalDocumentRef,
+        pr.title, d.name AS department, requester.name AS requester,
+        i.recipient_name AS recipient, i.purpose, i.amount, i.currency,
+        i.required_payment_date AS requiredBy,
+        pr.status AS paymentStatus, i.status AS pettyCashStatus,
+        pr.payment_method AS paymentMethod, pr.bank_name AS bankName,
+        pr.bank_transfer_number AS bankTransferNumber,
+        pr.finance_decision AS financeDecision, finance.name AS financeOfficer,
+        pr.finance_decision_at AS financeDecisionAt, pr.finance_reason AS financeComment,
+        sender.name AS sentBy, i.forwarded_at AS sentToPettyCash,
+        assignee.name AS pettyCashOfficer, i.accepted_at AS acceptedAt,
+        i.rejected_at AS rejectedAt, i.rejection_reason AS rejectionReason,
+        i.notes AS pettyCashComment,
+        COALESCE((SELECT SUM(p.amount) FROM petty_cash_payments p WHERE p.instruction_id = i.id), 0) AS amountPaid,
+        pr.completed_at AS completedAt, pr.created_at AS createdAt,
+        ${REQUISITION_DISPLAY_SQL}
+      FROM petty_cash_instructions i
+      JOIN payment_requests pr ON pr.id = i.payment_request_id
+      LEFT JOIN requisitions r ON r.id = pr.requisition_id
+      LEFT JOIN departments d ON d.id = COALESCE(i.department_id, pr.department_id)
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      LEFT JOIN users finance ON finance.id = pr.finance_decided_by
+      LEFT JOIN users sender ON sender.id = i.forwarded_by
+      LEFT JOIN users assignee ON assignee.id = i.assigned_to
+      WHERE i.id = ?`,
+    itemsSql: `
+      SELECT ri.item_name AS Item, COALESCE(ri.description, '') AS Description,
+        ri.quantity AS Quantity, ri.unit AS Unit
+      FROM requisition_items ri
+      JOIN payment_requests pr ON pr.requisition_id = ri.requisition_id
+      JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
+      WHERE i.id = ? ORDER BY ri.id`,
+    activitySql: `
+      SELECT pa.created_at AS Date, pa.action AS Action,
+        COALESCE(u.name, 'System') AS 'Done by',
+        COALESCE(REPLACE(u.role, '_', ' '), '') AS Role,
+        COALESCE(pa.previous_status, '') AS 'Previous status',
+        COALESCE(pa.new_status, '') AS 'New status',
+        COALESCE(pa.comments, '') AS Comment
+      FROM payment_activity pa
+      JOIN petty_cash_instructions i ON i.id = ?
+      LEFT JOIN users u ON u.id = pa.user_id
+      WHERE pa.instruction_id = i.id OR pa.payment_request_id = i.payment_request_id
+      ORDER BY pa.created_at, pa.id`
+  },
   storeRequest: {
     roles: ['admin', 'storekeeper'],
     label: 'Store Request',
@@ -1083,10 +1134,19 @@ function recordMeta(row, definition) {
     registeredSupplierEmail: 'Registered supplier email', validity: 'Quotation validity',
     leadTime: 'Delivery lead time', technicalRemarks: 'Technical remarks',
     submittedAt: 'Submitted', awarded: 'Awarded', deadline: 'Submission deadline',
-    currency: 'Currency', awardComment: 'Award comment'
+    currency: 'Currency', awardComment: 'Award comment',
+    originalRequest: 'Original request', recipient: 'Recipient', requiredBy: 'Required by',
+    paymentStatus: 'Payment status', pettyCashStatus: 'Petty Cash status',
+    paymentMethod: 'Payment method', bankName: 'Bank name', bankTransferNumber: 'Bank transfer number',
+    financeDecision: 'Finance decision', financeOfficer: 'Finance officer',
+    financeDecisionAt: 'Finance decision date', financeComment: 'Finance comment',
+    sentBy: 'Sent by', sentToPettyCash: 'Sent to Petty Cash', pettyCashOfficer: 'Petty Cash officer',
+    acceptedAt: 'Accepted', rejectedAt: 'Rejected', rejectionReason: 'Rejection reason',
+    pettyCashComment: 'Petty Cash comment', amountPaid: 'Amount paid', completedAt: 'Completed'
   };
   return Object.entries(row)
     .filter(([key, value]) => !['id', 'requesterId', 'requesterDepartmentId', 'supervisorDepartmentId',
+      'assignedToId', 'requisitionId', 'originalDocumentRef',
       'preparedSignature', 'approvedSignature', 'receivedSignature', 'verifiedSignature'].includes(key))
     .filter(([, value]) => value !== null && value !== undefined && value !== '')
     .map(([key, value]) => ({ label: labelMap[key] || key.replace(/([A-Z])/g, ' $1'), value: displayValue(value) }));
@@ -1106,7 +1166,7 @@ export async function fetchRecord(type, id, user) {
     error.status = 403;
     throw error;
   }
-  const [[row]] = await pool.query(definition.sql, [id]);
+  let [[row]] = await pool.query(definition.sql, [id]);
   if (!row) {
     const error = new Error('Record not found.');
     error.status = 404;
@@ -1127,6 +1187,19 @@ export async function fetchRecord(type, id, user) {
       throw error;
     }
   }
+  if (type === 'pettyCashInstruction' && !roles.has('admin') && !roles.has('finance')
+    && Number(row.assignedToId) !== Number(user.id)) {
+    const error = new Error('This payment record is outside your assigned role scope.');
+    error.status = 403;
+    throw error;
+  }
+  if (definition.requisitionDisplay) {
+    // Show the HHR/<department>/<MM>/<YY>/<0001> number instead of the stored
+    // PR-... reference, and keep the helper columns out of the summary.
+    const { displaySubmittedAt, displayCreatedAt, displayDepartment, displayDepartmentSequence, ...rest } = row;
+    const originalRequest = row.requisitionId ? requisitionDisplayReference(row) : row.originalDocumentRef;
+    row = { reference: rest.reference, originalRequest, ...rest };
+  }
   const itemsQuery = definition.itemsSql ? definition.itemsSql : null;
   const historyQuery = definition.activitySql || definition.auditSql;
   const [items] = itemsQuery ? await pool.query(itemsQuery, [id]) : [[]];
@@ -1137,7 +1210,7 @@ export async function fetchRecord(type, id, user) {
     reference: row.reference || String(id),
     displayReference: type === 'requisition'
       ? requisitionDisplayReference(row)
-      : row.reference || String(id),
+      : row.originalRequest || row.reference || String(id),
     row,
     meta: recordMeta(row, definition),
     items,
@@ -2089,6 +2162,11 @@ function applySort(sql, definition, query) {
 
 function displayValue(value) {
   if (value == null) return '—';
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '—';
+    const iso = value.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+  }
   if (typeof value === 'object') return JSON.stringify(value);
   const text = String(value);
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)) return `${text.slice(0, 10)} ${text.slice(11)} UTC`;
