@@ -336,14 +336,14 @@ test('portal roles can only open pages in their own portal', () => {
   assert.equal(canAccessPage('supervisor', 'Department Stock Overview'), true);
 });
 
-test('Requester sidebar has exactly its four authorized navigation pages', () => {
+test('Requester sidebar excludes Create Purchase Request', () => {
   const requester = ROLE_NAVIGATION.requestor[0];
   const menuPages = requester.links.map(({ name }) => name);
   assert.deepEqual(menuPages, [
     'Requester Dashboard',
     'My Procurement Requests',
-    'Create Purchase Request',
-    'My Request History'
+    'My Request History',
+    'Messages'
   ]);
   assert.equal(requester.section, 'REQUESTER');
   assert.ok(!REQUESTER_PAGES.includes(PROFILE_PAGE));

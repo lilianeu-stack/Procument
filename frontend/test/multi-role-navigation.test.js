@@ -70,7 +70,7 @@ const approved = {
   requestor: {
     section: 'REQUESTER',
     portal: 'requester',
-    links: ['Requester Dashboard', 'My Procurement Requests', 'Create Purchase Request', 'My Request History']
+    links: ['Requester Dashboard', 'My Procurement Requests', 'My Request History', 'Messages']
   },
   finance: {
     section: 'FINANCE WORKSPACE',

@@ -10,12 +10,10 @@
   --pims-surface: #FFFFFF;
   --pims-ink: var(--text-primary);
 
-  /* Neutral border scale. A future dark theme only needs to override the RGB
-     channel token; every default border and divider resolves through it. */
-  --pims-border-rgb: 0 0 0;
-  --pims-border-subtle: rgb(var(--pims-border-rgb) / 0.08);
-  --pims-border: rgb(var(--pims-border-rgb) / 0.12);
-  --pims-border-strong: rgb(var(--pims-border-rgb) / 0.2);
+  /* Shared line color used by borders, dividers, and table rules. */
+  --pims-border-subtle: #C8E6C9;
+  --pims-border: #C8E6C9;
+  --pims-border-strong: #C8E6C9;
   --pims-hover: rgba(0, 0, 0, 0.04);
   --pims-disabled-surface: rgba(0, 0, 0, 0.06);
 
@@ -28,7 +26,7 @@
   --pims-interaction-row-tint: rgb(var(--pims-interaction-green-rgb) / 0.07);
   --pims-interaction-row-solid: #F6FAF2;
   --pims-interaction-field-tint: rgb(var(--pims-interaction-green-rgb) / 0.06);
-  --pims-interaction-border: rgb(var(--pims-interaction-green-rgb) / 0.55);
+  --pims-interaction-border: #C8E6C9;
   --pims-interaction-focus: rgb(var(--pims-interaction-green-rgb) / 0.85);
   --pims-interaction-ring: rgb(var(--pims-interaction-green-rgb) / 0.28);
 
@@ -38,7 +36,7 @@
   --pims-document-teal: #123D3A;
   --pims-document-navy: #172A39;
   --pims-document-muted: #475569;
-  --pims-document-rule: #CFD0D1;
+  --pims-document-rule: #C8E6C9;
   --pims-document-stripe: #F8FAFC;
   --pims-document-stripe-strong: #F1F5F9;
 
@@ -590,4 +588,11 @@ input::placeholder, textarea::placeholder {
 #root [role='button'] .pims-notification-unread-label {
   color: var(--pims-reference) !important;
   -webkit-text-fill-color: var(--pims-reference) !important;
+}
+
+/* Keep every UI border and separator on the shared line-color token. */
+*:not(.login-shell):not(.login-shell *),
+*:not(.login-shell):not(.login-shell *)::before,
+*:not(.login-shell):not(.login-shell *)::after {
+  border-color: #C8E6C9 !important;
 }

@@ -7,6 +7,13 @@ function source(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
 }
 
+test('App imports the combined dashboard it renders for multi-role users', () => {
+  const app = source('../src/App.jsx');
+
+  assert.match(app, /import CombinedDashboard from '\.\/components\/portals\/CombinedDashboard\.jsx'/);
+  assert.match(app, /portalContent = <CombinedDashboard/);
+});
+
 test('procurement workflow keeps only the request summary and Create RFQ action', () => {
   const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
   assert.match(workflow, /Create RFQ/);
