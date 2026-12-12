@@ -683,7 +683,7 @@ async function loadStockVerifications(connection, requisitionId) {
   }));
 }
 
-async function saveAttachments(connection, table, ownerColumn, ownerId, uploaderId, attachments) {
+async function saveAttachments(connection, table, ownerId, uploaderId, attachments) {
   for (const attachment of attachments) {
     if (table === 'requisition_attachments') {
       await connection.execute(
@@ -757,7 +757,7 @@ async function submitRequisition(connection, requisition, req, response = '', at
      WHERE id = ?`,
     [REQUISITION_STATUS.PENDING, supervisor.id, response, response, requisition.id]
   );
-  await saveAttachments(connection, 'requisition_attachments', 'requisition_id', requisition.id, req.user.id, attachments);
+  await saveAttachments(connection, 'requisition_attachments', requisition.id, req.user.id, attachments);
   await recordActivity(connection, requisition.id, req.user.id,
     requisition.status === REQUISITION_STATUS.INFORMATION ? 'resubmitted'
       : requisition.status === REQUISITION_STATUS.RETURNED_BY_HOD ? 'resubmitted_after_hod_return' : 'submitted',
@@ -1278,7 +1278,7 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
             item.quantity, item.unit]
         );
       }
-      await saveAttachments(connection, 'requisition_attachments', 'requisition_id', requisitionId, req.user.id, attachments);
+      await saveAttachments(connection, 'requisition_attachments', requisitionId, req.user.id, attachments);
       await recordActivity(connection, requisitionId, req.user.id, 'created', { action, itemCount: items.length });
       if (action === 'submit') {
         const created = await loadRequisition(connection, requisitionId, req, 'requestor');
@@ -1472,7 +1472,6 @@ router.post('/supervisor/requisitions/:id/decision', allowRoles('supervisor'), a
       await recordActivity(connection, id, req.user.id, 'information_requested',
         { decision, reason },
         { previousStatus: requisition.status, newStatus: status });
-      const requesterLink = `#/supervisor/My%20Procurement%20Requests?request=${id}`;
       await createNotification(connection, requisition.requesterId, 'Additional information requested',
         `${requisition.displayReference} needs more information. ${reason}`, `#/supervisor/Department%20Messages?userId=${req.user.id}&request=${id}`);
       return {
@@ -2381,7 +2380,7 @@ router.post('/messages', allowRoles('supervisor', 'requestor'), async (req, res,
       for (const userId of recipients) {
         await connection.execute('INSERT INTO message_recipients (message_id, user_id) VALUES (?, ?)', [messageId, userId]);
       }
-      await saveAttachments(connection, 'message_attachments', 'message_id', messageId, req.user.id, attachments);
+      await saveAttachments(connection, 'message_attachments', messageId, req.user.id, attachments);
       await writeAudit(connection, req.user.id, isAnnouncement ? 'department_announcement' : 'message_sent',
         'message', messageId, { departmentId: department.id, recipientCount: recipients.length, requisitionId });
       // Recipients can now belong to any Department role, so each notification
