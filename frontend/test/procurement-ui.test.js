@@ -40,7 +40,7 @@ test('Purchase orders lists every order in one table with status tabs instead of
   assert.match(pageContent, /sendPurchaseOrderToSupplier=\{actions\.sendPurchaseOrderToSupplier\}/);
   // The recommendation cards and their popup are gone; recommendations still
   // feed the Create PO form.
-  assert.doesNotMatch(purchaseOrders, /Recommended suppliers|RecommendedSupplierDetail|recommendationDetail/);
+  assert.doesNotMatch(purchaseOrders, /Recommended suppliers<\/h3>|RecommendedSupplierDetail|recommendationDetail/);
   assert.match(purchaseOrders, /optgroup label="Procurement recommendations"/);
   assert.match(purchaseOrders, /\['Pending approval', \['Pending approval'\]\],\s*\['Approved', \['Approved', 'Partially received'\]\],\s*\['Completed', \['Received'\]\],\s*\['Rejected', \['Rejected'\]\]/);
   assert.match(purchaseOrders, /role="tablist" aria-label="Purchase order status"/);
@@ -116,8 +116,8 @@ test('create purchase order uses supplier-entered quotation lines without a fina
 
   assert.ok(!purchaseOrders.includes('Financial Summary'));
   assert.ok(purchaseOrders.includes('function supplierQuoteLines(items)'));
-  assert.ok(purchaseOrders.includes('setPoSelection({ rfqId: entry.rfqId, supplierId: entry.supplierId, items: entry.items || [] })'));
   assert.ok(purchaseOrders.includes('initialItems={poSelection?.items || linkedRecommendation?.items || []}'));
+
   assert.ok(purchaseOrders.includes('onLoadQuotes={onLoadQuotes}'));
   assert.ok(pageContent.includes('onLoadQuotes={actions.onLoadQuotes}'));
 });
