@@ -21,10 +21,16 @@ import {
 // The frontend values are previews only; the backend recalculates all totals.
 // Overview cards open the existing page with a query filter. These groups mirror
 // the dashboard counts without adding a new route or changing backend data.
-const PO_STATUS_GROUPS = {
-  'Pending approval': ['Pending approval'],
-  Approved: ['Approved', 'Partially received', 'Received']
-};
+// Status tabs above the table. Overview cards open the page with a query
+// status, which selects the matching tab.
+const PO_STATUS_TABS = [
+  ['All', null],
+  ['Pending approval', ['Pending approval']],
+  ['Approved', ['Approved', 'Partially received']],
+  ['Completed', ['Received']],
+  ['Rejected', ['Rejected']]
+];
+const PO_STATUS_GROUPS = Object.fromEntries(PO_STATUS_TABS.filter(([, statuses]) => statuses));
 
 const createPoButtonClass = 'inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-reference px-4 py-2.5 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2 sm:w-auto';
 const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
@@ -153,12 +159,6 @@ function supplierFor(rfq) {
     phone: rfq?.selectedSupplierPhone || rfq?.awardedSupplierPhone || rfq?.supplierPhone || '—',
     address: rfq?.supplierAddress || rfq?.awardedSupplierAddress || rfq?.selectedSupplierAddress || '—'
   };
-}
-
-function recommendationDecisionLabel(value) {
-  if (value === 'Accepted') return 'Accepted';
-  if (value === 'Rejected') return 'Denied';
-  return value || 'Awaiting decision';
 }
 
 function canSendForApproval(order) {
@@ -552,76 +552,6 @@ function ReceiptForm({ order, items, onClose, onSubmit }) {
   </form></Modal>;
 }
 
-function RecommendedSupplierDetail({ entry, canCreate, onClose, onViewPurchaseOrder, onCreatePurchaseOrder }) {
-  const quotedItems = Array.isArray(entry.items) ? entry.items : [];
-  return <Modal title={`Recommended supplier · ${entry.recommendedSupplier}`} size="xl" onClose={onClose}>
-    <div className="space-y-5 text-xs">
-      <section className="rounded-lg border-2 border-brand bg-brand-light/40 p-4">
-        <span className="inline-flex rounded-full bg-brand px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-widest text-black">Procurement recommendation</span>
-        <p className="mt-3 text-lg font-extrabold text-black">{entry.recommendedSupplier}</p>
-        <strong className="mt-3 block text-[10px] font-extrabold uppercase tracking-wide text-black">Reason for recommendation</strong>
-        <p className="mt-1 whitespace-pre-wrap font-semibold leading-relaxed text-black">{entry.reason || 'No reason was recorded for this recommendation.'}</p>
-      </section>
-
-      <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div><dt className="text-[10px] font-bold uppercase text-black">RFQ</dt><dd className="font-bold">{entry.reference || '—'}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Requisition</dt><dd className="font-bold">{entry.requisitionDisplayReference || entry.requisitionReference || '—'}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Department</dt><dd className="font-bold">{entry.department || '—'}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Recommended by</dt><dd className="font-bold">{entry.recipientName || 'Procurement'}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Sent</dt><dd className="font-bold">{dateTimeLabel(entry.sentAt)}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Committee response</dt><dd className="font-bold">{recommendationDecisionLabel(entry.decision)}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Submitted by</dt><dd className="font-bold">{entry.responderName || '—'}</dd></div>
-        <div><dt className="text-[10px] font-bold uppercase text-black">Decision reason</dt><dd className="whitespace-pre-wrap font-bold">{entry.decisionReason || '—'}</dd></div>
-      </dl>
-
-      <section className="rounded-lg border border-brand bg-white p-4">
-        <h3 className="mb-3 text-[10px] font-extrabold uppercase tracking-wide">Registered supplier details</h3>
-        <dl className="grid gap-3 sm:grid-cols-2">
-          <div><dt className="text-black">Contact</dt><dd className="font-bold">{entry.supplierContact || '—'}</dd></div>
-          <div><dt className="text-black">Phone</dt><dd className="font-bold">{entry.supplierPhone || '—'}</dd></div>
-          <div><dt className="text-black">Email</dt><dd className="font-bold break-words">{entry.supplierEmail || '—'}</dd></div>
-          <div><dt className="text-black">Address</dt><dd className="font-bold">{entry.supplierAddress || '—'}</dd></div>
-        </dl>
-      </section>
-
-      <section className="rounded-lg border border-brand bg-white p-4">
-        <h3 className="mb-3 text-[10px] font-extrabold uppercase tracking-wide">Quotation details</h3>
-        <dl className="mb-3 grid gap-3 sm:grid-cols-3">
-          {entry.company && <div><dt className="text-black">Company</dt><dd className="font-bold">{entry.company}</dd></div>}
-          <div><dt className="text-black">Total quoted amount</dt><dd className="font-extrabold">{formatRwf(entry.quotationAmount)}</dd></div>
-
-          <div><dt className="text-black">Delivery</dt><dd className="font-bold">{entry.deliveryDate ? dateLabel(entry.deliveryDate) : entry.deliveryDays != null ? ` days` : '—'}</dd></div>
-          <div><dt className="text-black">Supplier notes</dt><dd className="whitespace-pre-wrap font-bold">{entry.quotationNotes || '—'}</dd></div>
-        </dl>
-        {quotedItems.length ? <div className="overflow-x-auto rounded border border-subtle">
-          <table className="w-full min-w-[640px] text-left text-[11px]">
-            <thead className="bg-hover text-[10px] uppercase text-black">
-              <tr>{['Item', 'Description', 'Qty', 'Unit price', 'Line total', 'Comment'].map((heading) =>
-                <th key={heading} className="whitespace-nowrap px-2 py-2 font-bold">{heading}</th>)}</tr>
-            </thead>
-            <tbody className="divide-y divide-subtle">
-              {quotedItems.map((line, index) => <tr key={line.quotationItemId || `${entry.reviewId}-${index}`}>
-                <td className="px-2 py-2 font-bold">{line.itemName || '—'}</td>
-                <td className="px-2 py-2">{line.description || '—'}</td>
-                <td className="px-2 py-2">{line.quantity ?? '—'}</td>
-                <td className="px-2 py-2">{formatRwf(line.unitPrice)}</td>
-                <td className="px-2 py-2 font-bold">{formatRwf(line.lineTotal)}</td>
-                <td className="px-2 py-2 whitespace-pre-wrap">{line.comment || '—'}</td>
-              </tr>)}
-            </tbody>
-          </table>
-        </div> : <p className="text-black">No itemised quotation was recorded.</p>}
-      </section>
-
-      <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-4">
-        <button type="button" onClick={onClose} className="rounded-lg border border-brand px-4 py-2 font-bold">Close</button>
-        {entry.purchaseOrderId && <button type="button" onClick={() => onViewPurchaseOrder(entry)} className="rounded-lg border border-brand bg-white px-4 py-2 font-bold">View purchase order {entry.purchaseOrderReference || ''}</button>}
-        {!entry.purchaseOrderId && canCreate && <button type="button" onClick={() => onCreatePurchaseOrder(entry)} className="rounded-lg bg-brand px-4 py-2 font-bold">Create purchase order</button>}
-      </div>
-    </div>
-  </Modal>;
-}
-
 export default function PurchaseOrdersPage({
   orders = [], rfqs = [], items = [], suppliers = [], user = {}, requisition = null,
   query = {}, navigate, onCreate, onDecision, onReceive, getPurchaseOrder, updatePurchaseOrder,
@@ -631,7 +561,9 @@ export default function PurchaseOrdersPage({
   const [creating, setCreating] = useState(false);
   const [poSelection, setPoSelection] = useState(null);
   const [recommendations, setRecommendations] = useState([]);
-  const [recommendationDetail, setRecommendationDetail] = useState(null);
+  const [statusTab, setStatusTab] = useState(
+    Object.prototype.hasOwnProperty.call(PO_STATUS_GROUPS, query.status) ? query.status : 'All'
+  );
   const [receiving, setReceiving] = useState(null);
   const [sendOrder, setSendOrder] = useState(null);
   const [deliveryOrder, setDeliveryOrder] = useState(null);
@@ -659,12 +591,19 @@ export default function PurchaseOrdersPage({
   const scopedOrders = requestId
     ? orders.filter((order) => Number(order.requisitionId) === requestId)
     : orders;
-  const activePoStatuses = Object.prototype.hasOwnProperty.call(PO_STATUS_GROUPS, query.status)
-    ? PO_STATUS_GROUPS[query.status]
-    : null;
-  const visibleOrders = activePoStatuses
+  const activePoStatuses = PO_STATUS_GROUPS[statusTab] || null;
+  const countForTab = (statuses) => (statuses
+    ? scopedOrders.filter((order) => statuses.includes(order.status)).length
+    : scopedOrders.length);
+  // Pending orders first, then the newest reference, so work waiting for a
+  // decision is always at the top of the table.
+  const visibleOrders = (activePoStatuses
     ? scopedOrders.filter((order) => activePoStatuses.includes(order.status))
-    : scopedOrders;
+    : scopedOrders
+  ).slice().sort((first, second) => {
+    const pending = (order) => (order.status === 'Pending approval' ? 0 : 1);
+    return pending(first) - pending(second) || String(second.reference).localeCompare(String(first.reference));
+  });
   const scopedRfqs = requestId
     ? rfqs.filter((rfq) => Number(rfq.requisitionId) === requestId)
     : rfqs;
@@ -738,23 +677,6 @@ export default function PurchaseOrdersPage({
 
   function closeDetail() {
     setDetail(null); setDetailMode(''); setDetailError('');
-  }
-
-  function viewRecommendedPurchaseOrder(entry) {
-    const existing = orders.find((order) => Number(order.id) === Number(entry.purchaseOrderId));
-    setRecommendationDetail(null);
-    void openDetail(existing || {
-      id: entry.purchaseOrderId,
-      reference: entry.purchaseOrderReference || 'Purchase order',
-      supplier: entry.recommendedSupplier
-    }, 'view');
-  }
-
-  function createRecommendedPurchaseOrder(entry) {
-    setRecommendationDetail(null);
-    setError('');
-    setPoSelection({ rfqId: entry.rfqId, supplierId: entry.supplierId, items: entry.items || [] });
-    setCreating(true);
   }
 
   // Overview links carry `order`; opening the existing Purchase orders page with
@@ -919,46 +841,26 @@ export default function PurchaseOrdersPage({
       {detailError && <div className="p-4"><ErrorMessage>{detailError}</ErrorMessage></div>}
       {recommendationError && <div className="px-4 pb-3"><ErrorMessage>{recommendationError}</ErrorMessage></div>}
       {notice && <div className="px-4 pb-4"><p role="status" className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p></div>}
-      {activePoStatuses && <div className="px-4 pb-3">
-        <button type="button" onClick={() => navigate?.('Purchase orders')} className="inline-flex items-center gap-2 rounded-full border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover">
-          Filtered: {query.status}<span className="text-black underline">Clear</span>
-        </button>
-      </div>}
-      {visibleRecommendations.length > 0 && <section className="border-y border-subtle bg-white/70 px-4 py-4">
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="text-xs font-extrabold uppercase tracking-wide text-black">Recommended suppliers</h3>
-          <p className="text-[10px] text-black">Procurement recommendations sent to the Committee · click a supplier to see the quotation, reason and response</p>
-        </div>
-        <div className="grid gap-2 lg:grid-cols-2">
-          {visibleRecommendations.map((entry) => <button key={`${entry.rfqId}-${entry.supplierId}`} type="button"
-            onClick={() => setRecommendationDetail(entry)}
-            aria-label={`View recommended supplier ${entry.recommendedSupplier} for ${entry.reference}`}
-            className="flex w-full items-center justify-between gap-3 rounded-lg border border-brand bg-white px-3 py-3 text-left transition hover:border-black hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1">
-            <span className="min-w-0">
-              <span className="block break-words text-xs font-extrabold text-black">{entry.recommendedSupplier}</span>
-              <span className="mt-0.5 block break-words text-[10px] text-black">
-                {entry.reference}{entry.requisitionReference ? ` · ${entry.requisitionDisplayReference || entry.requisitionReference}` : ''}
-                {entry.purchaseOrderReference ? ` · ${entry.purchaseOrderReference}` : ''}
-              </span>
-            </span>
-            <span className="shrink-0 text-right">
-              <span className="block whitespace-nowrap text-[11px] font-bold text-black">{formatRwf(entry.quotationAmount)}</span>
-              <span className="mt-0.5 block text-[10px] text-black">{recommendationDecisionLabel(entry.decision)}</span>
-            </span>
-          </button>)}
-        </div>
-      </section>}
+      <div className="flex flex-wrap gap-2 border-b border-subtle px-4 pb-3" role="tablist" aria-label="Purchase order status">
+        {PO_STATUS_TABS.map(([label, statuses]) => <button key={label} type="button" role="tab"
+          aria-selected={statusTab === label}
+          onClick={() => setStatusTab(label)}
+          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-bold ${statusTab === label ? 'border-black bg-reference text-black' : 'border-brand bg-white text-black hover:bg-hover'}`}>
+          {label}
+          <span className="rounded-full bg-white px-1.5 text-[10px] font-extrabold">{countForTab(statuses)}</span>
+        </button>)}
+      </div>
       {visibleOrders.length ? <div className="overflow-x-auto">
-        <table className="w-full min-w-[1280px] table-fixed border-collapse text-left text-xs">
+        <table className="w-full min-w-[1120px] table-fixed border-collapse text-left text-xs">
           <colgroup>
-            <col style={{ width: '9%' }} />
-            <col style={{ width: '18%' }} />
-            <col style={{ width: '9%' }} />
+            <col style={{ width: '10%' }} />
+            <col style={{ width: '17%' }} />
+            <col style={{ width: '10%' }} />
             <col style={{ width: '7%' }} />
-            <col style={{ width: '20%' }} />
+            <col style={{ width: '19%' }} />
             <col style={{ width: '9%' }} />
-            <col style={{ width: '12%' }} />
-            <col style={{ width: '12%' }} />
+            <col style={{ width: '13%' }} />
+            <col style={{ width: '15%' }} />
           </colgroup>
           <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
             <tr className="border-b border-subtle">
@@ -1023,7 +925,7 @@ export default function PurchaseOrdersPage({
             </tr>)}
           </tbody>
         </table>
-      </div> : <EmptyState>{requestId ? 'No purchase orders for this request yet.' : 'No purchase orders are ready.'}</EmptyState>}
+      </div> : <EmptyState>{requestId ? 'No purchase orders for this request yet.' : statusTab === 'All' ? 'No purchase orders are ready.' : `No ${statusTab.toLowerCase()} purchase orders.`}</EmptyState>}
     </PageCard>
 
     {creating &&     <OrderForm rfqs={scopedRfqs} recommendations={visibleRecommendations}
@@ -1038,9 +940,6 @@ export default function PurchaseOrdersPage({
       stockKeepers={deliveryStockkeepers} busy={sendBusy}
       onClose={() => setDeliveryOrder(null)} onSubmit={submitDeliveryHandoff} />}
 
-    {recommendationDetail && <RecommendedSupplierDetail entry={recommendationDetail} canCreate={canCreate}
-      onClose={() => setRecommendationDetail(null)} onViewPurchaseOrder={viewRecommendedPurchaseOrder}
-      onCreatePurchaseOrder={createRecommendedPurchaseOrder} />}
     {detailLoading && <Modal title="Opening purchase order" onClose={closeDetail}><div className="py-8 text-center text-xs text-black">Loading official form…</div></Modal>}
     {!detailLoading && detailMode === 'view' && detail && <Modal title={`Official purchase order · ${detail.reference}`} size="xl" onClose={closeDetail}>
       <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2">

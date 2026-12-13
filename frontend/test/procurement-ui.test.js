@@ -29,7 +29,7 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.doesNotMatch(workflow, /Unit cost|Total amount/);
 });
 
-test('Purchase orders surfaces Procurement-recommended suppliers with clickable details', () => {
+test('Purchase orders lists every order in one table with status tabs instead of recommendation cards', () => {
   const app = source('../src/App.jsx');
   const pageContent = source('../src/pages/PageContent.jsx');
   const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
@@ -38,17 +38,17 @@ test('Purchase orders surfaces Procurement-recommended suppliers with clickable 
   assert.match(pageContent, /suppliers=\{data\.suppliers\}/);
   assert.match(pageContent, /onLoadCommitteeRecommendations=\{actions\.onLoadCommitteeRecommendations\}/);
   assert.match(pageContent, /sendPurchaseOrderToSupplier=\{actions\.sendPurchaseOrderToSupplier\}/);
-  assert.match(purchaseOrders, /Recommended suppliers/);
-  assert.match(purchaseOrders, /click a supplier to see the quotation, reason and response/);
-  assert.match(purchaseOrders, /View recommended supplier \$\{entry\.recommendedSupplier\}/);
-  assert.match(purchaseOrders, /RecommendedSupplierDetail/);
-  assert.match(purchaseOrders, /Reason for recommendation/);
-  assert.match(purchaseOrders, /Committee response/);
-  assert.match(purchaseOrders, /View purchase order \{entry\.purchaseOrderReference/);
-  assert.match(purchaseOrders, /Create purchase order/);
+  // The recommendation cards and their popup are gone; recommendations still
+  // feed the Create PO form.
+  assert.doesNotMatch(purchaseOrders, /Recommended suppliers|RecommendedSupplierDetail|recommendationDetail/);
+  assert.match(purchaseOrders, /optgroup label="Procurement recommendations"/);
+  assert.match(purchaseOrders, /\['Pending approval', \['Pending approval'\]\],\s*\['Approved', \['Approved', 'Partially received'\]\],\s*\['Completed', \['Received'\]\],\s*\['Rejected', \['Rejected'\]\]/);
+  assert.match(purchaseOrders, /role="tablist" aria-label="Purchase order status"/);
+  assert.match(purchaseOrders, /const pending = \(order\) => \(order\.status === 'Pending approval' \? 0 : 1\);/);
   assert.match(purchaseOrders, /supplierId: Number\(selectedRfq\.__supplierId\)/);
   assert.match(purchaseOrders, /import\s*\{[^}]*\bPlus\b[^}]*\}\s*from 'lucide-react'/);
 });
+
 
 test('official purchase order follows the supplied template and requires image signatures', () => {
   const documentSource = source('../src/components/documents/PurchaseOrderDocument.jsx');
