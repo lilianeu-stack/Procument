@@ -22,9 +22,11 @@ test('a purchase order is approved by a Head of Department or Committee member b
   assert.match(workflows, /Choose an active Head of Department or Procurement Committee member\./);
   const modal = read('../src/components/portals/SendForApprovalModal.jsx');
   assert.match(modal, /<option value="other">Other \(Procurement Committee member\)…<\/option>/);
-  assert.match(modal, /<option value="back">← Back to Head of Department<\/option>/);
   assert.match(modal, /const otherMode = recipientId === 'other';/);
-  assert.equal(modal.split('<select ').length - 1, 1, 'one dropdown only');
+  assert.match(modal, /Search Committee members/);
+  assert.match(modal, /Choose the Committee member/);
+  assert.equal(modal.split('<select ').length - 1, 2, 'a second dropdown appears for Committee members');
+
 
 
 

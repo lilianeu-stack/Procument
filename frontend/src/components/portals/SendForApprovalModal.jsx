@@ -11,6 +11,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [recipientId, setRecipientId] = useState('');
   const [otherId, setOtherId] = useState('');
+  const [otherSearch, setOtherSearch] = useState('');
   const [message, setMessage] = useState('');
   const [stage, setStage] = useState('compose');
   const [busy, setBusy] = useState(false);
@@ -40,6 +41,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   );
   const emailDelivery = result?.emailDelivery;
   const otherMode = recipientId === 'other';
+  const visibleOthers = others.filter((user) =>
+    `${user.name} ${user.email}`.toLowerCase().includes(otherSearch.trim().toLowerCase())
+  );
 
   async function confirmSend() {
     if (!recipient) { setError('Choose an authorized recipient.'); return; }
@@ -105,33 +109,32 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         <section>
           <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Authorized recipient</h3>
           {loadingUsers ? <div className="flex items-center gap-2 py-6 text-xs text-black"><Loader2 size={14} className="animate-spin" />Loading registered reviewers…</div> : <>
-            <label className="block text-xs font-bold">{otherMode ? 'Choose the Committee member' : 'Select a registered user'}
-              <select value={otherMode ? otherId : recipientId} className="field mt-1"
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setError('');
-                  if (!otherMode && value === 'other') { setRecipientId('other'); setOtherId(''); return; }
-                  if (otherMode && value === 'back') { setRecipientId(''); setOtherId(''); return; }
-                  if (otherMode) setOtherId(value); else setRecipientId(value);
-                }}>
-                {otherMode ? <>
-                  <option value="">Choose a Procurement Committee member…</option>
-                  {others.map((user) => <option key={user.id} value={user.id}>
-                    {user.name} · {user.email}
-                  </option>)}
-                  <option value="back">← Back to Head of Department</option>
-                </> : <>
-                  <option value="">Choose the Head of Department…</option>
-                  {users.map((user) => <option key={user.id} value={user.id}>
-                    {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
-                  </option>)}
-                  <option value="other">Other (Procurement Committee member)…</option>
-                </>}
+            <label className="block text-xs font-bold">Select a registered user
+              <select value={recipientId} className="field mt-1"
+                onChange={(event) => { setRecipientId(event.target.value); setOtherId(''); setOtherSearch(''); setError(''); }}>
+                <option value="">Choose the Head of Department…</option>
+                {users.map((user) => <option key={user.id} value={user.id}>
+                  {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
+                </option>)}
+                <option value="other">Other (Procurement Committee member)…</option>
               </select>
             </label>
-            {otherMode && !others.length && <p className="mt-2 text-[10px] text-black">
-              No member is registered on the Procurement Committee page yet.
-            </p>}
+            {otherMode && <div className="mt-3 space-y-2 rounded-lg border border-brand bg-white p-3">
+              <label className="block text-xs font-bold">Search Committee members
+                <input value={otherSearch} onChange={(event) => { setOtherSearch(event.target.value); setError(''); }}
+                  placeholder="Type a name or email to filter the list…" className="field mt-1" />
+              </label>
+              <label className="block text-xs font-bold">Choose the Committee member
+                <select value={otherId} className="field mt-1"
+                  onChange={(event) => { setOtherId(event.target.value); setError(''); }}>
+                  <option value="">{visibleOthers.length ? 'Choose a Procurement Committee member…' : 'No Committee member matches'}</option>
+                  {visibleOthers.map((user) => <option key={user.id} value={user.id}>
+                    {user.name} · {user.email}
+                  </option>)}
+                </select>
+              </label>
+              {!others.length && <p className="text-[10px] text-black">No member is registered on the Procurement Committee page yet.</p>}
+            </div>}
 
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">
               <div className="flex items-center gap-2 font-bold text-black"><ShieldCheck size={14} />Authorized Purchase Order reviewer</div>
