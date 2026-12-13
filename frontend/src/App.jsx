@@ -53,6 +53,8 @@ import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js
 import { dateQueryForFilter } from './utils/reportFields.js';
 
 const StockKeeperRequesters = lazy(() => import('./components/portals/StockKeeperRequesters.jsx'));
+const PurchaseOrderApprovalsPage = lazy(() => import('./components/portals/PurchaseOrderApprovalsPage.jsx'));
+
 const StockKeeperSupervisorRequests = lazy(() => import('./components/portals/StockKeeperSupervisorRequests.jsx'));
 const StockKeeperStockOverview = lazy(() => import('./components/portals/StockKeeperStockOverview.jsx'));
 const StockKeeperStockIn = lazy(() => import('./components/portals/StockKeeperStockIn.jsx'));
@@ -126,6 +128,7 @@ async function loadPortalExtras(portal, page) {
   if (portal === 'hod') {
     if (page === 'Requests from Supervisors') return { hodRequests: (await api('/portal/hod/requisitions')).requisitions || [] };
     if (page === 'Payment Requests') return { paymentRequests: (await api('/payments/hod/requests')).requests || [] };
+    if (page === 'PO Approvals') return { poApprovals: (await api('/purchase-order-approvals/mine/list')).approvals || [] };
     return null;
   }
   if (portal === 'petty-cash') {
@@ -678,6 +681,9 @@ export default function App() {
       getHodRequests: (params = {}) => api(`/portal/hod/requisitions${toQuery(params)}`),
       getHodRequest: (id) => api(`/portal/hod/requisitions/${id}`),
       decideHodRequest: (id, payload) => post(`/portal/hod/requisitions/${id}/decision`, payload),
+      getMyPoApprovals: () => api('/purchase-order-approvals/mine/list'),
+      getMyPoApproval: (id) => api(`/purchase-order-approvals/mine/${id}`),
+      decideMyPoApproval: (id, payload) => post(`/purchase-order-approvals/mine/${id}/decision`, payload),
       getHodPaymentRequests: (params = {}) => api(`/payments/hod/requests${toQuery(params)}`),
       getHodPaymentRequest: (id) => api(`/payments/hod/requests/${id}`),
       getFinancePaymentRequests: (params = {}) => api(`/payments/finance/requests${toQuery(params)}`),
@@ -1211,6 +1217,10 @@ export default function App() {
       />;
     } else if (activePage === PROFILE_PAGE) {
       portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
+    } else if (portal === 'hod' && activePage === 'PO Approvals') {
+      portalContent = <Suspense fallback={<div role="status" className="p-8 text-sm text-black">Loading purchase order approvals…</div>}>
+        <PurchaseOrderApprovalsPage portalApi={portalApi} initial={extras.poApprovals} query={route.query || {}} user={displayUser} />
+      </Suspense>;
     } else {
       portalContent = <PaymentWorkspace
         portal={portal}

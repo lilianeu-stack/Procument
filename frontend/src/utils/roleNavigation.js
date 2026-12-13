@@ -54,10 +54,12 @@ const ROLE_NAVIGATION = {
       [HOD_PAGES[0], LayoutDashboard],
       [HOD_PAGES[1], ClipboardList],
       [HOD_PAGES[2], Wallet],
-      [HOD_PAGES[3], MessageSquare],
-      [HOD_PAGES[4], Bell],
-      [HOD_PAGES[5], Archive],
-      [HOD_PAGES[6], UserRound]
+      [HOD_PAGES[3], ClipboardCheck],
+      [HOD_PAGES[4], MessageSquare],
+      [HOD_PAGES[5], Bell],
+      [HOD_PAGES[6], Archive],
+      [HOD_PAGES[7], UserRound]
+
     ) }
   ],
   storekeeper: [

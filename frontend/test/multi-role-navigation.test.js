@@ -76,7 +76,8 @@ const approved = {
   approver: {
     section: 'DEPARTMENT WORKSPACE',
     portal: 'hod',
-    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'Messages', 'Notifications', 'Document Archive', 'Profile']
+    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'PO Approvals', 'Messages', 'Notifications', 'Document Archive', 'Profile']
+
   },
   finance: {
     section: 'FINANCE WORKSPACE',

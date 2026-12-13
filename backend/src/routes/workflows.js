@@ -1556,12 +1556,20 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
       { previousStatus: 'Pending approval', newStatus: 'Pending approval' }
     );
     if (recipient.id) {
+      // A Head of Department decides from the PO Approvals page of their
+      // portal; anyone else uses the secure link from the email.
+      const inPortal = recipient.role === 'approver';
       await createNotification(
         connection, recipient.id, 'Purchase order awaiting your approval',
-        `${order.reference} was sent to you for approval by ${sender.name}. Open the secure link in your email to approve or reject it.`,
-        `/po-approval/${encodeURIComponent(rawToken)}`
+        `${order.reference} was sent to you for approval by ${sender.name}. ${inPortal
+          ? 'Open PO Approvals to approve or reject it.'
+          : 'Open the secure link in your email to approve or reject it.'}`,
+        inPortal
+          ? `#/hod/PO%20Approvals?approval=${Number(inserted.insertId)}`
+          : `/po-approval/${encodeURIComponent(rawToken)}`
       );
     }
+
 
     const approvalRow = {
       id: Number(inserted.insertId),

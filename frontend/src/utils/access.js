@@ -103,6 +103,7 @@ export const HOD_PAGES = [
   'HOD Dashboard',
   'Requests from Supervisors',
   'Payment Requests',
+  'PO Approvals',
   'Messages',
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
@@ -338,6 +339,8 @@ const PAGE_PERMISSIONS = {
   [DOCUMENT_ARCHIVE_PAGE]: [['read', 'DocumentArchive']],
   Reports: [['read', 'Payment']],
   'HOD Dashboard': [['review', 'Requisition'], ['read', 'Payment']],
+  'PO Approvals': [['review', 'Requisition']],
+
   'Petty Cash Dashboard': [['read', 'Payment']],
   Instructions: [['read', 'Payment']],
   'Payment Records': [['read', 'Payment']],

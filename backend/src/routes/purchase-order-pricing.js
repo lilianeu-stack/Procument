@@ -519,6 +519,81 @@ protectedRouter.get('/purchase-orders/:id/stock-keepers', allowRoles(...procurem
   }
 });
 
+// Sends the signed official purchase order to the supplier and hands the
+// lines to the Storekeeper queue. Used by the Procurement "Send to Supplier"
+// action and, automatically, right after an approval.
+export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actorUser, {
+  deliveryLocation, deliveryDate = '', message = '', itemCategories = new Map(), assignedStockkeeperId = null
+}) {
+  // Reuse the exact record and renderer behind Download official PDF, so the
+  // supplier receives the created purchase order with its signatures rather
+  // than an RFQ or a pricing form.
+  const record = await fetchRecord('purchaseOrder', purchaseOrderId, actorUser);
+  if (record.row.status !== 'Approved') {
+    throw httpError(409, 'Send the purchase order for approval first. It can be sent to the supplier once it has been approved.');
+  }
+  const supplierEmail = normalizeEmail(record.row.supplierEmail);
+  if (!validEmail(supplierEmail)) {
+    throw httpError(400, 'The registered supplier does not have a valid email address.');
+  }
+  if (!record.row.preparedSignature || !record.row.approvedSignature) {
+    throw httpError(409, 'Upload both official signatures before sending the purchase order.');
+  }
+
+  const pdf = await renderRecordPdf(record);
+  const filename = `${String(record.reference || `PO-${purchaseOrderId}`).replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
+  const email = buildPurchaseOrderEmail({
+    supplierName: record.row.supplier,
+    recipientEmail: supplierEmail,
+    reference: record.reference,
+    purchaseOrderReference: record.reference,
+    total: record.row.total ? `RWF ${Number(record.row.total).toFixed(2)}` : '',
+    deliveryDate: record.row.deliveryDate ? String(record.row.deliveryDate).slice(0, 10) : '',
+    message
+  });
+
+  // The send action itself is the handoff to the Storekeeper queue. Queue the
+  // lines before attempting delivery so an offline/unconfigured email provider
+  // cannot block the internal pre-delivery workflow.
+  const deliveryConnection = await pool.getConnection();
+  try {
+    await deliveryConnection.beginTransaction();
+    await queuePurchaseOrderDelivery(deliveryConnection, purchaseOrderId, actorUser, {
+      deliveryLocation,
+      deliveryDate,
+      procurementRemarks: message,
+      itemCategories,
+      assignedStockkeeperId
+    });
+    await deliveryConnection.commit();
+  } catch (error) {
+    await deliveryConnection.rollback();
+    throw error;
+  } finally {
+    deliveryConnection.release();
+  }
+
+  const result = await sendEmail({
+    ...email,
+    attachments: [{ filename, contentType: 'application/pdf', content: pdf }]
+  });
+  await writeAudit(pool, actorUser.id, 'purchase_order_email_sent', 'purchase_order', purchaseOrderId, {
+    recipientEmail: supplierEmail,
+    reference: record.reference,
+    emailStatus: result.status,
+    reason: result.reason || null
+  });
+  return {
+    ok: Boolean(result.ok),
+    reason: result.reason || null,
+    status: result.status,
+    error: result.error || null,
+    reference: record.reference,
+    recipientEmail: supplierEmail,
+    providerMessageId: result.providerMessageId || null
+  };
+}
+
 protectedRouter.post('/purchase-orders/:id/send-to-supplier', allowRoles(...procurementRoles), async (req, res, next) => {
   try {
     const purchaseOrderId = positiveId(req.params.id);
@@ -538,66 +613,9 @@ protectedRouter.post('/purchase-orders/:id/send-to-supplier', allowRoles(...proc
         .map((entry) => [positiveId(entry.purchaseOrderItemId), boundedText(entry.category, 100)])
     );
 
-    // Reuse the exact record and renderer behind Download official PDF, so the
-    // supplier receives the created purchase order with its signatures rather
-    // than an RFQ or a pricing form.
-    const record = await fetchRecord('purchaseOrder', purchaseOrderId, req.user);
-    if (record.row.status !== 'Approved') {
-      throw httpError(409, 'Send the purchase order for approval first. It can be sent to the supplier once it has been approved.');
-    }
-    const supplierEmail = normalizeEmail(record.row.supplierEmail);
-
-    if (!validEmail(supplierEmail)) {
-      throw httpError(400, 'The registered supplier does not have a valid email address.');
-    }
-    if (!record.row.preparedSignature || !record.row.approvedSignature) {
-      throw httpError(409, 'Upload both official signatures before sending the purchase order.');
-    }
-
-    const pdf = await renderRecordPdf(record);
-    const filename = `${String(record.reference || `PO-${purchaseOrderId}`).replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
-    const email = buildPurchaseOrderEmail({
-      supplierName: record.row.supplier,
-      recipientEmail: supplierEmail,
-      reference: record.reference,
-      purchaseOrderReference: record.reference,
-      total: record.row.total ? `RWF ${Number(record.row.total).toFixed(2)}` : '',
-      deliveryDate: record.row.deliveryDate ? String(record.row.deliveryDate).slice(0, 10) : '',
-      message
+    const result = await sendApprovedPurchaseOrderToSupplier(purchaseOrderId, req.user, {
+      deliveryLocation, deliveryDate, message, itemCategories, assignedStockkeeperId
     });
-
-    // The send action itself is the handoff to the Storekeeper queue. Queue the
-    // lines before attempting delivery so an offline/unconfigured email provider
-    // cannot block the internal pre-delivery workflow.
-    const deliveryConnection = await pool.getConnection();
-    try {
-      await deliveryConnection.beginTransaction();
-      await queuePurchaseOrderDelivery(deliveryConnection, purchaseOrderId, req.user, {
-        deliveryLocation,
-        deliveryDate,
-        procurementRemarks: message,
-        itemCategories,
-        assignedStockkeeperId
-      });
-      await deliveryConnection.commit();
-    } catch (error) {
-      await deliveryConnection.rollback();
-      throw error;
-    } finally {
-      deliveryConnection.release();
-    }
-
-    const result = await sendEmail({
-      ...email,
-      attachments: [{ filename, contentType: 'application/pdf', content: pdf }]
-    });
-    await writeAudit(pool, req.user.id, 'purchase_order_email_sent', 'purchase_order', purchaseOrderId, {
-      recipientEmail: supplierEmail,
-      reference: record.reference,
-      emailStatus: result.status,
-      reason: result.reason || null
-    });
-
     if (!result.ok) {
       return res.status(result.reason === 'not_configured' ? 503 : 502).json({
         message: result.error?.message || 'Email provider could not accept the purchase order.',
@@ -605,12 +623,11 @@ protectedRouter.post('/purchase-orders/:id/send-to-supplier', allowRoles(...proc
         deliveryQueued: true
       });
     }
-
     return res.json({
-      message: `Official purchase order ${record.reference} sent to ${supplierEmail}.`,
+      message: `Official purchase order ${result.reference} sent to ${result.recipientEmail}.`,
       status: result.status,
-      recipientEmail: supplierEmail,
-      providerMessageId: result.providerMessageId || null,
+      recipientEmail: result.recipientEmail,
+      providerMessageId: result.providerMessageId,
       emailDelivery: { total: 1, accepted: 1, failed: 0, skipped: 0 },
       deliveryQueued: true
     });

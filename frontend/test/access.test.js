@@ -452,12 +452,13 @@ test('Finance sidebar contains only the four approved pages in order', () => {
   assert.doesNotMatch(finance.links.map(({ name }) => name).join(' '), /Messages|Notifications|Profile/);
 });
 
-test('HOD sidebar contains only the seven approved pages under Department Workspace', () => {
+test('HOD sidebar contains only the eight approved pages under Department Workspace', () => {
   const hod = ROLE_NAVIGATION.approver[0];
   assert.deepEqual(HOD_PAGES, [
     'HOD Dashboard',
     'Requests from Supervisors',
     'Payment Requests',
+    'PO Approvals',
     'Messages',
     'Notifications',
     'Document Archive',
@@ -465,7 +466,8 @@ test('HOD sidebar contains only the seven approved pages under Department Worksp
   ]);
   assert.equal(hod.section, 'DEPARTMENT WORKSPACE');
   assert.deepEqual(hod.links.map(({ name }) => name), HOD_PAGES);
-  assert.doesNotMatch(hod.links.map(({ name }) => name).join(' '), /Approvals|Procurement Processing|Purchase Orders|Reports|Stock Overview/);
+  assert.doesNotMatch(hod.links.map(({ name }) => name).join(' '), /Procurement Processing|Purchase Orders|Reports|Stock Overview/);
+
   const sidebar = readFileSync(new URL('../src/components/portals/HODSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
 });
