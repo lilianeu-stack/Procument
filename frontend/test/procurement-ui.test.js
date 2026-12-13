@@ -43,7 +43,9 @@ test('Purchase orders lists every order in one table with status tabs instead of
   assert.doesNotMatch(purchaseOrders, /Recommended suppliers<\/h3>|RecommendedSupplierDetail|recommendationDetail/);
   assert.match(purchaseOrders, /optgroup label="Procurement recommendations"/);
   assert.match(purchaseOrders, /\['Pending approval', \['Pending approval'\]\],\s*\['Approved', \['Approved', 'Partially received'\]\],\s*\['Completed', \['Received'\]\],\s*\['Rejected', \['Rejected'\]\]/);
-  assert.match(purchaseOrders, /role="tablist" aria-label="Purchase order status"/);
+  assert.match(purchaseOrders, /<select value=\{statusTab\} onChange=\{\(event\) => setStatusTab\(event\.target\.value\)\}/);
+  assert.doesNotMatch(purchaseOrders, /role="tablist"/);
+
   assert.match(purchaseOrders, /const pending = \(order\) => \(order\.status === 'Pending approval' \? 0 : 1\);/);
   assert.match(purchaseOrders, /supplierId: Number\(selectedRfq\.__supplierId\)/);
   assert.match(purchaseOrders, /import\s*\{[^}]*\bPlus\b[^}]*\}\s*from 'lucide-react'/);

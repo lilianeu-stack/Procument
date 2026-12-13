@@ -841,15 +841,19 @@ export default function PurchaseOrdersPage({
       {detailError && <div className="p-4"><ErrorMessage>{detailError}</ErrorMessage></div>}
       {recommendationError && <div className="px-4 pb-3"><ErrorMessage>{recommendationError}</ErrorMessage></div>}
       {notice && <div className="px-4 pb-4"><p role="status" className="rounded-lg bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p></div>}
-      <div className="flex flex-wrap gap-2 border-b border-subtle px-4 pb-3" role="tablist" aria-label="Purchase order status">
-        {PO_STATUS_TABS.map(([label, statuses]) => <button key={label} type="button" role="tab"
-          aria-selected={statusTab === label}
-          onClick={() => setStatusTab(label)}
-          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-bold ${statusTab === label ? 'border-black bg-reference text-black' : 'border-brand bg-white text-black hover:bg-hover'}`}>
-          {label}
-          <span className="rounded-full bg-white px-1.5 text-[10px] font-extrabold">{countForTab(statuses)}</span>
-        </button>)}
+      <div className="flex flex-wrap items-center gap-3 border-b border-subtle px-4 pb-3">
+        <label className="block text-xs font-bold">
+          Status
+          <select value={statusTab} onChange={(event) => setStatusTab(event.target.value)}
+            aria-label="Purchase order status" className="field mt-1 w-56">
+            {PO_STATUS_TABS.map(([label, statuses]) => <option key={label} value={label}>
+              {label} ({countForTab(statuses)})
+            </option>)}
+          </select>
+        </label>
+        <span className="text-xs text-black">{visibleOrders.length} shown</span>
       </div>
+
       {visibleOrders.length ? <div className="overflow-x-auto">
         <table className="w-full min-w-[1120px] table-fixed border-collapse text-left text-xs">
           <colgroup>
