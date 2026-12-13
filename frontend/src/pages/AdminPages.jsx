@@ -613,6 +613,7 @@ export function AccessControlPage({
   const loadedUserIdRef = useRef('');
 
   const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [roleUsersOpen, setRoleUsersOpen] = useState(false);
   const selectedUser = users.find((person) => String(person.id) === selectedUserId);
   const currentRole = roles.find((role) => role.slug === selectedRoleSlug);
   const visibleRoles = sortRoles(roles.filter((role) =>
@@ -1010,6 +1011,8 @@ export function AccessControlPage({
             <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
               className={secondaryActionClass}><ChevronLeft size={15} />Back to roles</button>
             <div className="flex gap-2">
+              <button type="button" onClick={() => setRoleUsersOpen(true)}
+                className={secondaryActionClass}><Users size={15} />Access users ({usersWithRole(currentRole.slug).length})</button>
               <button type="button" onClick={() => startEditRole(currentRole)} disabled={busy}
                 className={secondaryActionClass}><Pencil size={15} />Edit Role</button>
               <button type="button" onClick={() => removeRole(currentRole)}
@@ -1024,21 +1027,29 @@ export function AccessControlPage({
             <div><dt className="text-[10px] font-bold uppercase tracking-wide text-black">Description</dt>
               <dd className="mt-1 text-sm">{currentRole.description || 'No description provided.'}</dd></div>
           </dl>
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold">Users with this role</h3>
-              <span className="text-xs text-black">{usersWithRole(currentRole.slug).length} users</span>
-            </div>
+          {roleUsersOpen && <Modal title={`Users with the ${currentRole.name} role`} onClose={() => setRoleUsersOpen(false)}>
             {usersWithRole(currentRole.slug).length
-              ? <ul className="flex flex-wrap gap-2">
-                {usersWithRole(currentRole.slug).map((person) => <li key={person.id}
-                  className="rounded-full border border-brand px-3 py-1 text-xs font-bold text-black">
-                  {person.name}{person.department ? ` · ${person.department}` : ''}{person.active ? '' : ' · Inactive'}
-                </li>)}
-              </ul>
-              : <p className="text-xs text-black">No user holds this role yet. Assign it under User Assignments.</p>}
-          </section>
+              ? <div className="overflow-hidden rounded-lg border border-brand">
+                <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
+                  <span>User</span><span>Department</span><span>Status</span>
+                </div>
+                {usersWithRole(currentRole.slug).map((person) => <div key={person.id}
+                  className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] items-center gap-3 border-t border-subtle px-3 py-2.5 text-xs">
+                  <span className="min-w-0">
+                    <strong className="block truncate text-sm text-black">{person.name}</strong>
+                    <span className="block truncate text-black">{person.email}</span>
+                  </span>
+                  <span className="truncate text-black">{person.department || 'Unassigned'}</span>
+                  <span className="text-black">{person.active ? 'Active' : 'Inactive'}</span>
+                </div>)}
+              </div>
+              : <p className="py-6 text-center text-xs text-black">No user holds this role yet. Assign it under User Assignments.</p>}
+            <div className="mt-4 flex justify-end">
+              <button type="button" onClick={() => setRoleUsersOpen(false)} className={secondaryActionClass}>Close</button>
+            </div>
+          </Modal>}
           <section className="space-y-3">
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold">Subjects & Permissions</h3>
               <span className="text-xs text-black">{selectedPermissionSlugs.length} selected</span>
