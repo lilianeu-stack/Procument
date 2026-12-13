@@ -104,8 +104,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
               <select value={recipientId} onChange={(event) => { setRecipientId(event.target.value); setError(''); }} className="field mt-1">
                 <option value="">Choose an authorized reviewer…</option>
                 {users.map((user) => <option key={user.id} value={user.id}>
-                  {user.name} · {user.roleLabel || roleLabel(user.role)}
+                  {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
                 </option>)}
+
               </select>
             </label>
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">
@@ -158,7 +159,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         </div>
       </>}
 
-      <p className="flex items-center gap-2 text-[10px] text-black"><Mail size={12} />Only active Administrators and Approvers registered in the system can receive this request.</p>
+      <p className="flex items-center gap-2 text-[10px] text-black"><Mail size={12} />Only the Head of Department (Approver) and Procurement Committee members can receive this request. The supplier is contacted only after approval.</p>
     </div>
   </Modal>;
 }

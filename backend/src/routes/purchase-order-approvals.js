@@ -19,9 +19,10 @@ function invalidDecision(decision, comment) {
   if (!['Approved', 'Rejected'].includes(decision)) {
     return 'Decision must be Approved or Rejected.';
   }
-  if (decision === 'Rejected' && !String(comment || '').trim()) {
-    return 'A rejection reason is required.';
+  if (!String(comment || '').trim()) {
+    return decision === 'Rejected' ? 'A rejection reason is required.' : 'An approval reason is required.';
   }
+
   return '';
 }
 

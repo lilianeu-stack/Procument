@@ -26,7 +26,13 @@ import {
 
 const router = Router();
 const procurement = ['admin', 'procurement'];
-const purchaseOrderDecisionRoles = ['admin'];
+// A purchase order is approved by the Head of Department (Approver) or a
+// Procurement Committee member chosen by Procurement when it is sent for
+// approval. Administrators keep their direct decision rights.
+const purchaseOrderDecisionRoles = ['admin', 'approver', 'committee'];
+const APPROVER_ROLE_SQL = `(u.role IN ('approver', 'committee') OR EXISTS (
+  SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+   WHERE ur.user_id = u.id AND r.slug IN ('approver', 'committee')))`;
 const committee = ['admin', 'committee'];
 const finance = ['admin', 'finance'];
 const stores = ['admin', 'storekeeper', 'procurement'];
@@ -416,7 +422,8 @@ export async function recordPurchaseOrderDecision(connection, {
     `SELECT p.id, p.reference, p.status,
        p.supplier_pricing_status AS supplierPricingStatus,
        p.total, p.created_by AS createdBy,
-       r.id AS requisitionId, f.reference AS rfq
+       r.id AS requisitionId, r.hod_id AS hodId, r.department_id AS departmentId,
+       f.reference AS rfq
       FROM purchase_orders p
       JOIN rfqs f ON f.id = p.rfq_id
       JOIN requisitions r ON r.id = f.requisition_id
@@ -425,9 +432,6 @@ export async function recordPurchaseOrderDecision(connection, {
   );
   if (!order) throw httpError(404, 'Purchase order not found.');
   if (order.status !== 'Pending approval') throw httpError(409, 'This purchase order has already been decided.');
-  if (['Required', 'Collecting'].includes(order.supplierPricingStatus)) {
-    throw httpError(409, 'Award a submitted Supplier quotation before internal approval.');
-  }
 
   if (approval) {
     if (approval.status !== 'Pending') throw httpError(409, 'This approval request is no longer pending.');
@@ -469,18 +473,46 @@ export async function recordPurchaseOrderDecision(connection, {
     },
     { previousStatus: 'Pending approval', newStatus: decision }
   );
-  await createNotification(
-    connection, null, `Purchase order ${decision.toLowerCase()}`,
-    `${order.reference} was ${decision.toLowerCase()}.`, `/purchase-orders/${id}`
+  // Procurement (the sender and every Procurement user) learns of the decision.
+  // When a Committee member approves, the Head of Department who approved the
+  // original request is told as well; when the HOD approves, Procurement alone.
+  const [[actor]] = await connection.execute('SELECT name, role FROM users WHERE id = ? LIMIT 1', [actorId]);
+  const decidedBy = actor?.name || approval?.recipientName || 'the reviewer';
+  const summary = `${order.reference} was ${decision.toLowerCase()} by ${decidedBy}${decisionComment ? `. Reason: ${decisionComment}` : '.'}`;
+  const notified = new Set();
+  async function tell(userId, link = `/purchase-orders/${id}`) {
+    const key = Number(userId);
+    if (!key || notified.has(key)) return;
+    notified.add(key);
+    await createNotification(connection, key, `Purchase order ${decision.toLowerCase()}`, summary, link);
+  }
+  if (approval?.senderUserId) await tell(approval.senderUserId);
+  const [procurementUsers] = await connection.execute(
+    `SELECT DISTINCT u.id FROM users u
+       LEFT JOIN user_roles ur ON ur.user_id = u.id
+       LEFT JOIN roles r ON r.id = ur.role_id
+      WHERE u.active = TRUE AND (u.role = 'procurement' OR r.slug = 'procurement')`
   );
-  if (approval?.senderUserId) {
-    await createNotification(
-      connection, approval.senderUserId, `Purchase order ${decision.toLowerCase()}`,
-      `${order.reference} was ${decision.toLowerCase()}${decisionComment ? `: ${decisionComment}` : ''}.`,
-      `/purchase-orders/${id}`
-    );
+  for (const row of procurementUsers) await tell(row.id);
+  const decidedByRole = actor?.role || approval?.recipientRole;
+  if (decision === 'Approved' && decidedByRole === 'committee') {
+    const hodLink = `#/hod/Payment%20Requests`;
+    if (order.hodId) await tell(order.hodId, hodLink);
+    if (order.departmentId) {
+      const [hods] = await connection.execute(
+        `SELECT DISTINCT u.id FROM users u
+           LEFT JOIN user_roles ur ON ur.user_id = u.id
+           LEFT JOIN roles r ON r.id = ur.role_id
+          WHERE u.active = TRUE AND (u.role = 'approver' OR r.slug = 'approver')
+            AND (u.department_id = ? OR EXISTS (
+              SELECT 1 FROM hod_department_assignments hda WHERE hda.user_id = u.id AND hda.department_id = ?))`,
+        [order.departmentId, order.departmentId]
+      );
+      for (const row of hods) await tell(row.id, hodLink);
+    }
   }
   return { order, approval };
+
 }
 
 export async function notifySenderOfDecision(actorId, approval, decision, decisionComment) {
@@ -1361,15 +1393,17 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
   }, res, next);
 });
 
-// Administrators may review or approve purchase orders. Procurement prepares
-// documents but is intentionally not in this list.
+// Heads of Department (Approvers) and Procurement Committee members may be
+// chosen to approve a purchase order. Procurement prepares the document and is
+// intentionally not in this list.
 router.get('/purchase-orders/approvers', allowRoles(...procurement), async (req, res, next) => {
   try {
     const [users] = await pool.execute(
-      `SELECT id, name, email, role, active
-         FROM users
-        WHERE active = TRUE AND role = 'admin'
-        ORDER BY name, id`
+      `SELECT u.id, u.name, u.email, u.role, u.active, d.name AS department
+         FROM users u LEFT JOIN departments d ON d.id = u.department_id
+        WHERE u.active = TRUE AND ${APPROVER_ROLE_SQL} AND u.id <> ?
+        ORDER BY FIELD(u.role, 'approver', 'committee'), u.name, u.id`,
+      [req.user.id]
     );
     return res.json({ users });
   } catch (error) { return next(error); }
@@ -1400,16 +1434,13 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
     if (order.status !== 'Pending approval') {
       throw httpError(409, 'Only a pending purchase order can be sent for review.');
     }
-    if (['Required', 'Collecting'].includes(order.supplierPricingStatus)) {
-      throw httpError(409, 'Award a submitted Supplier quotation before sending the Purchase Order for internal approval.');
-    }
 
     const [[recipient]] = await connection.execute(
-      `SELECT id, name, email, role, active FROM users
-        WHERE id = ? AND active = TRUE AND role = 'admin'`,
+      `SELECT u.id, u.name, u.email, u.role, u.active FROM users u
+        WHERE u.id = ? AND u.active = TRUE AND ${APPROVER_ROLE_SQL}`,
       [recipientId]
     );
-    if (!recipient) throw httpError(400, 'Choose an active registered Administrator.');
+    if (!recipient) throw httpError(400, 'Choose an active Head of Department or Procurement Committee member.');
     if (Number(recipient.id) === Number(req.user.id)) {
       throw httpError(400, 'Choose another authorized user; you cannot review a purchase order you prepared.');
     }
@@ -1467,9 +1498,9 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
       { previousStatus: 'Pending approval', newStatus: 'Pending approval' }
     );
     await createNotification(
-      connection, recipient.id, 'Purchase order awaiting your review',
-      `${order.reference} was sent to you for review by ${sender.name}.`,
-      `/purchase-orders/${id}`
+      connection, recipient.id, 'Purchase order awaiting your approval',
+      `${order.reference} was sent to you for approval by ${sender.name}. Open the secure link in your email to approve or reject it.`,
+      `/po-approval/${encodeURIComponent(rawToken)}`
     );
 
     const approvalRow = {

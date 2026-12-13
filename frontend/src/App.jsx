@@ -864,7 +864,14 @@ export default function App() {
       setNotificationsOpen(false);
 
       const parsed = parseRoute(link);
+      // A purchase-order approval request links to its signed approval page,
+      // which lives outside the staff portals: open it directly.
+      if (parsed.portal === PORTALS.PURCHASE_ORDER_APPROVAL && parsed.query.token) {
+        window.location.assign(link);
+        return;
+      }
       if (canonicalPage(parsed.page) === RECEIVED_REQUESTS_PAGE && canAccessPage(user, RECEIVED_REQUESTS_PAGE)) {
+
         go('admin', RECEIVED_REQUESTS_PAGE, { view: parsed.query.request });
         void loadData();
         return;

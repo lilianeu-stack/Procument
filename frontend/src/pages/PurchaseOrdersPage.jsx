@@ -161,8 +161,10 @@ function supplierFor(rfq) {
   };
 }
 
+// A purchase order first goes to a Head of Department or Committee member for
+// approval; only an approved order can be sent to the supplier.
 function canSendForApproval(order) {
-  return !['Required', 'Collecting'].includes(order?.supplierPricingStatus);
+  return order?.status === 'Pending approval';
 }
 
 // Only itemized lines submitted by the supplier can be placed on a purchase order.
@@ -912,12 +914,13 @@ export default function PurchaseOrdersPage({
                     onClick={() => { setNotice(''); setSendOrder(order); }} className={rowPrimaryActionClass}>
                     <Mail size={12} />Send for approval
                   </button>}
-                  {canCreate && order.status === 'Pending approval' && order.supplierPricingStatus !== 'Awarded' && <button type="button"
-                    onClick={() => { void emailPurchaseOrder(order); }} disabled={sendBusy} className={rowActionClass}>
-                    <Send size={12} />{sendBusy ? 'Sending…' : 'Send to Suppliers'}
+                  {canCreate && order.status === 'Approved' && <button type="button"
+                    onClick={() => { void emailPurchaseOrder(order); }} disabled={sendBusy} className={rowPrimaryActionClass}>
+                    <Send size={12} />{sendBusy ? 'Sending…' : 'Send to Supplier'}
                   </button>}
-                  {canApprove && order.status === 'Pending approval' && canSendForApproval(order) && <div className="grid grid-cols-2 gap-1.5">
+                  {canApprove && order.status === 'Pending approval' && order.approval?.status === 'Pending' && <div className="grid grid-cols-2 gap-1.5">
                     <button type="button" onClick={() => decide(order.id, 'Approved')}
+
                       className="min-h-8 rounded-lg border border-brand bg-white px-2 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1">Approve</button>
                     <button type="button" onClick={() => decide(order.id, 'Rejected')}
                       className="min-h-8 rounded-lg border border-brand bg-white px-2 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1">Reject</button>
@@ -955,7 +958,7 @@ export default function PurchaseOrdersPage({
         <div className="flex flex-wrap gap-2">
           {canEditPurchaseOrder(detail, user) && <button type="button" onClick={() => setDetailMode('edit')} className="inline-flex items-center gap-1.5 rounded-lg border border-brand px-3 py-2 text-xs font-bold text-black"><Pencil size={14} />Edit</button>}
           {canCreate && detail.status === 'Pending approval' && canSendForApproval(detail) && <button type="button" onClick={() => { setNotice(''); setSendOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black"><Mail size={14} />Send for approval</button>}
-          {canCreate && detail.status === 'Pending approval' && detail.supplierPricingStatus !== 'Awarded' && <button type="button" onClick={() => { void emailPurchaseOrder(detail); }} disabled={sendBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Send size={14} />{sendBusy ? 'Sending…' : 'Send to Suppliers'}</button>}
+          {canCreate && detail.status === 'Approved' && <button type="button" onClick={() => { void emailPurchaseOrder(detail); }} disabled={sendBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Send size={14} />{sendBusy ? 'Sending…' : 'Send to Supplier'}</button>}
           <button type="button" onClick={closeDetail} className="rounded-lg border border-brand px-3 py-2 text-xs font-bold">Close</button>
         </div>
       </div>

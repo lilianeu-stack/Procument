@@ -1,0 +1,26 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
+
+test('a purchase order is approved by a Head of Department or Committee member before it reaches the supplier', () => {
+  const workflows = read('../../backend/src/routes/workflows.js');
+  const approvals = read('../../backend/src/routes/purchase-order-approvals.js');
+  const pricing = read('../../backend/src/routes/purchase-order-pricing.js');
+  const page = read('../src/pages/PurchaseOrdersPage.jsx');
+  const approvalPage = read('../src/components/portals/PurchaseOrderApprovalPage.jsx');
+
+  assert.match(workflows, /const purchaseOrderDecisionRoles = \['admin', 'approver', 'committee'\];/);
+  assert.match(workflows, /r\.slug IN \('approver', 'committee'\)/);
+  assert.match(workflows, /Choose an active Head of Department or Procurement Committee member\./);
+  assert.match(workflows, /`\/po-approval\/\$\{encodeURIComponent\(rawToken\)\}`/);
+  assert.match(workflows, /if \(decision === 'Approved' && decidedByRole === 'committee'\)/);
+  assert.match(workflows, /u\.role = 'procurement' OR r\.slug = 'procurement'/);
+  assert.match(approvals, /An approval reason is required\./);
+  assert.match(pricing, /if \(record\.row\.status !== 'Approved'\)/);
+  assert.match(page, /return order\?\.status === 'Pending approval';/);
+  assert.match(page, /order\.status === 'Approved' && <button type="button"[\s\S]*?Send to Supplier/);
+  assert.doesNotMatch(page, /Send to Suppliers/);
+  assert.match(approvalPage, /Approval reason \*/);
+});

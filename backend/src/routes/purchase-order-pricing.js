@@ -542,7 +542,11 @@ protectedRouter.post('/purchase-orders/:id/send-to-supplier', allowRoles(...proc
     // supplier receives the created purchase order with its signatures rather
     // than an RFQ or a pricing form.
     const record = await fetchRecord('purchaseOrder', purchaseOrderId, req.user);
+    if (record.row.status !== 'Approved') {
+      throw httpError(409, 'Send the purchase order for approval first. It can be sent to the supplier once it has been approved.');
+    }
     const supplierEmail = normalizeEmail(record.row.supplierEmail);
+
     if (!validEmail(supplierEmail)) {
       throw httpError(400, 'The registered supplier does not have a valid email address.');
     }

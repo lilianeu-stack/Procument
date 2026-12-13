@@ -73,7 +73,7 @@ export default function PurchaseOrderApprovalPage({ token }) {
   async function decide() {
     const decision = pendingDecision;
     if (!decision) return;
-    if (decision === 'Rejected' && !comment.trim()) { setError('A rejection reason is required.'); return; }
+    if (!comment.trim()) { setError(decision === 'Rejected' ? 'A rejection reason is required.' : 'An approval reason is required.'); return; }
     if (decision === 'Approved' && !approvedSignature) { setError('Upload the Approved by signature image before approving.'); return; }
     setBusy(true); setError(''); setNotice(''); setEmailWarning('');
     try {
@@ -190,9 +190,10 @@ export default function PurchaseOrderApprovalPage({ token }) {
                   ? 'You are approving this purchase order. A confirmation will be sent to the sender.'
                   : 'You are rejecting this purchase order. A reason is required and will be sent to the sender.'}</p>
               </div>
-              <label className="block text-xs font-bold">{pendingDecision === 'Approved' ? 'Optional approval comment' : 'Rejection reason *'}
+              <label className="block text-xs font-bold">{pendingDecision === 'Approved' ? 'Approval reason *' : 'Rejection reason *'}
                 <textarea rows="3" value={comment} onChange={(event) => { setComment(event.target.value); setError(''); }}
-                  placeholder={pendingDecision === 'Approved' ? 'Add an optional comment…' : 'Explain why this purchase order is being rejected…'}
+                  placeholder={pendingDecision === 'Approved' ? 'Explain why this purchase order is approved…' : 'Explain why this purchase order is being rejected…'}
+
                   className="field mt-1 h-auto py-2" />
               </label>
               {pendingDecision === 'Approved' && <div>
