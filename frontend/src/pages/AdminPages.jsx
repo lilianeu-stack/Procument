@@ -573,7 +573,7 @@ function PermissionGroups({
 }
 
 export function AccessControlPage({
-  users, user, onGetRoles, onGetPermissions, onCreateRole, onUpdateRole, onDeleteRole
+  users, user, onGetRoles, onGetPermissions, onCreateRole, onUpdateRole, onDeleteRole, onUserActivity
 }) {
   const { notify } = useNotifications();
   const canManageRoles = userCan(user, 'manage', 'Roles');
@@ -593,7 +593,8 @@ export function AccessControlPage({
   const loaders = useRef({ onGetRoles, onGetPermissions, canManageRoles, canManagePermissions });
   loaders.current = { onGetRoles, onGetPermissions, canManageRoles, canManagePermissions };
 
-  const [roleUsersOpen, setRoleUsersOpen] = useState(false);
+  const [roleUserSearch, setRoleUserSearch] = useState('');
+  const [roleUserDetails, setRoleUserDetails] = useState(null);
   const currentRole = roles.find((role) => role.slug === selectedRoleSlug);
   const visibleRoles = sortRoles(roles.filter((role) =>
     `${role.name} ${role.description || ''}`.toLowerCase().includes(roleSearch.trim().toLowerCase())
@@ -709,14 +710,30 @@ export function AccessControlPage({
   }
 
   const isRoleDetails = roleView === 'details' && currentRole;
+  const isRoleUsers = roleView === 'users' && currentRole;
   const isRoleForm = roleView === 'create' || roleView === 'edit';
+  const roleUsers = currentRole ? usersWithRole(currentRole.slug) : [];
+  const visibleRoleUsers = roleUsers.filter((person) =>
+    ` `.toLowerCase().includes(roleUserSearch.trim().toLowerCase())
+  );
   const pageTitle = roleView === 'create' ? 'Create Role'
     : roleView === 'edit' ? 'Edit Role'
-      : isRoleDetails ? currentRole.name : 'Roles & Permissions';
+      : isRoleUsers ? `Users with the  role`
+        : isRoleDetails ? currentRole.name : 'Roles & Permissions';
   const pageDescription = roleView === 'create' ? 'Name the role and assign the permissions it grants.'
     : roleView === 'edit' ? 'Update the role name, description, and permissions.'
-      : isRoleDetails ? currentRole.description || 'Review the subjects and permissions granted by this role.'
-        : 'Manage roles and the permissions assigned to each role. Assign roles to people from the Users page.';
+      : isRoleUsers ? 'Search by name or email and open View to see the account details.'
+        : isRoleDetails ? currentRole.description || 'Review the subjects and permissions granted by this role.'
+          : 'Manage roles and the permissions assigned to each role. Assign roles to people from the Users page.';
+
+  async function viewRoleUser(person) {
+    setError('');
+    try {
+      setRoleUserDetails(await onUserActivity(person.id));
+    } catch (exception) {
+      setError(exception.message || 'The account details could not be loaded.');
+    }
+  }
 
   return <>
     <PageCard title={pageTitle} description={pageDescription} className="shadow-dashboard">
@@ -763,6 +780,40 @@ export function AccessControlPage({
             </div>)}
             {!visibleRoles.length && <EmptyState>{roles.length ? 'No roles match your search.' : 'No roles are available.'}</EmptyState>}
           </div>
+        </div>}
+
+        {isRoleUsers && <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button type="button" onClick={() => { setRoleView('details'); setError(''); }}
+              className={secondaryActionClass}><ChevronLeft size={15} />Back to {currentRole.name}</button>
+            <label className="relative block w-full max-w-md">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
+              <input value={roleUserSearch} onChange={(event) => setRoleUserSearch(event.target.value)}
+                className="field pl-9" placeholder="Search by name or email…" aria-label="Search users with this role" />
+            </label>
+          </div>
+          <div className="overflow-hidden rounded-lg border border-brand">
+            <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto_auto] gap-3 bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
+              <span>User</span><span>Department</span><span className="min-w-16">Status</span><span className="min-w-20 text-right">Actions</span>
+            </div>
+            {visibleRoleUsers.map((person) => <div key={person.id}
+              className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto_auto] items-center gap-3 border-t border-subtle px-3 py-2.5 text-xs">
+              <span className="min-w-0">
+                <strong className="block truncate text-sm text-black">{person.name}</strong>
+                <span className="block truncate text-black">{person.email}</span>
+              </span>
+              <span className="truncate text-black">{person.department || 'Unassigned'}</span>
+              <span className="min-w-16 text-black">{person.active ? 'Active' : 'Inactive'}</span>
+              <span className="flex min-w-20 justify-end">
+                <button type="button" onClick={() => { void viewRoleUser(person); }} aria-label={`View `}
+                  className={secondaryActionClass}><Eye size={14} />View</button>
+              </span>
+            </div>)}
+            {!visibleRoleUsers.length && <p className="px-3 py-6 text-center text-xs text-black">
+              {roleUsers.length ? 'No users match your search.' : 'No user holds this role yet. Assign it from the Users page.'}
+            </p>}
+          </div>
+          <p className="text-[11px] text-black">{visibleRoleUsers.length} of {roleUsers.length} users shown.</p>
         </div>}
 
         {isRoleForm && <form onSubmit={saveRole} className="space-y-5">
@@ -815,7 +866,7 @@ export function AccessControlPage({
             <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
               className={secondaryActionClass}><ChevronLeft size={15} />Back to roles</button>
             <div className="flex gap-2">
-              <button type="button" onClick={() => setRoleUsersOpen(true)}
+              <button type="button" onClick={() => { setRoleUserSearch(''); setRoleView('users'); setError(''); }}
                 className={secondaryActionClass}><Users size={15} />Access users ({usersWithRole(currentRole.slug).length})</button>
               <button type="button" onClick={() => startEditRole(currentRole)} disabled={busy}
                 className={secondaryActionClass}><Pencil size={15} />Edit Role</button>
@@ -831,27 +882,6 @@ export function AccessControlPage({
             <div><dt className="text-[10px] font-bold uppercase tracking-wide text-black">Description</dt>
               <dd className="mt-1 text-sm">{currentRole.description || 'No description provided.'}</dd></div>
           </dl>
-          {roleUsersOpen && <Modal title={`Users with the ${currentRole.name} role`} onClose={() => setRoleUsersOpen(false)}>
-            {usersWithRole(currentRole.slug).length
-              ? <div className="overflow-hidden rounded-lg border border-brand">
-                <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
-                  <span>User</span><span>Department</span><span>Status</span>
-                </div>
-                {usersWithRole(currentRole.slug).map((person) => <div key={person.id}
-                  className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] items-center gap-3 border-t border-subtle px-3 py-2.5 text-xs">
-                  <span className="min-w-0">
-                    <strong className="block truncate text-sm text-black">{person.name}</strong>
-                    <span className="block truncate text-black">{person.email}</span>
-                  </span>
-                  <span className="truncate text-black">{person.department || 'Unassigned'}</span>
-                  <span className="text-black">{person.active ? 'Active' : 'Inactive'}</span>
-                </div>)}
-              </div>
-              : <p className="py-6 text-center text-xs text-black">No user holds this role yet. Assign it under User Assignments.</p>}
-            <div className="mt-4 flex justify-end">
-              <button type="button" onClick={() => setRoleUsersOpen(false)} className={secondaryActionClass}>Close</button>
-            </div>
-          </Modal>}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold">Subjects & Permissions</h3>
@@ -867,6 +897,7 @@ export function AccessControlPage({
       </>}
     </div>
     </PageCard>
+    {roleUserDetails && <UserDetailsDialog data={roleUserDetails} onClose={() => setRoleUserDetails(null)} />}
 
   </>;
 }
