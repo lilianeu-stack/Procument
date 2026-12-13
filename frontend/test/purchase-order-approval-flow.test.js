@@ -12,7 +12,8 @@ test('a purchase order is approved by a Head of Department or Committee member b
   const approvalPage = read('../src/components/portals/PurchaseOrderApprovalPage.jsx');
 
   assert.match(workflows, /const purchaseOrderDecisionRoles = \['admin', 'approver', 'committee'\];/);
-  assert.match(workflows, /r\.slug IN \('approver', 'committee'\)/);
+  assert.match(workflows, /const APPROVER_ROLE_SQL = `\(\$\{HOD_ROLE_SQL\} OR \$\{COMMITTEE_SQL\}\)`;/);
+
   assert.match(workflows, /return res\.json\(\{ users, others, committeeWithoutAccount: withoutAccount \}\);/);
   assert.match(workflows, /FROM procurement_committee_members cm WHERE LOWER\(cm\.email\) = LOWER\(u\.email\)/);
   assert.match(workflows, /Choose an active Head of Department or Procurement Committee member\./);
