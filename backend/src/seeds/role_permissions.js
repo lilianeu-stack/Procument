@@ -21,7 +21,8 @@ export const accessRolePermissions = {
     'read_payments', 'manage_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications'
   ],
   petty_cash: ['read_payments', 'manage_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'manage_notifications'],
-  auditor: ['read_audit_logs', 'create_notifications'],
+  auditor: ['read_audit_logs', 'read_notifications', 'create_notifications'],
+
   committee: ['read_messages', 'send_messages', 'read_notifications', 'create_notifications']
 };
 

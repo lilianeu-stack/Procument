@@ -234,9 +234,35 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-department-review-seed-cleanup-v1')"
       );
     }
+    // Several roles were created or extended after their seed markers had
+    // already been recorded, so some documented defaults never reached the
+    // database (Petty Cash profile/notification grants, Procurement
+    // read_users, Auditor notifications). Grant every role its documented
+    // defaults once more; INSERT IGNORE keeps every grant an administrator
+    // added or removed through Access Control intact except for re-adding
+    // the defaults listed in seeds/role_permissions.js.
+    const [[roleDefaultsBackfill]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-role-defaults-backfill-v2'"
+    );
+    if (!roleDefaultsBackfill) {
+      for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
+        for (const actionSlug of actionSlugs) {
+          await connection.execute(
+            `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+             SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+             WHERE r.slug = ?`,
+            [actionSlug, roleSlug]
+          );
+        }
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-role-defaults-backfill-v2')"
+      );
+    }
     const [[userSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-user-role-backfill-v1'"
     );
+
     if (!userSeed) {
       await connection.execute(
         `INSERT IGNORE INTO user_roles (user_id, role_id)
