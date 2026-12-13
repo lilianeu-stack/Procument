@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, Check, CheckCircle2, ChevronDown, Clock3, FileEdit, FileText,
   Plus, RefreshCw, Search, Send, X as XIcon
@@ -218,6 +218,8 @@ export default function RfqsPage({
   const [emailBusy, setEmailBusy] = useState(false);
   const [committeeBusy, setCommitteeBusy] = useState(false);
   const [selectedRfqIds, setSelectedRfqIds] = useState([]);
+  const reviewRfqIds = useMemo(() => selectedRfqIds.map(Number), [selectedRfqIds]);
+
   const [statusFilter, setStatusFilter] = useState(query.status || '');
   const assignedRoles = rolesForUser(user);
   const canAward = assignedRoles.some((role) => ['admin', 'committee'].includes(role))
@@ -687,7 +689,7 @@ export default function RfqsPage({
     </PageCard></div>}
 
     {reviewOpen && <CommitteeReviewModal
-      rfqIds={selectedRfqIds.map(Number)}
+      rfqIds={reviewRfqIds}
       members={committeeMembers}
       onClose={() => setReviewOpen(false)}
       onPreview={onPreviewCommittee}
