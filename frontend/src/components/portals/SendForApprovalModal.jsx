@@ -11,6 +11,8 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [recipientId, setRecipientId] = useState('');
   const [otherId, setOtherId] = useState('');
+  const [otherSearch, setOtherSearch] = useState('');
+  const [committeeWithoutAccount, setCommitteeWithoutAccount] = useState([]);
   const [message, setMessage] = useState('');
   const [stage, setStage] = useState('compose');
   const [busy, setBusy] = useState(false);
@@ -26,6 +28,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         const list = response.users || response.approvers || [];
         setUsers(Array.isArray(list) ? list : []);
         setOthers(Array.isArray(response.others) ? response.others : []);
+        setCommitteeWithoutAccount(Array.isArray(response.committeeWithoutAccount) ? response.committeeWithoutAccount : []);
       })
       .catch((exception) => { if (active) setError(exception.message || 'Could not load eligible approvers.'); })
       .finally(() => { if (active) setLoadingUsers(false); });
@@ -39,6 +42,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
     [users, others, recipientId, otherId]
   );
   const emailDelivery = result?.emailDelivery;
+  const visibleOthers = others.filter((user) =>
+    `${user.name} ${user.email} ${user.department || ''}`.toLowerCase().includes(otherSearch.trim().toLowerCase())
+  );
 
   async function confirmSend() {
     if (!recipient) { setError('Choose an authorized recipient.'); return; }
@@ -106,22 +112,37 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
           <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Authorized recipient</h3>
           {loadingUsers ? <div className="flex items-center gap-2 py-6 text-xs text-black"><Loader2 size={14} className="animate-spin" />Loading registered reviewers…</div> : <>
             <label className="block text-xs font-bold">Select a registered user
-              <select value={recipientId} onChange={(event) => { setRecipientId(event.target.value); setOtherId(''); setError(''); }} className="field mt-1">
-                <option value="">Choose an authorized reviewer…</option>
+              <select value={recipientId} onChange={(event) => { setRecipientId(event.target.value); setOtherId(''); setOtherSearch(''); setError(''); }} className="field mt-1">
+                <option value="">Choose the Head of Department…</option>
                 {users.map((user) => <option key={user.id} value={user.id}>
                   {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
                 </option>)}
-                {others.length > 0 && <option value="other">Other user…</option>}
+                <option value="other">Other user (Procurement Committee member)…</option>
               </select>
             </label>
-            {recipientId === 'other' && <label className="mt-3 block text-xs font-bold">Choose the other user
-              <select value={otherId} onChange={(event) => { setOtherId(event.target.value); setError(''); }} className="field mt-1">
-                <option value="">Choose a registered user…</option>
-                {others.map((user) => <option key={user.id} value={user.id}>
-                  {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
-                </option>)}
-              </select>
-            </label>}
+            {recipientId === 'other' && <div className="mt-3 space-y-2">
+              <label className="block text-xs font-bold">Search Committee members
+                <input value={otherSearch} onChange={(event) => setOtherSearch(event.target.value)}
+                  placeholder="Type a name or email…" className="field mt-1" />
+              </label>
+              <div className="max-h-56 overflow-y-auto rounded-lg border border-brand">
+                {visibleOthers.map((user) => <label key={user.id}
+                  className={`flex cursor-pointer items-center gap-3 border-t border-subtle px-3 py-2 text-xs first:border-t-0 ${String(user.id) === String(otherId) ? 'bg-hover' : ''}`}>
+                  <input type="radio" name="other-recipient" value={user.id} checked={String(user.id) === String(otherId)}
+                    onChange={() => { setOtherId(String(user.id)); setError(''); }} />
+                  <span className="min-w-0">
+                    <strong className="block truncate text-black">{user.name}</strong>
+                    <span className="block truncate text-black">{user.email}{user.department ? ` · ${user.department}` : ''}</span>
+                  </span>
+                </label>)}
+                {!visibleOthers.length && <p className="px-3 py-4 text-center text-xs text-black">
+                  {others.length ? 'No Committee member matches your search.' : 'No Procurement Committee member has an account yet.'}
+                </p>}
+              </div>
+              {committeeWithoutAccount.length > 0 && <p className="text-[10px] text-black">
+                Not listed (no account to sign in with): {committeeWithoutAccount.map((person) => person.name).join(', ')}. Create their accounts on the Users page to make them selectable.
+              </p>}
+            </div>}
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">
               <div className="flex items-center gap-2 font-bold text-black"><ShieldCheck size={14} />Authorized Purchase Order reviewer</div>
               <dl className="mt-3 grid gap-2 sm:grid-cols-3">
@@ -172,7 +193,8 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         </div>
       </>}
 
-      <p className="flex items-center gap-2 text-[10px] text-black"><Mail size={12} />Choose the Head of Department (Approver), a Procurement Committee member, or another registered user. The supplier is contacted only after approval.</p>
+      <p className="flex items-center gap-2 text-[10px] text-black"><Mail size={12} />Choose the Head of Department (Approver) or, under Other user, a Procurement Committee member. The supplier is contacted only after approval.</p>
+
 
     </div>
   </Modal>;

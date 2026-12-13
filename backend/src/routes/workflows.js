@@ -30,9 +30,16 @@ const procurement = ['admin', 'procurement'];
 // Procurement Committee member chosen by Procurement when it is sent for
 // approval. Administrators keep their direct decision rights.
 const purchaseOrderDecisionRoles = ['admin', 'approver', 'committee'];
-const APPROVER_ROLE_SQL = `(u.role IN ('approver', 'committee') OR EXISTS (
+const HOD_ROLE_SQL = `(u.role = 'approver' OR EXISTS (
   SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
-   WHERE ur.user_id = u.id AND r.slug IN ('approver', 'committee')))`;
+   WHERE ur.user_id = u.id AND r.slug = 'approver'))`;
+// Committee people: accounts with the Committee role, or accounts whose email
+// is registered on the Procurement Committee page.
+const COMMITTEE_SQL = `(u.role = 'committee' OR EXISTS (
+  SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+   WHERE ur.user_id = u.id AND r.slug = 'committee')
+  OR EXISTS (SELECT 1 FROM procurement_committee_members cm WHERE LOWER(cm.email) = LOWER(u.email)))`;
+const APPROVER_ROLE_SQL = `(${HOD_ROLE_SQL} OR ${COMMITTEE_SQL})`;
 const committee = ['admin', 'committee'];
 const finance = ['admin', 'finance'];
 const stores = ['admin', 'storekeeper', 'procurement'];
@@ -1401,23 +1408,29 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
 // intentionally not in this list.
 router.get('/purchase-orders/approvers', allowRoles(...procurement), async (req, res, next) => {
   try {
+    // Heads of Department first; "Other user" then offers the Procurement
+    // Committee members who have an account to sign in with.
     const [users] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.role, u.active, d.name AS department
          FROM users u LEFT JOIN departments d ON d.id = u.department_id
-        WHERE u.active = TRUE AND ${APPROVER_ROLE_SQL} AND u.id <> ?
-        ORDER BY FIELD(u.role, 'approver', 'committee'), u.name, u.id`,
-      [req.user.id]
-    );
-    // Any other active user may also be chosen ("Other user") when the
-    // approval must go to someone outside the HOD and Committee roles.
-    const [others] = await pool.execute(
-      `SELECT u.id, u.name, u.email, u.role, u.active, d.name AS department
-         FROM users u LEFT JOIN departments d ON d.id = u.department_id
-        WHERE u.active = TRUE AND NOT ${APPROVER_ROLE_SQL} AND u.id <> ?
+        WHERE u.active = TRUE AND ${HOD_ROLE_SQL} AND u.id <> ?
         ORDER BY u.name, u.id`,
       [req.user.id]
     );
-    return res.json({ users, others });
+    const [others] = await pool.execute(
+      `SELECT u.id, u.name, u.email, u.role, u.active, d.name AS department
+         FROM users u LEFT JOIN departments d ON d.id = u.department_id
+        WHERE u.active = TRUE AND ${COMMITTEE_SQL} AND u.id <> ?
+        ORDER BY u.name, u.id`,
+      [req.user.id]
+    );
+    const [withoutAccount] = await pool.execute(
+      `SELECT CONCAT(cm.first_name, ' ', cm.last_name) AS name, cm.email
+         FROM procurement_committee_members cm
+        WHERE NOT EXISTS (SELECT 1 FROM users u WHERE LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE)
+        ORDER BY cm.first_name, cm.last_name`
+    );
+    return res.json({ users, others, committeeWithoutAccount: withoutAccount });
   } catch (error) { return next(error); }
 });
 
@@ -1448,10 +1461,12 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
     }
 
     const [[recipient]] = await connection.execute(
-      'SELECT u.id, u.name, u.email, u.role, u.active FROM users u WHERE u.id = ? AND u.active = TRUE',
+      `SELECT u.id, u.name, u.email, u.role, u.active FROM users u
+        WHERE u.id = ? AND u.active = TRUE AND ${APPROVER_ROLE_SQL}`,
       [recipientId]
     );
-    if (!recipient) throw httpError(400, 'Choose an active registered user to approve this purchase order.');
+    if (!recipient) throw httpError(400, 'Choose an active Head of Department or Procurement Committee member.');
+
     if (Number(recipient.id) === Number(req.user.id)) {
       throw httpError(400, 'Choose another authorized user; you cannot review a purchase order you prepared.');
     }

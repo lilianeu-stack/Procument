@@ -13,11 +13,14 @@ test('a purchase order is approved by a Head of Department or Committee member b
 
   assert.match(workflows, /const purchaseOrderDecisionRoles = \['admin', 'approver', 'committee'\];/);
   assert.match(workflows, /r\.slug IN \('approver', 'committee'\)/);
-  assert.match(workflows, /return res\.json\(\{ users, others \}\);/);
-  assert.match(workflows, /Choose an active registered user to approve this purchase order\./);
+  assert.match(workflows, /return res\.json\(\{ users, others, committeeWithoutAccount: withoutAccount \}\);/);
+  assert.match(workflows, /FROM procurement_committee_members cm WHERE LOWER\(cm\.email\) = LOWER\(u\.email\)/);
+  assert.match(workflows, /Choose an active Head of Department or Procurement Committee member\./);
   const modal = read('../src/components/portals/SendForApprovalModal.jsx');
-  assert.match(modal, /<option value="other">Other user…<\/option>/);
-  assert.match(modal, /Choose the other user/);
+  assert.match(modal, /<option value="other">Other user \(Procurement Committee member\)…<\/option>/);
+  assert.match(modal, /Search Committee members/);
+  assert.match(modal, /type="radio" name="other-recipient"/);
+
 
   assert.match(workflows, /`\/po-approval\/\$\{encodeURIComponent\(rawToken\)\}`/);
   assert.match(workflows, /if \(decision === 'Approved' && decidedByRole === 'committee'\)/);
