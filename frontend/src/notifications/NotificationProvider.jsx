@@ -61,7 +61,7 @@ function moduleFromPath(path) {
   if (value.startsWith('/inventory')) return 'Inventory';
   if (value.startsWith('/store-requests')) return 'Store requests';
   if (value.startsWith('/goods-receipts')) return 'Goods receipts';
-  if (value.startsWith('/invoices')) return 'Invoices';
+
   if (value.startsWith('/suppliers')) return 'Suppliers';
   if (value.startsWith('/email')) return 'Email';
   if (value.startsWith('/admin')) return 'Administration';

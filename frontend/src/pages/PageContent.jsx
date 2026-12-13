@@ -7,7 +7,7 @@ import ProcurementCommitteePage from './ProcurementCommitteePage.jsx';
 import RfqsPage from './RfqsPage.jsx';
 import PurchaseOrdersPage from './PurchaseOrdersPage.jsx';
 import GoodsReceiptsPage from './GoodsReceiptsPage.jsx';
-import InvoicesPage from './InvoicesPage.jsx';
+
 import StoreRequestsPage from './StoreRequestsPage.jsx';
 import { AccessControlPage, AuditLogsPage, UsersPage } from './AdminPages.jsx';
 import DocumentArchivePage from '../components/portals/DocumentArchivePage.jsx';
@@ -213,8 +213,6 @@ export default function PageContent({
       onCreateSupplierGRN={actions.onCreateSupplierGRN}
       onSupplierDecision={actions.onSupplierDecision}
     />;
-  } else if (page === 'Invoices') {
-    content = <InvoicesPage invoices={data.invoices} orders={data.purchaseOrders} user={data.user} onCreate={actions.onCreateInvoice} onDecision={actions.onInvoiceDecision} />;
   } else if (page === 'Store requests') {
     content = <StoreRequestsPage requests={data.storeRequests} items={data.items} user={data.user} onCreate={actions.onCreateStoreRequest} onDecision={actions.onStoreDecision} onIssue={actions.onIssueStoreRequest} />;
   } else if (page === 'Users') {

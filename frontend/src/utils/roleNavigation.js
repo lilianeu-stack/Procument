@@ -31,7 +31,6 @@ const procurementIcons = {
   [PROFILE_PAGE]: UserRound,
   'Purchase orders': ShoppingCart,
   'Goods receipts': ArrowDownToLine,
-  Invoices: FileText,
   Suppliers: Truck,
   'Stock overview': Boxes,
   'Stock movements': Activity,
@@ -100,9 +99,9 @@ const ROLE_NAVIGATION = {
       ['Purchase orders', ShoppingCart],
       ['Goods receipts', ArrowDownToLine],
       ['Suppliers', Truck],
-      [PROCUREMENT_PROCESSING_PAGE, ClipboardCheck],
-      ['Invoices', FileText]
+      [PROCUREMENT_PROCESSING_PAGE, ClipboardCheck]
     ) },
+
     { section: 'INVENTORY', links: links(
       ['Stock overview', Boxes],
       ['Stock movements', Activity],

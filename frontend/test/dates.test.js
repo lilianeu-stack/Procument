@@ -79,7 +79,6 @@ test('business date helpers reject invalid dates and reversed ranges', () => {
 
 test('report field mappings use business-appropriate dates', () => {
   assert.equal(reportForPage('Goods receipts').defaultField, 'received');
-  assert.equal(reportForPage('Invoices').defaultField, 'submitted');
   assert.ok(reportForPage('Stock movements').fields.some((field) => field.key === 'movement'));
   assert.equal(reportForPage('Overview'), null);
   assert.deepEqual(dateQueryForFilter({ from: '2026-01-01', to: '2026-01-31', dateField: 'paid' }), {

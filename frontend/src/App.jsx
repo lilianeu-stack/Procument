@@ -98,7 +98,6 @@ function pageLabelForPath(path) {
   if (value.startsWith('/portal/stockkeeper')) return 'Stock Keeper Portal';
   if (value.startsWith('/inventory')) return 'Inventory';
   if (value.startsWith('/goods-receipts')) return 'Goods receipts';
-  if (value.startsWith('/invoices')) return 'Invoices';
   if (value.startsWith('/suppliers')) return 'Suppliers';
   if (value.startsWith('/admin')) return 'Administration';
   return 'Workspace';
@@ -455,7 +454,7 @@ export default function App() {
           may('Goods receipts')
             ? api('/goods-receipts/sent-suppliers')
             : Promise.resolve(empty.grnSuppliers),
-          may('Invoices') ? api(filtered('/invoices')) : Promise.resolve(empty.invoices),
+          Promise.resolve(empty.invoices),
           may('Store requests') ? api(filtered('/store-requests')) : Promise.resolve(empty.storeRequests),
           may('Notifications') ? api('/notifications') : Promise.resolve(empty.notifications),
           may(PROCUREMENT_COMMITTEE_PAGE)
@@ -896,8 +895,8 @@ export default function App() {
       const destination = parsedDestination && canAccessPage(user, parsedDestination) ? parsedDestination
         : link.includes('rfq') ? 'RFQs'
           : link.includes('purchase') ? RECEIVED_REQUESTS_PAGE
-            : link.includes('invoice') ? 'Invoices'
-              : link.includes('store') ? 'Store requests'
+            : link.includes('store') ? 'Store requests'
+
                 : link.includes('inventory') ? 'Stock movements' : RECEIVED_REQUESTS_PAGE;
       const safeDestination = canAccessPage(user, destination) ? destination
         : canAccessPage(user, RECEIVED_REQUESTS_PAGE) ? RECEIVED_REQUESTS_PAGE : defaultPageForUser(user);
@@ -1028,8 +1027,6 @@ export default function App() {
     updateRequesterRequest: (id, form) => mutate(`/portal/requester/requisitions/${id}`, form, 'PATCH'),
     onPODecision: (id, decision) => mutate(`/purchase-orders/${id}/decision`, { decision }, 'PATCH'),
     onReceivePO: (form) => mutate('/goods-receipts', form),
-    onCreateInvoice: (form) => mutate('/invoices', form),
-    onInvoiceDecision: (id, decision) => mutate(`/invoices/${id}/decision`, { decision }, 'PATCH'),
     onCreateStoreRequest: (form) => mutate('/store-requests', form),
     onStoreDecision: (id, decision) => mutate(`/store-requests/${id}/decision`, { decision }, 'PATCH'),
     onIssueStoreRequest: (id) => mutate(`/store-requests/${id}/issue`, {}, 'PATCH'),
@@ -1108,7 +1105,6 @@ export default function App() {
     && activePage !== 'RFQs'
     && activePage !== 'Purchase orders'
     && activePage !== 'Goods receipts'
-    && activePage !== 'Invoices'
     && activePage !== 'Messages'
     && activePage !== 'Stock movements'
     && activePage !== 'Store requests'

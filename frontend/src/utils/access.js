@@ -170,7 +170,6 @@ export const PROCUREMENT_PAGES = [
   'Notifications',
   PURCHASE_ORDERS_PAGE,
   'Goods receipts',
-  'Invoices',
   'Suppliers',
   'Stock overview',
   'Stock movements',
@@ -343,8 +342,7 @@ const PAGE_PERMISSIONS = {
   Instructions: [['read', 'Payment']],
   'Payment Records': [['read', 'Payment']],
   Ledger: [['read', 'Payment']],
-  Dashboard: [['read', 'Inventory']],
-  Invoices: [['read', 'Invoice']]
+  Dashboard: [['read', 'Inventory']]
 };
 
 export const ROLE_DASHBOARD_PAGES = [
@@ -362,7 +360,7 @@ const WORKSPACE_PAGE_GROUPS = [
     pages: [
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE, PROCUREMENT_COMMITTEE_PAGE,
       'RFQs', 'Email Inbox', 'Messages', 'Notifications', PURCHASE_ORDERS_PAGE,
-      'Goods receipts', 'Invoices', 'Suppliers'
+      'Goods receipts', 'Suppliers'
     ]
   },
   { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Store requests'] },
@@ -396,7 +394,7 @@ export function portalForPage(user, page, currentPortal = null) {
     [PORTALS.ADMIN, [
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
       PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Email Inbox', 'Messages', 'Notifications',
-      PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Invoices', 'Suppliers', 'Stock overview',
+      PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
       'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE
     ]],
     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
@@ -581,7 +579,8 @@ export function defaultPageForUser(user) {
     const rolePages = role === 'admin'
       ? ['Overview', RECEIVED_REQUESTS_PAGE, 'Users', ACCESS_CONTROL_PAGE, 'Messages', 'Notifications', PROFILE_PAGE]
       : role === 'procurement'
-        ? [...PROCUREMENT_PAGES, 'Invoices']
+        ? [...PROCUREMENT_PAGES]
+
         : role === 'committee' ? ['RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
           : role === 'auditor' ? ['Audit logs', PROFILE_PAGE]
             : portalForRole(role) === PORTALS.SUPERVISOR ? SUPERVISOR_PAGES

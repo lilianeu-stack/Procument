@@ -14,7 +14,7 @@ import { parseRoute, readRouteFromLocation } from '../src/utils/routes.js';
 import { ROLE_NAVIGATION, roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
 
 const adminSideRoles = ['admin', 'procurement', 'committee'];
-const sharedPages = ['Overview', 'RFQs', 'Goods receipts', 'Invoices', 'Suppliers', 'Stock overview', 'Store requests'];
+const sharedPages = ['Overview', 'RFQs', 'Goods receipts', 'Suppliers', 'Stock overview', 'Store requests'];
 const adminPortalRoles = ['admin', 'procurement'];
 const hiddenAdminPages = ['Requisitions', 'Approvals', 'Audit logs'];
 
@@ -130,7 +130,8 @@ test('Administrator keeps its shared pages while other portals stay isolated', (
   // Administrator's own copy must remain visible.
   for (const page of [
     'Overview', 'RFQs', 'Email Inbox', 'Messages', 'Notifications',
-    PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Invoices', 'Suppliers',
+    PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Suppliers',
+
     'Stock overview', 'Users', ACCESS_CONTROL_PAGE
   ]) {
     assert.equal(canAccessPage(admin, page), true, `Administrator should keep ${page}`);
