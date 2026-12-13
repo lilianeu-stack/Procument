@@ -49,15 +49,15 @@ test('message composers open as popups instead of inline forms', () => {
   assert.doesNotMatch(messages, /className="space-y-3 border-t border-subtle p-4"/);
 });
 
-test('role permissions edit in a popup and close after a successful save', () => {
+test('role permissions are edited through Edit Role, with a read-only list on the role page', () => {
   const adminPages = read('../src/pages/AdminPages.jsx');
 
-  assert.match(adminPages, /rolePermissionModalOpen && <Modal/);
-  assert.match(adminPages, /<PermissionGroups permissions=\{permissions\}[\s\S]*onToggle=\{\(slug\) => toggleValue\(slug, setSelectedPermissionSlugs\)\}/);
-  assert.match(adminPages, /await onUpdateRolePermissions\(currentRole\.slug, selectedPermissionSlugs\);[\s\S]*setRolePermissionModalOpen\(false\);/);
-  assert.match(adminPages, /rolePermissionError[\s\S]*Save Permissions/);
-  assert.match(adminPages, /className=\{primaryActionClass\}>Edit Permissions<\/button>/);
+  assert.doesNotMatch(adminPages, /rolePermissionModalOpen|Edit Permissions<\/button>|Save Permissions/);
+  assert.match(adminPages, /<PermissionGroups permissions=\{permissions\} selectedSlugs=\{currentRole\.permissionSlugs \|\| \[\]\}\s*onToggle=\{\(\) => \{\}\} disabled \/>/);
+  assert.match(adminPages, /use Edit Role to change them/);
+  assert.match(adminPages, /<h3 className="text-sm font-bold">Assign Permissions<\/h3>/);
 });
+
 
 test('supervisor review opens request details without approval or rejection controls', () => {
   const approvals = read('../src/components/portals/SupervisorApprovals.jsx');

@@ -590,7 +590,6 @@ export function AccessControlPage({
   const [selectedUserId, setSelectedUserId] = useState(users[0] ? String(users[0].id) : '');
   const [userRoleSlugs, setUserRoleSlugs] = useState([]);
   const [directPermissionSlugs, setDirectPermissionSlugs] = useState([]);
-  const [selectedPermissionSlugs, setSelectedPermissionSlugs] = useState([]);
   const [roleSearch, setRoleSearch] = useState('');
   const [permissionSearch, setPermissionSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -603,8 +602,6 @@ export function AccessControlPage({
   const [permissionFormOpen, setPermissionFormOpen] = useState(false);
   const [roleForm, setRoleForm] = useState({ name: '', description: '', permissionSlugs: [] });
   const [editingRoleSlug, setEditingRoleSlug] = useState(null);
-  const [rolePermissionModalOpen, setRolePermissionModalOpen] = useState(false);
-  const [rolePermissionError, setRolePermissionError] = useState('');
   const [permissionForm, setPermissionForm] = useState({
     actionSlug: '', action: '', subject: '', description: '', ownUserOnly: false
   });
@@ -683,10 +680,6 @@ export function AccessControlPage({
     setUserPermissionSearch('');
   }, [selectedUserId, users]);
 
-  useEffect(() => {
-    setSelectedPermissionSlugs(currentRole?.permissionSlugs || []);
-  }, [currentRole]);
-
   function toggleValue(value, setter) {
     setter((current) => current.includes(value)
       ? current.filter((item) => item !== value) : [...current, value]);
@@ -731,39 +724,6 @@ export function AccessControlPage({
     } catch (exception) {
       setError(exception.message || 'Unable to update user permissions.');
     } finally { setBusy(false); }
-  }
-
-  async function saveRolePermissions() {
-    if (!currentRole) {
-      notify({ type: 'warning', title: 'Action required', message: 'Select a role before saving permissions.', module: 'Access control' });
-      return;
-    }
-    setBusy(true);
-    setRolePermissionError('');
-    try {
-      await onUpdateRolePermissions(currentRole.slug, selectedPermissionSlugs);
-      setRoles((current) => current.map((role) => role.slug === currentRole.slug
-        ? { ...role, permissionSlugs: selectedPermissionSlugs } : role));
-      setRolePermissionModalOpen(false);
-    } catch (exception) {
-      setRolePermissionError(exception.message || 'Unable to update role permissions.');
-      const reason = exception?.message || 'Unable to update role permissions.';
-      if (!exception?.reported) {
-        notify({
-          type: 'error',
-          title: 'Operation failed',
-          message: `Permissions could not be saved. Reason: ${reason}`,
-          module: 'Access control'
-        });
-      }
-    } finally { setBusy(false); }
-  }
-
-  function closeRolePermissionEditor() {
-    if (busy) return;
-    setSelectedPermissionSlugs(currentRole?.permissionSlugs || []);
-    setRolePermissionError('');
-    setRolePermissionModalOpen(false);
   }
 
   async function saveRole(event) {
@@ -1049,21 +1009,13 @@ export function AccessControlPage({
             </div>
           </Modal>}
           <section className="space-y-3">
-
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold">Subjects & Permissions</h3>
-              <span className="text-xs text-black">{selectedPermissionSlugs.length} selected</span>
+              <span className="text-xs text-black">{(currentRole.permissionSlugs || []).length} selected · use Edit Role to change them</span>
             </div>
             {canManagePermissions
-              ? <>
-                <PermissionGroups permissions={permissions} selectedSlugs={currentRole.permissionSlugs || []}
-                  onToggle={() => {}} disabled />
-                <button type="button" disabled={busy} onClick={() => {
-                  setSelectedPermissionSlugs(currentRole.permissionSlugs || []);
-                  setRolePermissionError('');
-                  setRolePermissionModalOpen(true);
-                }} className={primaryActionClass}>Edit Permissions</button>
-              </>
+              ? <PermissionGroups permissions={permissions} selectedSlugs={currentRole.permissionSlugs || []}
+                onToggle={() => {}} disabled />
               : <p className="text-xs text-black">You do not have permission to view or change role permissions.</p>}
           </section>
         </div>}
@@ -1205,24 +1157,6 @@ export function AccessControlPage({
       </>}
     </div>
     </PageCard>
-    {section === 'roles' && isRoleDetails && rolePermissionModalOpen && <Modal
-      title={`Edit permissions · ${currentRole.name}`}
-      size="xl"
-      dismissible={!busy}
-      onClose={closeRolePermissionEditor}>
-      <div className="space-y-4">
-        <ErrorMessage>{rolePermissionError}</ErrorMessage>
-        <PermissionGroups permissions={permissions}
-          selectedSlugs={selectedPermissionSlugs}
-          onToggle={(slug) => toggleValue(slug, setSelectedPermissionSlugs)} />
-        <div className="flex justify-end gap-2 border-t border-subtle pt-4">
-          <button type="button" disabled={busy} onClick={closeRolePermissionEditor}
-            className={secondaryActionClass}>Cancel</button>
-          <button type="button" disabled={busy} onClick={saveRolePermissions}
-            className={primaryActionClass}>{busy ? 'Saving…' : 'Save Permissions'}</button>
-        </div>
-      </div>
-    </Modal>}
     {section === 'catalog' && permissionFormOpen && <Modal
       title={editingPermissionId ? 'Update Permission' : 'Add Permission'}
       onClose={() => { if (!busy) clearPermissionForm(); }}
