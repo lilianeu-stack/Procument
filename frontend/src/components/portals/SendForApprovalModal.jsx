@@ -12,6 +12,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   const [recipientId, setRecipientId] = useState('');
   const [otherId, setOtherId] = useState('');
   const [otherSearch, setOtherSearch] = useState('');
+  const [otherOpen, setOtherOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [stage, setStage] = useState('compose');
   const [busy, setBusy] = useState(false);
@@ -41,7 +42,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   );
   const emailDelivery = result?.emailDelivery;
   const otherMode = recipientId === 'other';
-  const visibleOthers = others.filter((user) =>
+  const visibleOthers = otherId ? others : others.filter((user) =>
     `${user.name} ${user.email}`.toLowerCase().includes(otherSearch.trim().toLowerCase())
   );
 
@@ -64,7 +65,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   }
 
   return <Modal title={`Send ${order.reference || 'purchase order'} for approval`} size="lg" onClose={onClose}>
-    <div className="space-y-5">
+    <div className="space-y-5" onClick={() => { if (otherOpen) setOtherOpen(false); }}>
       <section className="rounded-lg border border-brand bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -119,21 +120,28 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
                 <option value="other">Other (Procurement Committee member)…</option>
               </select>
             </label>
-            {otherMode && <div className="mt-3 space-y-2 rounded-lg border border-brand bg-white p-3">
-              <label className="block text-xs font-bold">Search Committee members
-                <input value={otherSearch} onChange={(event) => { setOtherSearch(event.target.value); setError(''); }}
-                  placeholder="Type a name or email to filter the list…" className="field mt-1" />
-              </label>
+            {otherMode && <div className="relative mt-3" onClick={(event) => event.stopPropagation()}>
               <label className="block text-xs font-bold">Choose the Committee member
-                <select value={otherId} className="field mt-1"
-                  onChange={(event) => { setOtherId(event.target.value); setError(''); }}>
-                  <option value="">{visibleOthers.length ? 'Choose a Procurement Committee member…' : 'No Committee member matches'}</option>
-                  {visibleOthers.map((user) => <option key={user.id} value={user.id}>
-                    {user.name} · {user.email}
-                  </option>)}
-                </select>
+                <input value={otherSearch} className="field mt-1"
+                  placeholder="Type to search, then pick a Committee member…"
+                  onFocus={() => setOtherOpen(true)}
+                  onChange={(event) => { setOtherSearch(event.target.value); setOtherId(''); setOtherOpen(true); setError(''); }}
+                  onKeyDown={(event) => { if (event.key === 'Escape') setOtherOpen(false); }}
+                  aria-label="Choose the Committee member" aria-expanded={otherOpen} role="combobox" />
               </label>
-              {!others.length && <p className="text-[10px] text-black">No member is registered on the Procurement Committee page yet.</p>}
+              {otherOpen && <ul role="listbox" className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-brand bg-white shadow-lg">
+                {visibleOthers.map((user) => <li key={user.id} role="option" aria-selected={String(user.id) === String(otherId)}>
+                  <button type="button" onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => { setOtherId(String(user.id)); setOtherSearch(`${user.name} · ${user.email}`); setOtherOpen(false); setError(''); }}
+                    className={`block w-full px-3 py-2 text-left text-xs hover:bg-hover ${String(user.id) === String(otherId) ? 'bg-hover font-bold' : ''}`}>
+                    <span className="block font-bold text-black">{user.name}</span>
+                    <span className="block text-black">{user.email}</span>
+                  </button>
+                </li>)}
+                {!visibleOthers.length && <li className="px-3 py-3 text-xs text-black">
+                  {others.length ? 'No Committee member matches your search.' : 'No member is registered on the Procurement Committee page yet.'}
+                </li>}
+              </ul>}
             </div>}
 
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">

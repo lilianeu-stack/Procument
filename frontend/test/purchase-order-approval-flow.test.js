@@ -23,9 +23,11 @@ test('a purchase order is approved by a Head of Department or Committee member b
   const modal = read('../src/components/portals/SendForApprovalModal.jsx');
   assert.match(modal, /<option value="other">Other \(Procurement Committee member\)…<\/option>/);
   assert.match(modal, /const otherMode = recipientId === 'other';/);
-  assert.match(modal, /Search Committee members/);
-  assert.match(modal, /Choose the Committee member/);
-  assert.equal(modal.split('<select ').length - 1, 2, 'a second dropdown appears for Committee members');
+  assert.doesNotMatch(modal, /Search Committee members/);
+  assert.match(modal, /role="combobox"/);
+  assert.match(modal, /<ul role="listbox"/);
+  assert.equal(modal.split('<select ').length - 1, 1, 'the Committee picker is a searchable combobox, not a second select');
+
 
 
 
