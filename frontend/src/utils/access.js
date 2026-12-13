@@ -305,7 +305,7 @@ const PAGE_PERMISSIONS = {
   'Department Messages': [['read', 'Message', 'own']],
   Notifications: [['read', 'Notification', 'own']],
   [PURCHASE_ORDERS_PAGE]: [['manage', 'PurchaseOrder']],
-  'Goods receipts': [['manage', 'Inventory']],
+  'Goods receipts': [['manage', 'GoodsReceipt'], ['manage', 'Inventory']],
   Suppliers: [['read', 'Supplier']],
   'Stock overview': [['read', 'Inventory']],
   'Stock movements': [['read', 'Inventory']],
@@ -496,7 +496,7 @@ export function canAccessPage(roleOrUser, page) {
   // staff shell; the signed token is the only credential for that portal.
   if (SUPPLIER_PRICING_PAGE_NAMES.has(target)) return false;
   if (role === PORTALS.PURCHASE_ORDER_APPROVAL) return ['Approval'].includes(target);
-  if (user && role === 'procurement' && target === 'Goods receipts') return false;
+
   const portal = portalForRole(role);
   // Every authenticated staff account owns the same personal Profile page,
   // including roles that otherwise share the restricted Administrator shell.

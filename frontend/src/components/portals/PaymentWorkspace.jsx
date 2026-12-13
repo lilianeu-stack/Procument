@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Download, Eye, FileText, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
-import Modal from '../ui/Modal.jsx';
-import PrintButton from '../ui/PrintButton.jsx';
+import { ArrowLeft, ArrowRight, Download, Eye, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
-import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
+import DownloadButton from '../ui/DownloadButton.jsx';
 import { currency, dateLabel } from '../../utils/format.js';
 import { destinationForRequestType, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
 import { canAccessPage } from '../../utils/access.js';
@@ -121,8 +119,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [preview, setPreview] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
-  const [officialOpen, setOfficialOpen] = useState(false);
   const [loadingDocumentId, setLoadingDocumentId] = useState('');
+  const [historyView, setHistoryView] = useState(false);
   const submissionKey = useRef(idempotencyKey());
   const previewFrame = useRef(null);
   const stats = summary?.stats || {};
@@ -193,6 +191,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getFinancePaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('finance');
+      setHistoryView(false);
       const approved = response.request.status === 'Finance Approved';
       const bankRecorded = approved && response.request.paymentMethod === 'Bank Transfer' && Boolean(response.request.bankTransferNumber);
       setFinanceStep(bankRecorded ? 'bank-review' : approved ? 'next' : 'review');
@@ -213,6 +212,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const response = await portalApi.getHodPaymentRequest(requestId);
       setDetail(response.request);
       setDetailKind('hod-payment');
+      setHistoryView(false);
     } catch (exception) { setError(exception.message || 'Payment request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
@@ -224,16 +224,18 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const requisition = response.requisition;
       setDetail(requisition);
       setDetailKind('hod-requisition');
+      setHistoryView(false);
     } catch (exception) { setError(exception.message || 'Department request could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
 
-  async function openInstruction(instructionId) {
+  async function openInstruction(instructionId, options = {}) {
     setLoadingDetail(true); setError('');
     try {
       const response = await portalApi.getPettyCashInstruction(instructionId);
       setDetail(response.instruction);
       setDetailKind('petty');
+      setHistoryView(Boolean(options.history));
       const total = Number(response.instruction.amount || 0) - Number(response.instruction.paidAmount || 0);
       setAmount(total > 0 ? total.toFixed(2) : '');
       setRecipient(response.instruction.recipientName || '');
@@ -458,17 +460,23 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     </Panel>;
   }
 
-  if (page === 'Payment Records') {
+  // The list only renders while no record is open: "View history" loads the
+  // instruction detail, which is rendered further down.
+  if (page === 'Payment Records' && !detail && !loadingDetail) {
     return <Panel title="Recorded Petty Cash payments">
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search payment reference" className="field mb-4 max-w-md bg-white" />
+      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search request, requester or status" className="field mb-4 max-w-md bg-white" />
+      {error && <ErrorState message={error} />}
       {!filteredRows.length ? <EmptyState title="No payments recorded" description="Confirmed payments will appear here." /> :
-        <TableScroll minWidth={850}><table className="w-full text-left text-xs">
-          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Payment reference', 'Instruction', 'Original request', 'Recipient', 'Payment date', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
+        <TableScroll minWidth={800}><table className="w-full text-left text-xs">
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Original request', 'Requested by', 'Department', 'Payment date', 'Payment status', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{filteredRows.map((item) => <tr key={item.id}>
-            <td className="px-3 py-3 font-bold">{item.paymentReference}</td><td className="px-3 py-3">{item.instructionReference}</td>
-            <td className="px-3 py-3">{item.originalDocumentRef || item.paymentRequestReference}</td><td className="px-3 py-3">{item.recipientName}</td>
-            <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td><td className="px-3 py-3">{item.paidByName}</td>
-            <td className="px-3 py-3"><button type="button" onClick={() => openInstruction(item.instructionId)} className="font-bold underline">View history</button></td>
+            <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || item.originalDocumentRef || item.paymentRequestReference}</td>
+            <td className="px-3 py-3">{item.requesterName || '—'}</td>
+            <td className="px-3 py-3">{item.department || '—'}</td>
+            <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td>
+            <td className="px-3 py-3"><StatusBadge value={item.paymentStatus} /></td>
+            <td className="px-3 py-3">{item.paidByName}</td>
+            <td className="px-3 py-3"><button type="button" onClick={() => openInstruction(item.instructionId, { history: true })} className="font-bold underline">View history</button></td>
           </tr>)}</tbody>
         </table></TableScroll>}
     </Panel>;
@@ -556,12 +564,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     : detailKind === 'hod-payment' ? `Payment request ${detail.reference}`
       : detailKind === 'hod-requisition' ? `Department request ${requestReference}`
         : `Petty Cash instruction ${detail.instructionReference}`;
-  const openMessages = () => navigate('Messages', {
-    referenceType: detailKind === 'hod-requisition' ? 'requisition' : 'payment_request',
-    referenceId: detailKind === 'petty' ? detail.paymentRequestId : detail.id,
-    referenceLabel: detailKind === 'petty' ? detail.instructionReference
-      : detailKind === 'hod-requisition' ? requestReference : detail.reference
-  });
   const paymentDocuments = detail.documents || [];
   const sourceDocuments = detail.sourceDocuments || detail.attachments || [];
   const paid = Number(detail.paidAmount || detail.amountPaid || 0);
@@ -571,58 +573,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     || detail.paymentStatus === 'Partially Paid' || detail.status === 'Partially Paid';
   const hodRequestType = normalizeRequestType(detail.requestType);
   const hodDestination = destinationForRequestType(hodRequestType);
-  const officialReference = detailKind === 'petty'
-    ? detail.instructionReference : detail.reference;
-  const officialDocument = buildRecordDocument({
-    type: detailKind === 'petty' ? 'pettyCash' : 'payment',
-    record: {
-      reference: officialReference,
-      displayReference: requestReference,
-      date: detail.forwardedAt || detail.receivedAt || detail.createdAt,
-      department: detail.department || detail.departmentName,
-      status: detail.instructionStatus || detail.status || detail.paymentStatus,
-      requester: detail.requesterName || detail.requester,
-      requesterName: detail.requesterName,
-      items: detail.items || []
-    },
-    extra: {
-      subtitle: detail.title || detail.requisitionTitle,
-      fields: [
-        { label: 'Original request', value: requestReference },
-        { label: 'Document title', value: detail.title || detail.requisitionTitle },
-        { label: 'Department', value: detail.department || detail.departmentName },
-        { label: 'Requested by', value: detail.requesterName || detail.requester },
-        { label: 'Recipient', value: detail.recipientName },
-        { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
-        { label: 'HOD decision', value: detail.hodDecision },
-        { label: 'HOD decision date', value: dateLabel(detail.hodDecisionAt) },
-        { label: 'HOD reviewer', value: detail.hodName },
-        { label: 'HOD comments', value: detail.hodComments || detail.hodRejectionReason, wide: true },
-        { label: 'Finance officer', value: detail.financeName },
-        { label: 'Payment method', value: detail.paymentMethod },
-        { label: 'Purpose', value: detail.purpose || detail.justification, wide: true },
-        { label: 'Finance comments', value: detail.financeReason || detail.financeNotes, wide: true },
-        { label: 'Petty Cash remarks', value: detail.remarks, wide: true }
-      ],
-      notes: detail.purpose || detail.justification,
-      notesLabel: 'Purpose',
-      totals: [
-        { label: 'Approved amount', value: currency(authorized) },
-        { label: 'Amount disbursed', value: currency(paid) },
-        { label: 'Balance due', value: currency(remaining), strong: true }
-      ],
-      signatures: [
-        { label: 'Prepared by', name: detail.requesterName || detail.requester, date: dateLabel(detail.createdAt) },
-        { label: 'Approved by', name: detail.hodName || detail.financeName, date: dateLabel(detail.hodDecisionAt || detail.financeDecisionAt) },
-        { label: 'Paid by', name: detail.paidByName, date: dateLabel(detail.forwardedAt || detail.updatedAt) }
-      ],
-      footerNote: `Payment status: ${detail.instructionStatus || detail.status || detail.paymentStatus || 'Recorded'}`
-    }
-  });
 
   return <>
     <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
     {error && <ErrorState message={error} />}
+    {detailKind === 'petty' && <div className="flex flex-wrap justify-end gap-2">
+      <DownloadButton type="pettyCashInstruction" id={detail.id} format="pdf" label="Download PDF" />
+      <DownloadButton type="pettyCashInstruction" id={detail.id} format="xlsx" label="Download Excel" />
+    </div>}
     {isPartial && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">
       Partial payment recorded
     </div>}
@@ -860,13 +818,24 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         </tr>)}</tbody>
       </table></TableScroll>
     </section>}
+    {historyView && detailKind === 'petty' && <section>
+      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Full history</h3>
+      {!(detail.history || []).length
+        ? <p className="text-xs text-black">No actions have been recorded for this request yet.</p>
+        : <TableScroll minWidth={800}><table className="w-full border-collapse border border-brand text-left text-xs">
+          <thead className="text-[10px] uppercase"><tr>{['#', 'Date', 'Action', 'Done by', 'Role', 'Status change', 'Comment'].map((head) => <th key={head} className="border border-brand px-3 py-2 font-extrabold">{head}</th>)}</tr></thead>
+          <tbody>{detail.history.map((entry, index) => <tr key={entry.id}>
+            <td className="border border-brand px-3 py-2">{index + 1}</td>
+            <td className="border border-brand px-3 py-2 whitespace-nowrap">{dateLabel(entry.createdAt)}</td>
+            <td className="border border-brand px-3 py-2 font-semibold">{entry.action}{entry.destination ? ` (${entry.destination})` : ''}</td>
+            <td className="border border-brand px-3 py-2">{entry.userName || 'System'}</td>
+            <td className="border border-brand px-3 py-2">{entry.userRole ? String(entry.userRole).replaceAll('_', ' ') : '—'}</td>
+            <td className="border border-brand px-3 py-2">{entry.previousStatus || entry.newStatus ? `${entry.previousStatus || '—'} → ${entry.newStatus || '—'}` : '—'}</td>
+            <td className="border border-brand px-3 py-2">{entry.comments || '—'}</td>
+          </tr>)}</tbody>
+        </table></TableScroll>}
+    </section>}
     </Detail>
-    {officialOpen && <Modal title={`Official document · ${officialReference || ''}`} size="xl" onClose={() => setOfficialOpen(false)}>
-      <div className="no-print mb-4 flex flex-wrap justify-end gap-2">
-        <PrintButton label="Print document" />
-      </div>
-      <RecordDocument document={officialDocument} />
-    </Modal>}
     {preview && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-3 sm:p-6">
       <section role="dialog" aria-modal="true" aria-labelledby="payment-document-preview-title"
         className="flex max-h-[95vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-brand bg-white shadow-xl">

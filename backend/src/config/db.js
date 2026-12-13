@@ -366,6 +366,8 @@ export async function applySchemaMigrations() {
     { table: 'suppliers', column: 'district', ddl: 'ALTER TABLE suppliers ADD COLUMN district VARCHAR(60) NULL AFTER city' },
     { table: 'suppliers', column: 'sector', ddl: 'ALTER TABLE suppliers ADD COLUMN sector VARCHAR(60) NULL AFTER district' },
     { table: 'suppliers', column: 'cell', ddl: 'ALTER TABLE suppliers ADD COLUMN cell VARCHAR(60) NULL AFTER sector' },
+    // The company the supplier works for; shown on quotations.
+    { table: 'suppliers', column: 'company', ddl: 'ALTER TABLE suppliers ADD COLUMN company VARCHAR(180) NULL AFTER name' },
 
     // Official purchase-order document fields. Existing rows receive safe
     // defaults and keep their historical status, reference and amounts.
@@ -390,6 +392,9 @@ export async function applySchemaMigrations() {
     { table: 'users', column: 'last_login_at', ddl: 'ALTER TABLE users ADD COLUMN last_login_at DATETIME NULL AFTER updated_at' },
     // Self-service profile photos store only a safe storage reference here.
     { table: 'users', column: 'profile_photo', ddl: 'ALTER TABLE users ADD COLUMN profile_photo VARCHAR(255) NULL AFTER last_login_at' },
+    // A user's saved signature image (data URL), uploaded once and reused on the
+    // RFQs and documents they send.
+    { table: 'users', column: 'signature', ddl: 'ALTER TABLE users ADD COLUMN signature MEDIUMTEXT NULL AFTER profile_photo' },
     { table: 'suppliers', column: 'updated_at', ddl: 'ALTER TABLE suppliers ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at' },
     { table: 'requisitions', column: 'updated_at', ddl: 'ALTER TABLE requisitions ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at' },
     { table: 'requisitions', column: 'procurement_decision_at', ddl: 'ALTER TABLE requisitions ADD COLUMN procurement_decision_at DATETIME NULL AFTER forwarded_by_supervisor' },
@@ -1549,6 +1554,10 @@ export async function applySchemaMigrations() {
 
   const publicRfqAdditions = [
     { table: 'quotations', column: 'validity_days', ddl: 'ALTER TABLE quotations ADD COLUMN validity_days INT UNSIGNED NULL AFTER delivery_days' },
+    // Suppliers quote a delivery date; delivery_days is derived from it for the existing comparisons.
+    { table: 'quotations', column: 'delivery_date', ddl: 'ALTER TABLE quotations ADD COLUMN delivery_date DATE NULL AFTER delivery_days' },
+    { table: 'quotations', column: 'company', ddl: 'ALTER TABLE quotations ADD COLUMN company VARCHAR(180) NULL AFTER supplier_id' },
+
     { table: 'rfq_link_tokens', column: 'expires_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN expires_at DATETIME NULL AFTER supplier_id' },
     { table: 'rfq_link_tokens', column: 'revoked_at', ddl: 'ALTER TABLE rfq_link_tokens ADD COLUMN revoked_at DATETIME NULL AFTER expires_at' }
   ];

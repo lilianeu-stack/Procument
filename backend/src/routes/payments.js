@@ -5,6 +5,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { hodDepartmentIds, placeholderList } from '../utils/department-family.js';
 
 const router = Router();
 const FINANCE_ROLES = ['finance'];
@@ -239,16 +240,15 @@ async function assertFinanceRequest(connection, requestId, lock = false) {
 }
 
 async function assertHodRequest(connection, requestId, user) {
-  const [rows] = await connection.execute(
+  const hodIds = await hodDepartmentIds(connection, user.id, user.departmentId);
+  const [rows] = hodIds.length ? await connection.execute(
     `SELECT pr.id
        FROM payment_requests pr
        JOIN requisitions r ON r.id = pr.requisition_id
       WHERE pr.id = ? AND r.hod_destination = 'Finance'
-        AND (pr.department_id = ?
-          OR EXISTS (SELECT 1 FROM hod_department_assignments hda
-                      WHERE hda.user_id = ? AND hda.department_id = pr.department_id))`,
-    [requestId, user.departmentId || 0, user.id]
-  );
+        AND pr.department_id IN (${placeholderList(hodIds)})`,
+    [requestId, ...hodIds]
+  ) : [[]];
   if (!rows.length) throw httpError(404, 'Payment request not found.');
   return requestById(connection, requestId);
 }
@@ -258,6 +258,8 @@ router.post('/hod/requests/:id/resubmit', allowRoles('approver'), (_req, res) =>
 
 router.get('/hod/requests', allowRoles('approver'), async (req, res, next) => {
   try {
+    const hodIds = await hodDepartmentIds(pool, req.user.id, req.user.departmentId);
+    if (!hodIds.length) return res.json({ requests: [] });
     const [requests] = await pool.execute(
       `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef, pr.title,
           pr.purpose, pr.amount, pr.amount_paid AS amountPaid, pr.currency, pr.status,
@@ -273,11 +275,9 @@ router.get('/hod/requests', allowRoles('approver'), async (req, res, next) => {
          LEFT JOIN users requester ON requester.id = pr.requester_id
          LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
         WHERE r.hod_destination = 'Finance'
-          AND (pr.department_id = ? OR EXISTS (
-            SELECT 1 FROM hod_department_assignments hda
-             WHERE hda.user_id = ? AND hda.department_id = pr.department_id))
+          AND pr.department_id IN (${placeholderList(hodIds)})
         ORDER BY pr.created_at DESC, pr.id DESC`,
-      [req.user.departmentId || 0, req.user.id]
+      hodIds
     );
     return res.json({ requests: requests.map(withRequisitionDisplay) });
   } catch (error) { return next(error); }
@@ -302,7 +302,7 @@ router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, ne
           COALESCE(SUM(pr.status = 'Payment Completed'), 0) AS completed,
           COALESCE(SUM(pr.status = 'Finance Rejected'), 0) AS rejected
          FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
-        WHERE r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL`,
+        WHERE r.finance_forwarded_at IS NOT NULL`,
     );
     return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
   } catch (error) { return next(error); }
@@ -312,7 +312,7 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
   try {
     const status = text(req.query.status, 80);
     const search = text(req.query.search, 120);
-    const conditions = ["r.hod_destination = 'Finance'", 'r.finance_forwarded_at IS NOT NULL'];
+    const conditions = ['r.finance_forwarded_at IS NOT NULL'];
     const params = [];
     if (status && status.toLowerCase() !== 'all') {
       const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
@@ -627,7 +627,7 @@ router.get('/finance/documents', allowRoles(...FINANCE_ROLES), async (req, res, 
           d.name AS department, r.id AS requisitionId
        FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
        LEFT JOIN departments d ON d.id = pr.department_id
-       WHERE r.hod_destination = 'Finance' AND r.finance_forwarded_at IS NOT NULL
+       WHERE r.finance_forwarded_at IS NOT NULL
        ORDER BY pr.created_at DESC`
     );
     const [purchaseOrders] = await pool.execute(
@@ -718,10 +718,10 @@ async function pettyDetail(connection, row) {
   );
   const [history] = await connection.execute(
     `SELECT pa.id, pa.action, pa.comments, pa.previous_status AS previousStatus,
-        pa.new_status AS newStatus, pa.created_at AS createdAt, u.name AS userName, u.role AS userRole
+        pa.new_status AS newStatus, pa.destination, pa.created_at AS createdAt, u.name AS userName, u.role AS userRole
        FROM payment_activity pa LEFT JOIN users u ON u.id = pa.user_id
-      WHERE pa.instruction_id = ? ORDER BY pa.created_at, pa.id`,
-    [row.id]
+      WHERE pa.payment_request_id = ? OR pa.instruction_id = ? ORDER BY pa.created_at, pa.id`,
+    [row.paymentRequestId, row.id]
   );
   return { ...row, documents, sourceDocuments, payments, history };
 }
@@ -799,16 +799,19 @@ router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, 
           p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
           i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
           pr.original_document_ref AS originalDocumentRef, pr.currency, d.name AS department,
-          u.name AS paidByName
+          u.name AS paidByName, pr.status AS paymentStatus, requester.name AS requesterName,
+          r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL}
          FROM petty_cash_payments p
          JOIN petty_cash_instructions i ON i.id = p.instruction_id
          JOIN payment_requests pr ON pr.id = p.payment_request_id
+         LEFT JOIN requisitions r ON r.id = pr.requisition_id
          LEFT JOIN departments d ON d.id = i.department_id
+         LEFT JOIN users requester ON requester.id = pr.requester_id
          JOIN users u ON u.id = p.paid_by
         WHERE i.assigned_to = ? ORDER BY p.payment_date DESC, p.id DESC`,
       [req.user.id]
     );
-    return res.json({ payments });
+    return res.json({ payments: payments.map(withRequisitionDisplay) });
   } catch (error) { return next(error); }
 });
 
@@ -1100,7 +1103,7 @@ router.get('/documents/:documentId', allowRoles('finance', 'petty_cash'), async 
       Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
     );
     const canReadFinanceDocument = assignedRoles.has('finance')
-      && doc.hodDestination === 'Finance' && Boolean(doc.financeForwardedAt);
+      && Boolean(doc.financeForwardedAt);
     let canReadPettyCashDocument = false;
     if (assignedRoles.has('petty_cash') && doc.instructionId && doc.instructionStatus) {
       const [assignments] = await pool.execute(

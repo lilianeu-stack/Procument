@@ -99,8 +99,12 @@ export const PROCUREMENT_READY_STATUSES = [
   REQUISITION_STATUS.FORWARDED,
   REQUISITION_STATUS.HOD_APPROVED_PROCUREMENT,
   REQUISITION_STATUS.UNDER_REVIEW,
+  // A request already being processed (an earlier RFQ was sent) can still get
+  // another RFQ, for example after a failed or cancelled round.
+  'In procurement',
   'Approved'
 ];
+
 
 // Groups used by the received-requests statistics and card filters. Legacy
 // labels remain included so historical forwarded records are not lost.

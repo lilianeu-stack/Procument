@@ -9,6 +9,7 @@ import { writeAudit } from '../lib/events.js';
 import { findParticipant } from '../services/message-service.js';
 import { getSettings } from '../services/settings.js';
 import { withPortalIdentity } from '../utils/roles.js';
+import { normalizeSignature } from '../utils/signature.js';
 
 const router = Router();
 
@@ -201,6 +202,37 @@ router.post('/password', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+
+// A signature is uploaded once and reused on every RFQ and document the user
+// sends. Uploading again replaces it; the user can also remove it.
+router.get('/signature', async (req, res, next) => {
+  try {
+    const [rows] = await pool.execute('SELECT signature FROM users WHERE id = ? LIMIT 1', [req.user.id]);
+    if (!rows[0]) return res.status(404).json({ message: 'Your account could not be found.' });
+    return res.json({ signature: rows[0].signature || null });
+  } catch (error) { return next(error); }
+});
+
+router.put('/signature', async (req, res, next) => {
+  try {
+    const signature = await normalizeSignature(req.body.signature, 'Your');
+    if (!signature) return badRequest(res, 'Choose a signature image to save.');
+    await pool.execute('UPDATE users SET signature = ? WHERE id = ?', [signature, req.user.id]);
+    await writeAudit(pool, req.user.id, 'signature_saved', 'user', String(req.user.id), { format: 'webp' });
+    return res.json({ message: 'Signature saved. It will be reused on the documents you send.', signature });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    return next(error);
+  }
+});
+
+router.delete('/signature', async (req, res, next) => {
+  try {
+    await pool.execute('UPDATE users SET signature = NULL WHERE id = ?', [req.user.id]);
+    await writeAudit(pool, req.user.id, 'signature_removed', 'user', String(req.user.id), {});
+    return res.json({ message: 'Signature removed.', signature: null });
+  } catch (error) { return next(error); }
+});
 router.post('/photo', async (req, res, next) => {
   try {
     const row = await currentProfile(req.user.id);

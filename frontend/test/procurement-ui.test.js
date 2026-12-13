@@ -29,7 +29,7 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.doesNotMatch(workflow, /Unit cost|Total amount/);
 });
 
-test('Purchase orders surfaces Procurement-recommended suppliers with clickable details', () => {
+test('Purchase orders lists every order in one table with status tabs instead of recommendation cards', () => {
   const app = source('../src/App.jsx');
   const pageContent = source('../src/pages/PageContent.jsx');
   const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
@@ -38,17 +38,17 @@ test('Purchase orders surfaces Procurement-recommended suppliers with clickable 
   assert.match(pageContent, /suppliers=\{data\.suppliers\}/);
   assert.match(pageContent, /onLoadCommitteeRecommendations=\{actions\.onLoadCommitteeRecommendations\}/);
   assert.match(pageContent, /sendPurchaseOrderToSupplier=\{actions\.sendPurchaseOrderToSupplier\}/);
-  assert.match(purchaseOrders, /Recommended suppliers/);
-  assert.match(purchaseOrders, /click a supplier to see the quotation, reason and response/);
-  assert.match(purchaseOrders, /View recommended supplier \$\{entry\.recommendedSupplier\}/);
-  assert.match(purchaseOrders, /RecommendedSupplierDetail/);
-  assert.match(purchaseOrders, /Reason for recommendation/);
-  assert.match(purchaseOrders, /Committee response/);
-  assert.match(purchaseOrders, /View purchase order \{entry\.purchaseOrderReference/);
-  assert.match(purchaseOrders, /Create purchase order/);
+  // The recommendation cards and their popup are gone; recommendations still
+  // feed the Create PO form.
+  assert.doesNotMatch(purchaseOrders, /Recommended suppliers<\/h3>|RecommendedSupplierDetail|recommendationDetail/);
+  assert.match(purchaseOrders, /optgroup label="Procurement recommendations"/);
+  assert.match(purchaseOrders, /\['Pending approval', \['Pending approval'\]\],\s*\['Approved', \['Approved', 'Partially received'\]\],\s*\['Completed', \['Received'\]\],\s*\['Rejected', \['Rejected'\]\]/);
+  assert.match(purchaseOrders, /role="tablist" aria-label="Purchase order status"/);
+  assert.match(purchaseOrders, /const pending = \(order\) => \(order\.status === 'Pending approval' \? 0 : 1\);/);
   assert.match(purchaseOrders, /supplierId: Number\(selectedRfq\.__supplierId\)/);
   assert.match(purchaseOrders, /import\s*\{[^}]*\bPlus\b[^}]*\}\s*from 'lucide-react'/);
 });
+
 
 test('official purchase order follows the supplied template and requires image signatures', () => {
   const documentSource = source('../src/components/documents/PurchaseOrderDocument.jsx');
@@ -116,8 +116,8 @@ test('create purchase order uses supplier-entered quotation lines without a fina
 
   assert.ok(!purchaseOrders.includes('Financial Summary'));
   assert.ok(purchaseOrders.includes('function supplierQuoteLines(items)'));
-  assert.ok(purchaseOrders.includes('setPoSelection({ rfqId: entry.rfqId, supplierId: entry.supplierId, items: entry.items || [] })'));
   assert.ok(purchaseOrders.includes('initialItems={poSelection?.items || linkedRecommendation?.items || []}'));
+
   assert.ok(purchaseOrders.includes('onLoadQuotes={onLoadQuotes}'));
   assert.ok(pageContent.includes('onLoadQuotes={actions.onLoadQuotes}'));
 });
@@ -621,8 +621,9 @@ test('supplier page presents the public RFQ quotation form without internal pric
   assert.match(supplierPage, /Your unit price \(RWF\)/);
   assert.match(supplierPage, /Submit Quotation/);
   assert.match(supplierPage, /Quotation terms and conditions/);
-  assert.match(supplierPage, /Delivery lead time \(days\)/);
-  assert.match(supplierPage, /Quotation validity \(days\)/);
+  assert.match(supplierPage, /Delivery date/);
+  assert.match(supplierPage, /type="date" min=\{todayInputValue\(\)\}/);
+  assert.doesNotMatch(supplierPage, /Quotation validity|validityDays/);
   assert.match(supplierPage, /Supplier remarks/);
   assert.match(supplierPage, /quotation/);
   assert.doesNotMatch(supplierPage, /Request for quotation/);
@@ -692,43 +693,46 @@ test('forwarded request can send requested items to another user', () => {
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
   const app = source('../src/App.jsx');
 
+  const api = source('../../backend/src/routes/api.js');
+  const payments = source('../../backend/src/routes/payments.js');
+
   assert.match(documentView, /const \[sendOpen, setSendOpen\] = useState\(false\)/);
   assert.match(documentView, /function openSendModal\(\)/);
-  assert.match(documentView, /function sendToAnotherUser\(event\)/);
-  assert.match(documentView, /<Send size=\{14\} \/>Send to another user \(Peticash\)/);
-  assert.match(documentView, /<Modal title="Send requested items to another user"/);
-  assert.match(documentView, /portalApi\.sendRequisitionEmail\(id, \{/);
-  assert.match(documentView, /to: recipientEmail/);
-  assert.match(documentView, /recipientPhone: recipientPhone\.trim\(\)/);
-  assert.match(documentView, /senderName: senderName\.trim\(\)/);
-  assert.match(documentView, /senderSignature/);
-  assert.match(documentView, /<SignatureUpload/);
-  assert.match(documentView, /Your name \*/);
-  assert.match(documentView, /message: senderNote\.trim\(\)/);
-  assert.match(documentView, /!senderName\.trim\(\) \|\| !senderSignature/);
-  assert.match(documentView, /\{busy \? 'Sending…' : 'Send by email'\}/);
+  assert.match(documentView, /async function sendToFinance\(event\)/);
+  assert.match(documentView, /<Send size=\{14\} \/>Send to Finance/);
+  assert.match(documentView, /<Modal title="Send request to Finance"/);
+  assert.match(documentView, /portalApi\.sendReceivedRequestToFinance\(id, \{/);
+  assert.match(documentView, /amount: financeAmount\.trim\(\)/);
+  assert.match(documentView, /comments: financeComment\.trim\(\)/);
+  assert.match(documentView, /\{busy \? 'Sending…' : 'Send to Finance'\}/);
+  assert.doesNotMatch(documentView, /Peticash|sendRequisitionEmail|SignatureUpload/);
 
-  const modalStart = documentView.indexOf('<Modal title="Send requested items to another user"');
+  const modalStart = documentView.indexOf('<Modal title="Send request to Finance"');
   const modal = documentView.slice(modalStart, documentView.indexOf('</Modal>', modalStart));
   const itemsAt = modal.indexOf('<Section title={`Requested items');
-  const nameAt = modal.indexOf('Your name *');
-  const messageAt = modal.indexOf('Message to recipient (optional)');
-  assert.ok(itemsAt > -1 && nameAt > itemsAt && messageAt > nameAt,
-    'name, signature and message must appear below the requested items table');
+  const amountAt = modal.indexOf('Amount to pay (RWF)');
+  const commentAt = modal.indexOf('Comment to Finance (optional)');
+  assert.ok(itemsAt > -1 && amountAt > itemsAt && commentAt > amountAt,
+    'amount and comment must appear below the requested items table');
 
   assert.match(documentView, /<Link2 size=\{14\} \/>Response links/);
-  assert.match(app, /sendRequisitionEmail: \(id, payload\) => api\(`\/email\/requisitions\/\$\{id\}\/send`, \{ method: 'POST', body: JSON\.stringify\(payload\) \}\)/);
+  assert.match(app, /sendReceivedRequestToFinance: \(id, payload\) => post\(`\/procurement\/received-requests\/\$\{id\}\/send-to-finance`, payload\)/);
+  assert.match(api, /router\.post\('\/procurement\/received-requests\/:id\/send-to-finance', allowRoles\(\.\.\.procurementRoles\)/);
+  assert.match(api, /'Procurement sent a request to Finance'/);
+  assert.match(api, /This request has already been sent to Finance\./);
+  // Finance sees everything forwarded to it, whether by the HOD or by Procurement.
+  assert.match(payments, /const conditions = \['r\.finance_forwarded_at IS NOT NULL'\];/);
 });
 
-test('completed requests disable procurement processing and sending to another user', () => {
+test('completed requests disable procurement processing and sending to Finance', () => {
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
 
   assert.match(documentView, /import \{ normalizeStatus \} from '\.\.\/\.\.\/utils\/status\.js'/);
   assert.match(documentView, /const requestCompleted = normalizeStatus\(request\?\.status\) === 'Completed'/);
   assert.match(documentView, /function continueProcessing\(\) \{\s*if \(requestCompleted\) return;/);
   assert.match(documentView, /function openSendModal\(\) \{\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /async function sendToAnotherUser\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /disabled=\{busy \|\| requestCompleted\}[\s\S]*?<Send size=\{14\} \/>Send to another user \(Peticash\)/);
+  assert.match(documentView, /async function sendToFinance\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);
+  assert.match(documentView, /disabled=\{busy \|\| requestCompleted\}[\s\S]*?<Send size=\{14\} \/>Send to Finance/);
   assert.match(documentView, /disabled=\{requestCompleted\}[\s\S]*?<FileCheck2 size=\{14\} \/>Continue Procurement Processing/);
   assert.equal(documentView.split("title={requestCompleted ? 'This request is completed.' : undefined}").length - 1, 2);
 });
@@ -792,7 +796,6 @@ test('all signature uploads require removal before a replacement', () => {
   const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
   const receipts = source('../src/components/ui/SupplierGRNForm.jsx');
   const rfqs = source('../src/pages/RfqsPage.jsx');
-  const procurementRequest = source('../src/components/portals/ProcurementDocumentView.jsx');
   const publicApproval = source('../src/components/portals/PurchaseOrderApprovalPage.jsx');
 
   assert.match(upload, /!value && <button/);
@@ -803,7 +806,7 @@ test('all signature uploads require removal before a replacement', () => {
   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
   assert.doesNotMatch(upload, /ml-auto/);
-  for (const [name, source] of Object.entries({ purchaseOrders, receipts, rfqs, procurementRequest, publicApproval })) {
+  for (const [name, source] of Object.entries({ purchaseOrders, receipts, rfqs, publicApproval })) {
     assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
   }
 });

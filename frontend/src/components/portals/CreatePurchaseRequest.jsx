@@ -10,6 +10,19 @@ import {
 import { dateLabel } from '../../utils/format.js';
 import { toDateInputValue } from '../../utils/dates.js';
 import { REQUEST_TYPE_OPTIONS, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
+
+const DESTINATION_OPTIONS = [
+  {
+    value: 'Stock Keeper',
+    title: 'Send to Stock Keeper',
+    description: 'The Stock Keeper verifies availability and accepts or rejects the request. It is not forwarded to the Head of Department.'
+  },
+  {
+    value: 'Head of Department',
+    title: 'Send to Head of Department',
+    description: 'The Head of Department reviews and approves or rejects the request. It is not sent to the Stock Keeper.'
+  }
+];
 import { isDraft } from '../../utils/status.js';
 
 const UNITS = ['unit', 'box', 'kg', 'litre', 'hour', 'day', 'set', 'piece'];
@@ -245,60 +258,29 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
             }} className="field" />
           </label>
 
-          <fieldset className="sm:col-span-2">
-            <legend className="text-xs font-bold">Request Type *</legend>
-            <p className="mt-1 text-[10px] font-normal leading-4 text-black">
-              Select Goods for physical items or Service for non-physical work. The Approver routes Goods to
-              Procurement and Services to Finance.
-            </p>
-            <div className="mt-2 grid gap-3 sm:grid-cols-2">
-              {REQUEST_TYPE_OPTIONS.map((option) => <label key={option.value}
-                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${requestType === option.value
-                  ? 'border-brand bg-accent-tint ring-2 ring-brand' : 'border-gray-300 bg-white hover:border-brand'}`}>
-                <input type="radio" name="requestType" value={option.value} required
-                  checked={requestType === option.value}
-                  onChange={() => setRequestType(option.value)}
-                  className="mt-1 h-4 w-4 shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-black">{option.label}</span>
-                  <span className="mt-1 block text-[10px] font-normal leading-4 text-black">{option.description}</span>
-                </span>
-              </label>)}
-            </div>
-          </fieldset>
+          <label className="block text-xs font-bold">
+            Request Type *
+            <select required value={requestType} onChange={(event) => setRequestType(event.target.value)} className="field">
+              <option value="">Select request type</option>
+              {REQUEST_TYPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+            <span className="mt-1 block text-[10px] font-normal leading-4 text-black">
+              {REQUEST_TYPE_OPTIONS.find((option) => option.value === requestType)?.description
+                || 'Select Goods for physical items or Service for non-physical work. The Approver routes Goods to Procurement and Services to Finance.'}
+            </span>
+          </label>
 
-          <fieldset className="sm:col-span-2">
-            <legend className="text-xs font-bold">Send this request to *</legend>
-            <p className="mt-1 text-[10px] font-normal leading-4 text-black">
-              Choose one recipient. The request is delivered only to the portal you select.
-              Service requests must be sent to the Head of Department.
-            </p>
-            <div className="mt-2 grid gap-3 sm:grid-cols-2">
-              {[
-                {
-                  value: 'Stock Keeper',
-                  title: 'Send to Stock Keeper',
-                  description: 'The Stock Keeper verifies availability and accepts or rejects the request. It is not forwarded to the Head of Department.'
-                },
-                {
-                  value: 'Head of Department',
-                  title: 'Send to Head of Department',
-                  description: 'The Head of Department reviews and approves or rejects the request. It is not sent to the Stock Keeper.'
-                }
-              ].map((option) => <label key={option.value}
-                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${destination === option.value
-                  ? 'border-brand bg-accent-tint ring-2 ring-brand' : 'border-gray-300 bg-white hover:border-brand'}`}>
-                <input type="radio" name="destination" value={option.value} required
-                  checked={destination === option.value}
-                  onChange={() => setDestination(option.value)}
-                  className="mt-1 h-4 w-4 shrink-0" />
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-black">{option.title}</span>
-                  <span className="mt-1 block text-[10px] font-normal leading-4 text-black">{option.description}</span>
-                </span>
-              </label>)}
-            </div>
-          </fieldset>
+          <label className="block text-xs font-bold">
+            Send this request to *
+            <select required value={destination} onChange={(event) => setDestination(event.target.value)} className="field">
+              <option value="">Select recipient</option>
+              {DESTINATION_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.title}</option>)}
+            </select>
+            <span className="mt-1 block text-[10px] font-normal leading-4 text-black">
+              {DESTINATION_OPTIONS.find((option) => option.value === destination)?.description
+                || 'Choose one recipient. The request is delivered only to the portal you select. Service requests must be sent to the Head of Department.'}
+            </span>
+          </label>
 
           <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black sm:col-span-2">
             <Info size={14} className="mb-1 text-black" />

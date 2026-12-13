@@ -2,10 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, FileText, RefreshCw, Send } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
-import { currency, dateTimeLabel } from '../../utils/format.js';
+import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { api } from '../../services/api.js';
 
-const blankForm = { notes: '', prices: {}, deliveryDays: '', validityDays: '' };
+const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '' };
+
+function todayInputValue() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
 export default function SupplierRfqPage({ token }) {
   const [rfq, setRfq] = useState(null);
@@ -30,8 +35,8 @@ export default function SupplierRfqPage({ token }) {
       setForm({
         notes: quotation?.notes || '',
         prices,
-        deliveryDays: quotation?.deliveryDays ? String(quotation.deliveryDays) : '',
-        validityDays: quotation?.validityDays ? String(quotation.validityDays) : ''
+        company: quotation?.company || response.rfq.supplier?.company || '',
+        deliveryDate: quotation?.deliveryDate || ''
       });
     } catch (exception) {
       setError(exception.message || 'This response link could not be opened.');
@@ -64,8 +69,8 @@ export default function SupplierRfqPage({ token }) {
         method: 'POST',
         body: JSON.stringify({
           notes: form.notes.trim(),
-          deliveryDays: Number(form.deliveryDays),
-          validityDays: Number(form.validityDays),
+          company: form.company.trim(),
+          deliveryDate: form.deliveryDate,
           items
         })
       });
@@ -108,22 +113,20 @@ export default function SupplierRfqPage({ token }) {
           hidePrintHeader
         />
         <section className="rounded-xl border bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-black">View RFQ & Submit Quotation</p>
-              <h1 className="display-font mt-1 text-2xl font-extrabold text-black">RFQ {rfq.reference}</h1>
-              <p className="mt-1 text-sm text-black">{rfq.title || 'Procurement request'}</p>
-            </div>
-            <div className="rounded-lg bg-slate-50 px-4 py-3 text-right text-xs">
-              <div className="font-bold text-black">RFQ date</div>
+          <div className="flex flex-wrap items-start gap-4">
+            <div className="rounded-lg bg-slate-50 px-4 py-3 text-left text-xs">
+              {rfq.supplier.company && <div className="display-font text-2xl font-extrabold text-emerald-700">{rfq.supplier.company}</div>}
+              <div className={`${rfq.supplier.company ? 'mt-1' : ''} text-sm font-bold text-black`}>Invited supplier: {rfq.supplier.name}</div>
+              <div className="mt-3 font-bold text-black">RFQ date</div>
               <div className="mt-1 text-black">{dateTimeLabel(rfq.createdAt)}</div>
               <div className="mt-2 font-bold text-black">Submission deadline</div>
               <div className="mt-1 text-base font-extrabold text-black">{dateTimeLabel(rfq.dueDate)}</div>
               <div className="mt-2 text-black">Purchasing organization contact</div>
               <div className="mt-1 font-bold text-black">{rfq.senderName || 'Procurement Office'}</div>
-              <div className="mt-2 text-black">Invited supplier: {rfq.supplier.name}</div>
             </div>
           </div>
+
+
           {rfq.message && <div className="mt-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-5 shadow-sm">
             <strong className="block text-sm font-extrabold uppercase tracking-wide text-black">Message from Procurement</strong>
             <p className="mt-2 whitespace-pre-wrap text-base font-bold leading-relaxed text-black">{rfq.message}</p>
@@ -180,8 +183,8 @@ export default function SupplierRfqPage({ token }) {
             </div>
             <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-4">
               <strong className="text-xs font-extrabold uppercase tracking-wide text-black">Your quotation terms</strong>
-              <p className="mt-2 text-xs text-black">Delivery lead time: {rfq.quotation.deliveryDays} days</p>
-              {rfq.quotation.validityDays && <p className="mt-1 text-xs text-black">Quotation validity: {rfq.quotation.validityDays} days</p>}
+              {rfq.quotation.company && <p className="mt-2 text-xs text-black">Company: {rfq.quotation.company}</p>}
+              <p className="mt-2 text-xs text-black">Delivery date: {rfq.quotation.deliveryDate ? dateLabel(rfq.quotation.deliveryDate) : `${rfq.quotation.deliveryDays} days`}</p>
               {rfq.quotation.notes && <>
                 <strong className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-black">Supplier remarks</strong>
                 <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-black">{rfq.quotation.notes}</p>
@@ -189,15 +192,12 @@ export default function SupplierRfqPage({ token }) {
             </div>
           </> : <>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block text-xs font-bold">Delivery lead time (days)
-                <input required type="number" min="1" step="1" value={form.deliveryDays}
-                  onChange={(event) => setForm({ ...form, deliveryDays: event.target.value })}
-                  className="field mt-1" placeholder="Enter delivery days" />
-              </label>
-              <label className="block text-xs font-bold">Quotation validity (days)
-                <input required type="number" min="1" max="3650" step="1" value={form.validityDays}
-                  onChange={(event) => setForm({ ...form, validityDays: event.target.value })}
-                  className="field mt-1" placeholder="Enter validity days" />
+              <label className="block text-xs font-bold">Delivery date
+
+
+                <input required type="date" min={todayInputValue()} value={form.deliveryDate}
+                  onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })}
+                  className="field mt-1" />
               </label>
             </div>
             <label className="mt-4 block text-xs font-bold">Supplier remarks<textarea rows="3" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="field mt-1 h-auto py-2" placeholder="Add any comment that should reach Procurement…" /></label>

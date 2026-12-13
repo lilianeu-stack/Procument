@@ -13,11 +13,12 @@ import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
   DocumentSheet, DocumentTitle
 } from '../components/documents/DocumentTemplate.jsx';
-import { currency, dateTimeLabel } from '../utils/format.js';
+import { currency, dateLabel, dateTimeLabel } from '../utils/format.js';
 import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../utils/dates.js';
 import { reportForPage } from '../utils/reportFields.js';
 import { canAccessPermission, roleLabel, rolesForUser } from '../utils/access.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
+import { useSavedSignature } from '../utils/savedSignature.js';
 
 function newIdempotencyKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -95,7 +96,8 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
     message: ''
   });
   const [supplierIds, setSupplierIds] = useState([]);
-  const [senderSignature, setSenderSignature] = useState(null);
+  // Saved on the account: uploaded once, shown again on every RFQ, replaceable.
+  const [senderSignature, setSenderSignature] = useSavedSignature();
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -136,7 +138,8 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
     finally { submitting.current = false; setBusy(false); }
   }
 
-  const eligibleRequests = requisitions.filter((request) => ['Forwarded to Procurement', 'Under Procurement Review'].includes(request.status));
+  const eligibleRequests = requisitions.filter((request) => ['Forwarded to Procurement', 'HOD Approved - Sent to Procurement', 'Under Procurement Review', 'In procurement'].includes(request.status));
+
   const selectedRequisitionId = Number(initialRequisitionId || form.requisitionId);
   const rfqDepartment = department
     || requisitions.find((request) => Number(request.id) === selectedRequisitionId)?.department
@@ -574,7 +577,8 @@ export default function RfqsPage({
                   {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle">
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle bg-white px-3 py-2">
                       <div>
-                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
+                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.company ? <span className="ml-2 font-bold text-black">· {quote.company}</span> : null}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
+
                         <p className="mt-1 text-xs text-black">
                           {quote.supplierContact ? `${quote.supplierContact} · ` : ''}{quote.supplierEmail || 'No email on file'}
                           {quote.supplierPhone ? ` · ${quote.supplierPhone}` : ''}
@@ -583,7 +587,7 @@ export default function RfqsPage({
                       </div>
                       <div className="text-right">
                         <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
-                        {Number(quote.deliveryDays) > 0 && <div className="text-xs text-black">Delivery: {quote.deliveryDays} days</div>}
+                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateLabel(quote.deliveryDate) : ` days`}</div>}
                         {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
                           Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
                         </div>}

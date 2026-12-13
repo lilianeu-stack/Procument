@@ -12,7 +12,7 @@ import { getSettings } from './settings.js';
 import {
   RECEIVED_STATUS_GROUPS, REQUISITION_STATUS
 } from '../utils/requisition-status.js';
-import { requisitionDisplayReference } from '../utils/requisition-display.js';
+import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_CANDIDATES = [
@@ -845,6 +845,35 @@ const RECORD_QUERIES = {
       FROM requisition_activity a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.requisition_id = ? ORDER BY a.created_at, a.id`
   },
+  pettyCashInstruction: {
+    roles: ['admin', 'finance', 'petty_cash'],
+    label: 'Petty Cash Payment Record',
+    requisitionDisplay: true,
+    sql: `
+      SELECT i.id, i.assigned_to AS assignedToId, pr.requisition_id AS requisitionId,
+        i.reference, pr.original_document_ref AS originalDocumentRef,
+        pr.title, d.name AS department, requester.name AS requester,
+        i.recipient_name AS recipient, i.purpose AS paymentPurpose,
+        i.amount, i.currency, pr.status AS status,
+        assignee.name AS paidBy,
+        COALESCE(pr.completed_at,
+          (SELECT MAX(p.created_at) FROM petty_cash_payments p WHERE p.instruction_id = i.id)) AS confirmedAt,
+        ${REQUISITION_DISPLAY_SQL}
+      FROM petty_cash_instructions i
+      JOIN payment_requests pr ON pr.id = i.payment_request_id
+      LEFT JOIN requisitions r ON r.id = pr.requisition_id
+      LEFT JOIN departments d ON d.id = COALESCE(i.department_id, pr.department_id)
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      LEFT JOIN users assignee ON assignee.id = i.assigned_to
+      WHERE i.id = ?`,
+    itemsSql: `
+      SELECT ri.item_name AS Item, COALESCE(ri.description, '') AS Description,
+        ri.quantity AS Quantity, ri.unit AS Unit
+      FROM requisition_items ri
+      JOIN payment_requests pr ON pr.requisition_id = ri.requisition_id
+      JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
+      WHERE i.id = ? ORDER BY ri.id`
+  },
   storeRequest: {
     roles: ['admin', 'storekeeper'],
     label: 'Store Request',
@@ -905,7 +934,7 @@ const RECORD_QUERIES = {
     sql: `
       SELECT q.id, CONCAT(s.name, ' · ', f.reference) AS reference,
         s.name AS supplier, f.reference AS rfq, r.reference AS requisition,
-        q.amount, q.delivery_days AS deliveryDays,
+        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
         q.quality_score AS qualityScore, q.rating_score AS ratingScore,
         q.notes, q.submitted_at AS submittedAt
       FROM quotations q
@@ -1083,10 +1112,14 @@ function recordMeta(row, definition) {
     registeredSupplierEmail: 'Registered supplier email', validity: 'Quotation validity',
     leadTime: 'Delivery lead time', technicalRemarks: 'Technical remarks',
     submittedAt: 'Submitted', awarded: 'Awarded', deadline: 'Submission deadline',
-    currency: 'Currency', awardComment: 'Award comment'
+    currency: 'Currency', awardComment: 'Award comment',
+    originalRequest: 'Original request', recipient: 'Recipient',
+    paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date', company: 'Company'
+
   };
   return Object.entries(row)
     .filter(([key, value]) => !['id', 'requesterId', 'requesterDepartmentId', 'supervisorDepartmentId',
+      'assignedToId', 'requisitionId', 'originalDocumentRef',
       'preparedSignature', 'approvedSignature', 'receivedSignature', 'verifiedSignature'].includes(key))
     .filter(([, value]) => value !== null && value !== undefined && value !== '')
     .map(([key, value]) => ({ label: labelMap[key] || key.replace(/([A-Z])/g, ' $1'), value: displayValue(value) }));
@@ -1106,7 +1139,7 @@ export async function fetchRecord(type, id, user) {
     error.status = 403;
     throw error;
   }
-  const [[row]] = await pool.query(definition.sql, [id]);
+  let [[row]] = await pool.query(definition.sql, [id]);
   if (!row) {
     const error = new Error('Record not found.');
     error.status = 404;
@@ -1127,6 +1160,19 @@ export async function fetchRecord(type, id, user) {
       throw error;
     }
   }
+  if (type === 'pettyCashInstruction' && !roles.has('admin') && !roles.has('finance')
+    && Number(row.assignedToId) !== Number(user.id)) {
+    const error = new Error('This payment record is outside your assigned role scope.');
+    error.status = 403;
+    throw error;
+  }
+  if (definition.requisitionDisplay) {
+    // Show the HHR/<department>/<MM>/<YY>/<0001> number instead of the stored
+    // PR-... reference, and keep the helper columns out of the summary.
+    const { displaySubmittedAt, displayCreatedAt, displayDepartment, displayDepartmentSequence, ...rest } = row;
+    const originalRequest = row.requisitionId ? requisitionDisplayReference(row) : row.originalDocumentRef;
+    row = { reference: rest.reference, originalRequest, ...rest, confirmedAt: localDateTime(row.confirmedAt) };
+  }
   const itemsQuery = definition.itemsSql ? definition.itemsSql : null;
   const historyQuery = definition.activitySql || definition.auditSql;
   const [items] = itemsQuery ? await pool.query(itemsQuery, [id]) : [[]];
@@ -1137,7 +1183,7 @@ export async function fetchRecord(type, id, user) {
     reference: row.reference || String(id),
     displayReference: type === 'requisition'
       ? requisitionDisplayReference(row)
-      : row.reference || String(id),
+      : row.originalRequest || row.reference || String(id),
     row,
     meta: recordMeta(row, definition),
     items,
@@ -1170,8 +1216,21 @@ function recordFooter(doc) {
   }
 }
 
+// Date and time as the people using the system see it (DISPLAY_TIMEZONE), e.g. 12/12/2026 16:25.
+function localDateTime(value) {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: process.env.DISPLAY_TIMEZONE || 'Africa/Kigali',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(date).reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`;
+}
+
 function documentValue(value) {
   if (value === null || value === undefined) return '';
+  if (value instanceof Date) return displayValue(value);
   const text = String(value).trim();
   return text === '—' ? '' : text;
 }
@@ -2089,6 +2148,11 @@ function applySort(sql, definition, query) {
 
 function displayValue(value) {
   if (value == null) return '—';
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '—';
+    const iso = value.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+  }
   if (typeof value === 'object') return JSON.stringify(value);
   const text = String(value);
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)) return `${text.slice(0, 10)} ${text.slice(11)} UTC`;

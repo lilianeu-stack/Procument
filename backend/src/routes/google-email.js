@@ -7,6 +7,7 @@ import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-co
 import { buildRequestedItemsEmail } from '../utils/email-reply.js';
 import { normalizeSignature } from '../utils/signature.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { markEmailRead, markNotificationRead } from '../lib/notification-reads.js';
 import { requestResponseLink, sendEmail } from '../services/email.js';
 import {
   buildGoogleAuthorizationUrl, createOAuthState, disconnectGoogleMailbox,
@@ -149,7 +150,38 @@ router.get('/email/inbox/messages/:id', allowRoles(...managers), async (req, res
   }
 });
 
+// The inbox mixes Gmail messages with the user's procurement notifications
+// (ids prefixed "notification:"). Opening either marks it read here.
+router.patch('/email/inbox/messages/:id/read', allowRoles(...managers), async (req, res, next) => {
+  try {
+    const rawId = String(req.params.id || '');
+    if (rawId.startsWith('notification:')) {
+      const notificationId = Number(rawId.slice('notification:'.length));
+      if (!Number.isSafeInteger(notificationId) || notificationId < 1) {
+        return res.status(400).json({ message: 'Invalid notification identifier.' });
+      }
+      const updated = await markNotificationRead(pool, req.user.id, notificationId);
+      return res.json({ message: 'Notification marked as read.', id: rawId, updated: updated.length });
+    }
+    const [[exists]] = await pool.execute(
+      'SELECT gmail_message_id FROM google_email_messages WHERE gmail_message_id = ? LIMIT 1',
+      [rawId]
+    );
+    if (!exists) {
+      return res.status(404).json({ message: 'Email not found. Sync the inbox and try again.' });
+    }
+    // Read state is kept per user, so one person opening a shared mailbox
+    // message does not clear it for everyone.
+    const updated = await markEmailRead(pool, req.user.id, rawId);
+    return res.json({ message: 'Email marked as read.', id: rawId, updated: updated.length });
+
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.post('/email/inbox/sync', allowRoles(...managers), async (_req, res, next) => {
+
   try {
     const result = await syncGoogleInbox();
     return res.json({ message: 'Inbox sync completed.', ...result });

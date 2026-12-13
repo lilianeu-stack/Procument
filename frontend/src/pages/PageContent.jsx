@@ -109,17 +109,12 @@ export default function PageContent({
       users={data.users}
       onGetRoles={actions.onGetRbacRoles}
       onGetPermissions={actions.onGetRbacPermissions}
-      onUpdateUserRoles={actions.onUpdateUserRoles}
-      onUpdateUserPermissions={actions.onUpdateUserPermissions}
-      onRefresh={actions.onRefresh}
-      onUpdateRolePermissions={actions.onUpdateRolePermissions}
       onCreateRole={actions.onCreateRbacRole}
       onUpdateRole={actions.onUpdateRbacRole}
       onDeleteRole={actions.onDeleteRbacRole}
-      onCreatePermission={actions.onCreateRbacPermission}
-      onUpdatePermission={actions.onUpdateRbacPermission}
-      onDeletePermission={actions.onDeleteRbacPermission}
+      onUserActivity={actions.onUserActivity}
     />;
+
   } else if (page === 'Audit logs') {
     content = <AuditLogsPage onLoad={actions.getAuditorAuditLogs} />;
   } else if (page === 'Email Inbox') {

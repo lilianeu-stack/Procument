@@ -126,7 +126,8 @@ export function permissionsForApiRequest(method, requestPath) {
       : [manage('PurchaseOrder')];
     return readRequirement;
   }
-  if (isPath(path, '/goods-receipts')) return [manage('Inventory')];
+  if (isPath(path, '/goods-receipts')) return [manage('GoodsReceipt'), manage('Inventory')];
+
   if (isPath(path, '/invoices')) {
     if (path.endsWith('/decision')) return [review('Invoice')];
     return [actionForMethod(verb, has('Invoice'), manage('Invoice'))];

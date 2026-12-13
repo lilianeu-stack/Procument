@@ -1098,6 +1098,106 @@ router.post('/procurement/received-requests/:id/review', allowRoles(...procureme
   }
 });
 
+// Procurement hands a received request to Finance for payment. Finance sees it
+// in its Payment Requests queue exactly like a request the HOD sent to Finance.
+router.post('/procurement/received-requests/:id/send-to-finance', allowRoles(...procurementRoles), async (req, res, next) => {
+  const requisitionId = Number(req.params.id);
+  if (!Number.isInteger(requisitionId) || requisitionId < 1) {
+    return res.status(400).json({ message: 'Invalid request identifier.' });
+  }
+  const comments = String(req.body?.comments || '').trim().slice(0, 3000);
+  const rawAmount = String(req.body?.amount ?? '').trim();
+  const amount = rawAmount ? Number(rawAmount) : 0;
+  if (!Number.isFinite(amount) || amount < 0) {
+    return res.status(400).json({ message: 'Enter a valid amount, or leave it empty for Finance to fill in.' });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[requisition]] = await connection.execute(
+      `SELECT r.id, r.reference, r.title, r.justification, r.status, r.required_by AS requiredBy,
+        r.department_id AS departmentId, r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
+        r.hod_id AS hodId, u.name AS requesterName, d.name AS departmentName, ${REQUISITION_DISPLAY_SQL}
+       FROM requisitions r
+       JOIN users u ON u.id = r.requester_id
+       LEFT JOIN departments d ON d.id = r.department_id
+       WHERE r.id = ?
+        AND ((r.forwarded_by_supervisor IS NOT NULL AND r.forwarded_at IS NOT NULL)
+          OR (r.hod_decision = 'Approved' AND r.hod_destination = 'Procurement' AND r.hod_id IS NOT NULL))
+       LIMIT 1 FOR UPDATE`,
+      [requisitionId]
+    );
+    if (!requisition) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Forwarded request not found.' });
+    }
+    if (requisition.status === 'Completed') {
+      await connection.rollback();
+      return res.status(409).json({ message: 'This request is completed and cannot be sent to Finance.' });
+    }
+    const [[open]] = await connection.execute(
+      `SELECT id FROM payment_requests WHERE requisition_id = ?
+        AND status NOT IN ('Finance Rejected', 'Petty Cash Rejected', 'Cancelled') LIMIT 1`,
+      [requisitionId]
+    );
+    if (open) {
+      await connection.rollback();
+      return res.status(409).json({ message: 'This request has already been sent to Finance.' });
+    }
+    const displayReference = requisitionDisplayReference(requisition);
+    await connection.execute(
+      `UPDATE requisitions
+          SET finance_forwarded_by = ?, finance_forwarded_at = NOW(), finance_review_status = 'Pending',
+              finance_reviewed_by = NULL, finance_reviewed_at = NULL, finance_notes = NULL
+        WHERE id = ?`,
+      [req.user.id, requisitionId]
+    );
+    const paymentReference = `PAY-${randomBytes(8).toString('hex').toUpperCase()}`;
+    const [inserted] = await connection.execute(
+      `INSERT INTO payment_requests
+        (reference, requisition_id, original_document_ref, department_id, requester_id,
+         supervisor_id, hod_id, title, purpose, amount, currency, required_payment_date,
+         recipient_name, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RWF', ?, ?, 'Pending Finance Review')`,
+      [
+        paymentReference, requisitionId, requisition.reference, requisition.departmentId,
+        requisition.requesterId, requisition.supervisorId, requisition.hodId, requisition.title,
+        comments || requisition.justification || requisition.title, amount.toFixed(2),
+        requisition.requiredBy, requisition.requesterName
+      ]
+    );
+    await connection.execute(
+      `INSERT INTO requisition_activity (requisition_id, user_id, action, details, previous_status, new_status)
+       VALUES (?, ?, 'sent_to_finance', ?, ?, ?)`,
+      [requisitionId, req.user.id, JSON.stringify({
+        sentBy: req.user.name, reference: requisition.reference, paymentReference,
+        amount: amount.toFixed(2), comments: comments || null
+      }), requisition.status, requisition.status]
+    );
+    await writeAudit(connection, req.user.id, 'sent_to_finance', 'requisition', requisitionId,
+      { reference: requisition.reference, paymentReference, amount: amount.toFixed(2) });
+    const [financeUsers] = await connection.execute(
+      `SELECT DISTINCT u.id FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+        WHERE u.active = TRUE AND r.slug IN ('finance', 'admin')`
+    );
+    const body = `${displayReference} from ${requisition.departmentName || 'the requesting Department'} was sent to Finance by ${req.user.name}.`
+      + (comments ? ` Comment: ${comments}` : '');
+    for (const user of financeUsers) {
+      await createNotification(connection, user.id, 'Procurement sent a request to Finance', body,
+        `#/finance/Payment%20Requests?request=${inserted.insertId}`);
+    }
+    await connection.commit();
+    return res.json({ message: `${displayReference} was sent to Finance.` });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally {
+    connection.release();
+  }
+});
+
 router.get('/procurement/received-requests/:id/attachments/:attachmentId', allowRoles(...procurementRoles), async (req, res, next) => {
   const requisitionId = Number(req.params.id);
   const attachmentId = Number(req.params.attachmentId);
@@ -1304,7 +1404,7 @@ router.get('/inventory/movements', allowRoles(...storeRoles, ...procurementRoles
 router.get('/suppliers', async (_req, res, next) => {
   try {
     const [suppliers] = await pool.query(
-      `SELECT id, name, contact_name AS contactName, email, phone, address,
+      `SELECT id, name, company, contact_name AS contactName, email, phone, address,
         city, district, sector, cell, rating, status
        FROM suppliers ORDER BY name`
     );
@@ -1317,14 +1417,15 @@ router.get('/suppliers', async (_req, res, next) => {
 router.post('/suppliers', allowRoles(...procurementRoles), async (req, res, next) => {
   const name = String(req.body.name || '').trim();
   if (!name) return res.status(400).json({ message: 'Supplier name is required.' });
+  const company = String(req.body.company || '').trim().slice(0, 180) || null;
   const address = supplierAddressValues(req.body);
   if (address.error) return res.status(400).json({ message: address.error });
   try {
     const [result] = await pool.execute(
       `INSERT INTO suppliers
-        (name, contact_name, email, phone, address, city, district, sector, cell)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [name, req.body.contactName || null, req.body.email || null, req.body.phone || null,
+        (name, company, contact_name, email, phone, address, city, district, sector, cell)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [name, company, req.body.contactName || null, req.body.email || null, req.body.phone || null,
         address.address, address.city, address.district, address.sector, address.cell]
     );
     await pool.execute(
@@ -1344,6 +1445,7 @@ router.patch('/suppliers/:id', allowRoles(...procurementRoles), async (req, res,
   if (!name) return res.status(400).json({ message: 'Supplier name is required.' });
   const email = String(req.body.email || '').trim() || null;
   const phone = String(req.body.phone || '').trim() || null;
+  const company = String(req.body.company || '').trim().slice(0, 180) || null;
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -1362,9 +1464,10 @@ router.patch('/suppliers/:id', allowRoles(...procurementRoles), async (req, res,
     }
     await connection.execute(
       `UPDATE suppliers
-       SET name = ?, email = ?, phone = ?, address = ?, city = ?, district = ?, sector = ?, cell = ?
+       SET name = ?, company = ?, email = ?, phone = ?, address = ?, city = ?, district = ?, sector = ?, cell = ?
        WHERE id = ?`,
-      [name, email, phone, address.address, address.city, address.district, address.sector, address.cell, id]
+      [name, company, email, phone, address.address, address.city, address.district, address.sector, address.cell, id]
+
     );
     await writeAudit(connection, req.user.id, 'updated', 'supplier', String(id), {
       name: existing[0].name, updatedName: name
