@@ -27,11 +27,12 @@ export const accessRolePermissions = {
 };
 
 const defaultRolePermissions = {
-  admin: ['manage_settings', 'manage_terms', 'manage_users', 'manage_calendar_settings', 'manage_roles', 'manage_permissions', 'read_users', 'manage_inventory', 'manage_suppliers', 'manage_rfqs', 'review_quotations', 'manage_purchase_orders', 'review_invoices'],
+  admin: ['manage_settings', 'manage_terms', 'manage_users', 'manage_calendar_settings', 'manage_roles', 'manage_permissions', 'read_users', 'manage_inventory', 'manage_goods_receipts', 'manage_suppliers', 'manage_rfqs', 'review_quotations', 'manage_purchase_orders', 'review_invoices'],
   supervisor: ['read_profile', 'manage_profile', 'read_requisitions', 'create_requisitions', 'review_requisitions'],
   approver: ['read_profile', 'manage_profile', 'review_requisitions'],
   procurement: ['read_profile', 'manage_profile', 'read_users', 'manage_suppliers', 'manage_rfqs', 'review_quotations', 'manage_purchase_orders'],
-  storekeeper: ['read_profile', 'manage_profile', 'manage_inventory'],
+  storekeeper: ['read_profile', 'manage_profile', 'manage_inventory', 'manage_goods_receipts'],
+
   finance: ['read_profile', 'manage_profile', 'review_invoices'],
   petty_cash: ['read_profile', 'manage_profile'],
   auditor: ['read_profile', 'manage_profile'],

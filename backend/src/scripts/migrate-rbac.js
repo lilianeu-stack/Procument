@@ -242,7 +242,7 @@ export async function migrateRbac(database = pool) {
     // added or removed through Access Control intact except for re-adding
     // the defaults listed in seeds/role_permissions.js.
     const [[roleDefaultsBackfill]] = await connection.execute(
-      "SELECT name FROM schema_migrations WHERE name = 'rbac-role-defaults-backfill-v2'"
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-role-defaults-backfill-v3'"
     );
     if (!roleDefaultsBackfill) {
       for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
@@ -256,7 +256,8 @@ export async function migrateRbac(database = pool) {
         }
       }
       await connection.execute(
-        "INSERT INTO schema_migrations (name) VALUES ('rbac-role-defaults-backfill-v2')"
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-role-defaults-backfill-v3')"
+
       );
     }
     const [[userSeed]] = await connection.execute(
