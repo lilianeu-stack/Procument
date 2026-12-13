@@ -356,9 +356,12 @@ export function assertApprovalRecipient(user, approval) {
   if (!user) {
     throw httpError(401, 'Sign in with the intended recipient account to open this approval link.');
   }
-  if (!purchaseOrderDecisionRoles.includes(user.role) || Number(user.id) !== Number(approval.recipientUserId)) {
+  // The chosen recipient, whatever their role, is the only account that may
+  // use the link.
+  if (Number(user.id) !== Number(approval.recipientUserId)) {
     throw httpError(403, 'This approval link is reserved for another registered user.');
   }
+
 }
 
 export async function expireApprovalIfNeeded(executor, approval) {
@@ -1405,7 +1408,16 @@ router.get('/purchase-orders/approvers', allowRoles(...procurement), async (req,
         ORDER BY FIELD(u.role, 'approver', 'committee'), u.name, u.id`,
       [req.user.id]
     );
-    return res.json({ users });
+    // Any other active user may also be chosen ("Other user") when the
+    // approval must go to someone outside the HOD and Committee roles.
+    const [others] = await pool.execute(
+      `SELECT u.id, u.name, u.email, u.role, u.active, d.name AS department
+         FROM users u LEFT JOIN departments d ON d.id = u.department_id
+        WHERE u.active = TRUE AND NOT ${APPROVER_ROLE_SQL} AND u.id <> ?
+        ORDER BY u.name, u.id`,
+      [req.user.id]
+    );
+    return res.json({ users, others });
   } catch (error) { return next(error); }
 });
 
@@ -1436,11 +1448,10 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
     }
 
     const [[recipient]] = await connection.execute(
-      `SELECT u.id, u.name, u.email, u.role, u.active FROM users u
-        WHERE u.id = ? AND u.active = TRUE AND ${APPROVER_ROLE_SQL}`,
+      'SELECT u.id, u.name, u.email, u.role, u.active FROM users u WHERE u.id = ? AND u.active = TRUE',
       [recipientId]
     );
-    if (!recipient) throw httpError(400, 'Choose an active Head of Department or Procurement Committee member.');
+    if (!recipient) throw httpError(400, 'Choose an active registered user to approve this purchase order.');
     if (Number(recipient.id) === Number(req.user.id)) {
       throw httpError(400, 'Choose another authorized user; you cannot review a purchase order you prepared.');
     }
