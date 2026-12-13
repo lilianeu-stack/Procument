@@ -6,6 +6,7 @@ import { closeRequisitionAfterExternalResponse } from '../lib/requisition-closur
 import { log } from '../lib/logger.js';
 import { extractReplyComment, findRequisitionReplyTag } from '../utils/email-reply.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { READ_NOTIFICATION_SQL, UNREAD_EMAIL_SQL } from '../lib/notification-reads.js';
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -784,14 +785,14 @@ function notificationInboxItem(row) {
 async function listProcurementNotifications(userId) {
   const [rows] = await pool.execute(
     `SELECT n.id, n.title, n.body, n.link, n.category,
-        n.is_read AS isRead, n.created_at AS createdAt,
+        (${READ_NOTIFICATION_SQL}) AS isRead, n.created_at AS createdAt,
         COALESCE(u.name, 'Procurement team') AS recipient
      FROM notifications n
      LEFT JOIN users u ON u.id = n.user_id
      WHERE n.user_id = ? OR n.user_id IS NULL
      ORDER BY n.created_at DESC, n.id DESC
      LIMIT 100`,
-    [userId]
+    [userId, userId]
   );
   return rows.map(notificationInboxItem);
 }
@@ -799,7 +800,7 @@ async function listProcurementNotifications(userId) {
 export async function listInboxMessages(userId) {
   const [rows] = await pool.execute(
     `SELECT g.gmail_message_id AS id, g.sender, g.recipient, g.subject, g.snippet,
-       g.unread, g.received_at AS receivedAt,
+       (${UNREAD_EMAIL_SQL.replaceAll('e.', 'g.')}) AS unread, g.received_at AS receivedAt,
        c.id AS commentId, c.requisition_id AS requisitionId,
        r.reference AS requisitionReference,
        ${REQUISITION_DISPLAY_SQL}
@@ -807,7 +808,8 @@ export async function listInboxMessages(userId) {
      LEFT JOIN requisition_email_comments c ON c.gmail_message_id = g.gmail_message_id
      LEFT JOIN requisitions r ON r.id = c.requisition_id
      ORDER BY g.received_at DESC, g.gmail_message_id DESC
-     LIMIT 100`
+     LIMIT 100`,
+    [userId]
   );
   const emails = rows.map((row) => ({
     ...row,
@@ -828,20 +830,21 @@ export async function getInboxMessage(id, userId) {
     if (!Number.isSafeInteger(notificationId) || notificationId < 1) return null;
     const [[row]] = await pool.execute(
       `SELECT n.id, n.title, n.body, n.link, n.category,
-          n.is_read AS isRead, n.created_at AS createdAt,
+          (${READ_NOTIFICATION_SQL}) AS isRead, n.created_at AS createdAt,
           COALESCE(u.name, 'Procurement team') AS recipient
        FROM notifications n
        LEFT JOIN users u ON u.id = n.user_id
        WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)
        LIMIT 1`,
-      [notificationId, userId]
+      [userId, notificationId, userId]
     );
     return row ? notificationInboxItem(row) : null;
   }
 
   const [[message]] = await pool.execute(
     `SELECT g.gmail_message_id AS id, g.thread_id AS threadId, g.sender, g.recipient,
-       g.subject, g.snippet, g.body_text AS body, g.unread, g.received_at AS receivedAt,
+       g.subject, g.snippet, g.body_text AS body,
+       (${UNREAD_EMAIL_SQL.replaceAll('e.', 'g.')}) AS unread, g.received_at AS receivedAt,
        c.id AS commentId, c.requisition_id AS requisitionId,
        r.reference AS requisitionReference, c.comment,
        ${REQUISITION_DISPLAY_SQL}
@@ -849,7 +852,8 @@ export async function getInboxMessage(id, userId) {
      LEFT JOIN requisition_email_comments c ON c.gmail_message_id = g.gmail_message_id
      LEFT JOIN requisitions r ON r.id = c.requisition_id
      WHERE g.gmail_message_id = ? LIMIT 1`,
-    [rawId]
+    [userId, rawId]
+
   );
   if (message) {
     message.kind = 'email';

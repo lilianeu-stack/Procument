@@ -7,7 +7,7 @@ import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-co
 import { buildRequestedItemsEmail } from '../utils/email-reply.js';
 import { normalizeSignature } from '../utils/signature.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
-import { markNotificationRead } from '../lib/notification-reads.js';
+import { markEmailRead, markNotificationRead } from '../lib/notification-reads.js';
 import { requestResponseLink, sendEmail } from '../services/email.js';
 import {
   buildGoogleAuthorizationUrl, createOAuthState, disconnectGoogleMailbox,
@@ -163,14 +163,18 @@ router.patch('/email/inbox/messages/:id/read', allowRoles(...managers), async (r
       const updated = await markNotificationRead(pool, req.user.id, notificationId);
       return res.json({ message: 'Notification marked as read.', id: rawId, updated: updated.length });
     }
-    const [result] = await pool.execute(
-      'UPDATE google_email_messages SET unread = FALSE WHERE gmail_message_id = ?',
+    const [[exists]] = await pool.execute(
+      'SELECT gmail_message_id FROM google_email_messages WHERE gmail_message_id = ? LIMIT 1',
       [rawId]
     );
-    if (!result.affectedRows) {
+    if (!exists) {
       return res.status(404).json({ message: 'Email not found. Sync the inbox and try again.' });
     }
-    return res.json({ message: 'Email marked as read.', id: rawId });
+    // Read state is kept per user, so one person opening a shared mailbox
+    // message does not clear it for everyone.
+    const updated = await markEmailRead(pool, req.user.id, rawId);
+    return res.json({ message: 'Email marked as read.', id: rawId, updated: updated.length });
+
   } catch (error) {
     return next(error);
   }

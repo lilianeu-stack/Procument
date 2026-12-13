@@ -142,6 +142,15 @@ function printReadyBanner(config) {
   console.log('========================================');
 }
 
+// Gmail is reached over an internet link that drops now and then. A failed
+// fetch is retried once after a short pause; if it still fails it is logged as
+// a warning (the next scheduled sync will try again) rather than an error.
+const TRANSIENT_NETWORK_ERRORS = /fetch failed|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|network/i;
+
+function isTransientNetworkError(error) {
+  return TRANSIENT_NETWORK_ERRORS.test(`${error?.code || ''} ${error?.message || ''} ${error?.cause?.code || ''} ${error?.cause?.message || ''}`);
+}
+
 async function runInboxSync() {
   if (inboxSyncRunning) return;
   inboxSyncRunning = true;
@@ -149,16 +158,28 @@ async function runInboxSync() {
     const { googleConnectionStatus, syncGoogleInbox } = await import('./services/google-email.js');
     const status = await googleConnectionStatus();
     if (!status.connected) return;
-    const result = await syncGoogleInbox();
+    let result;
+    try {
+      result = await syncGoogleInbox();
+    } catch (error) {
+      if (!isTransientNetworkError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      result = await syncGoogleInbox();
+    }
     if (result.synced || result.commentsReceived) {
       log('INFO', `Mailbox sync checked ${result.synced} message(s); linked ${result.commentsReceived} response comment(s).`);
     }
   } catch (error) {
-    log('ERROR', `Automatic mailbox sync failed (${errorCode(error)}): ${error.message}`);
+    if (isTransientNetworkError(error)) {
+      log('WARN', `Mailbox sync skipped: Gmail could not be reached (${error.message}). It will retry at the next interval.`);
+    } else {
+      log('ERROR', `Automatic mailbox sync failed (${errorCode(error)}): ${error.message}`);
+    }
   } finally {
     inboxSyncRunning = false;
   }
 }
+
 
 async function closeResources() {
   if (inboxSyncTimer) clearInterval(inboxSyncTimer);
