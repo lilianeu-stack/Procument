@@ -500,6 +500,21 @@ function humanizeRbacName(value) {
     .trim();
 }
 
+// Roles are listed in workflow order so the page reads the same way the
+// procurement process runs; custom roles follow alphabetically.
+const ROLE_ORDER = ['admin', 'supervisor', 'approver', 'procurement', 'committee', 'storekeeper', 'finance', 'petty_cash', 'auditor'];
+function roleSortIndex(slug) {
+  const index = ROLE_ORDER.indexOf(slug);
+  return index === -1 ? ROLE_ORDER.length : index;
+}
+function sortRoles(list) {
+  return [...list].sort((first, second) =>
+    roleSortIndex(first.slug) - roleSortIndex(second.slug) || String(first.name).localeCompare(String(second.name)));
+}
+function personRoleSlugs(person) {
+  return (person?.roleSlugs?.length ? person.roleSlugs : [person?.role]).filter(Boolean);
+}
+
 function permissionLabel(permission) {
   const action = humanizeRbacName(permission.action);
   const subject = humanizeRbacName(permission.subject);
@@ -597,15 +612,25 @@ export function AccessControlPage({
   loaders.current = { onGetRoles, onGetPermissions, canManageRoles, canManagePermissions };
   const loadedUserIdRef = useRef('');
 
+  const [userRoleFilter, setUserRoleFilter] = useState('');
   const selectedUser = users.find((person) => String(person.id) === selectedUserId);
   const currentRole = roles.find((role) => role.slug === selectedRoleSlug);
-  const visibleRoles = roles.filter((role) =>
+  const visibleRoles = sortRoles(roles.filter((role) =>
     `${role.name} ${role.description || ''}`.toLowerCase().includes(roleSearch.trim().toLowerCase())
-  );
+  ));
+  // Users are grouped by their first role (in workflow order), then by name,
+  // so every role's people sit together in the list.
+  const usersWithRole = (slug) => users.filter((person) => personRoleSlugs(person).includes(slug));
   const visibleUsers = users.filter((person) => {
-    const rolesLabel = (person.roleSlugs?.length ? person.roleSlugs : [person.role]).filter(Boolean).join(' ');
-    return `${person.name} ${person.email} ${rolesLabel}`
+    const slugs = personRoleSlugs(person);
+    if (userRoleFilter && !slugs.includes(userRoleFilter)) return false;
+    const rolesLabel = slugs.map((slug) => roles.find((role) => role.slug === slug)?.name || slug).join(' ');
+    return `${person.name} ${person.email} ${rolesLabel} ${person.department || ''}`
       .toLowerCase().includes(userSearch.trim().toLowerCase());
+  }).sort((first, second) => {
+    const firstIndex = Math.min(...personRoleSlugs(first).map(roleSortIndex), ROLE_ORDER.length + 1);
+    const secondIndex = Math.min(...personRoleSlugs(second).map(roleSortIndex), ROLE_ORDER.length + 1);
+    return firstIndex - secondIndex || String(first.name).localeCompare(String(second.name));
   });
   const inheritedPermissionSlugs = roles
     .filter((role) => userRoleSlugs.includes(role.slug))
@@ -904,11 +929,11 @@ export function AccessControlPage({
             <button type="button" onClick={startCreateRole} className={primaryActionClass}><Plus size={15} />Create Role</button>
           </div>
           <div className="overflow-hidden rounded-lg border border-brand">
-            <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
-              <span>Role</span><span className="min-w-24">Permissions</span><span className="min-w-28 text-right">Actions</span>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] bg-hover px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-black">
+              <span>Role</span><span className="min-w-24">Permissions</span><span className="min-w-20">Users</span><span className="min-w-28 text-right">Actions</span>
             </div>
             {visibleRoles.map((role) => <div key={role.slug}
-              className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-t border-subtle px-3 py-3 transition-colors hover:bg-hover">
+              className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-3 border-t border-subtle px-3 py-3 transition-colors hover:bg-hover">
               <button type="button"
                 onClick={() => { setSelectedRoleSlug(role.slug); setRoleView('details'); setError(''); }}
                 className="min-w-0 text-left">
@@ -919,6 +944,9 @@ export function AccessControlPage({
                 <span className="inline-flex min-w-9 justify-center rounded-full bg-hover px-2.5 py-1 text-xs font-bold text-black">
                   {role.permissionSlugs?.length || 0}
                 </span>
+              </span>
+              <span className="min-w-20 text-xs font-bold text-black" title={usersWithRole(role.slug).map((person) => person.name).join(', ') || undefined}>
+                {usersWithRole(role.slug).length}
               </span>
               <span className="flex min-w-28 justify-end gap-2">
                 <button type="button" aria-label={`Edit ${role.name}`} disabled={busy}
@@ -998,15 +1026,33 @@ export function AccessControlPage({
           </dl>
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">Users with this role</h3>
+              <span className="text-xs text-black">{usersWithRole(currentRole.slug).length} users</span>
+            </div>
+            {usersWithRole(currentRole.slug).length
+              ? <ul className="flex flex-wrap gap-2">
+                {usersWithRole(currentRole.slug).map((person) => <li key={person.id}
+                  className="rounded-full border border-brand px-3 py-1 text-xs font-bold text-black">
+                  {person.name}{person.department ? ` · ${person.department}` : ''}{person.active ? '' : ' · Inactive'}
+                </li>)}
+              </ul>
+              : <p className="text-xs text-black">No user holds this role yet. Assign it under User Assignments.</p>}
+          </section>
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold">Subjects & Permissions</h3>
               <span className="text-xs text-black">{selectedPermissionSlugs.length} selected</span>
             </div>
             {canManagePermissions
-              ? <button type="button" disabled={busy} onClick={() => {
-                setSelectedPermissionSlugs(currentRole.permissionSlugs || []);
-                setRolePermissionError('');
-                setRolePermissionModalOpen(true);
-              }} className={primaryActionClass}>Edit Permissions</button>
+              ? <>
+                <PermissionGroups permissions={permissions} selectedSlugs={currentRole.permissionSlugs || []}
+                  onToggle={() => {}} disabled />
+                <button type="button" disabled={busy} onClick={() => {
+                  setSelectedPermissionSlugs(currentRole.permissionSlugs || []);
+                  setRolePermissionError('');
+                  setRolePermissionModalOpen(true);
+                }} className={primaryActionClass}>Edit Permissions</button>
+              </>
               : <p className="text-xs text-black">You do not have permission to view or change role permissions.</p>}
           </section>
         </div>}
@@ -1018,6 +1064,13 @@ export function AccessControlPage({
               <input value={userSearch} onChange={(event) => setUserSearch(event.target.value)}
                 className="field pl-9" placeholder="Search all users…" aria-label="Search all users" />
             </label>
+            <select value={userRoleFilter} onChange={(event) => setUserRoleFilter(event.target.value)}
+              className="field" aria-label="Filter users by role">
+              <option value="">All roles</option>
+              {sortRoles(roles).map((role) => <option key={role.slug} value={role.slug}>
+                {role.name} ({usersWithRole(role.slug).length})
+              </option>)}
+            </select>
             <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-brand">
               {visibleUsers.map((person) => {
                 const active = String(person.id) === selectedUserId;
@@ -1038,7 +1091,7 @@ export function AccessControlPage({
                   <strong className="block truncate text-sm text-black">{person.name}</strong>
                   <span className="block truncate text-black">{person.email}</span>
                   <span className="mt-0.5 block truncate text-[11px] text-black">
-                    {roleNames || 'No role'}{person.active ? '' : ' · Inactive'} · {directCount} direct
+                    {roleNames || 'No role'}{person.department ? ` · ${person.department}` : ''}{person.active ? '' : ' · Inactive'} · {directCount} direct
                   </span>
                 </button>;
               })}
@@ -1116,11 +1169,16 @@ export function AccessControlPage({
               setPermissionFormOpen(true);
             }} className={primaryActionClass}><Plus size={15} />Add Permission</button>
           </div>
-          <div className="space-y-2">
-            {permissions.map((permission) => <div key={permission.id}
+          <div className="space-y-4">
+            {[...new Set(permissions.map((permission) => permission.subject))].sort((first, second) => first.localeCompare(second)).map((subject) => <section key={subject} className="space-y-2">
+              <h4 className="text-[10px] font-bold uppercase tracking-wide text-black">{humanizeRbacName(subject)}</h4>
+            {permissions.filter((permission) => permission.subject === subject).map((permission) => <div key={permission.id}
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand p-3 text-xs">
               <span><strong>{permissionLabel(permission)}</strong>
-                <span className="block text-black">{permission.description || permission.actionSlug}</span></span>
+                <span className="block text-black">{permission.description || permission.actionSlug}</span>
+                <span className="mt-1 block text-[11px] text-black">
+                  Granted to: {sortRoles(roles.filter((role) => (role.permissionSlugs || []).includes(permission.actionSlug))).map((role) => role.name).join(', ') || 'no role yet'}
+                </span></span>
               <span className="flex gap-2">
                 <button type="button" onClick={() => editPermission(permission)}
                   className={secondaryActionClass}>Edit</button>
@@ -1129,8 +1187,10 @@ export function AccessControlPage({
                   className="rounded-lg border border-brand px-3 py-2 text-xs font-bold disabled:opacity-50">Delete</button>
               </span>
             </div>)}
+            </section>)}
           </div>
         </section>}
+
       </>}
     </div>
     </PageCard>
