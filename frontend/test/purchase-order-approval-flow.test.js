@@ -14,7 +14,10 @@ test('a purchase order is approved by a Head of Department or Committee member b
   assert.match(workflows, /const purchaseOrderDecisionRoles = \['admin', 'approver', 'committee'\];/);
   assert.match(workflows, /const APPROVER_ROLE_SQL = `\(\$\{HOD_ROLE_SQL\} OR \$\{COMMITTEE_SQL\}\)`;/);
 
-  assert.match(workflows, /return res\.json\(\{ users, others, committeeWithoutAccount: withoutAccount \}\);/);
+  assert.match(workflows, /FROM procurement_committee_members cm\n\s+ORDER BY cm\.first_name, cm\.last_name, cm\.id/);
+  assert.match(workflows, /if \(!approval\.recipientUserId\) return;/);
+  assert.match(workflows, /const committeeMemberId = Number\(req\.body\.committeeMemberId\);/);
+
   assert.match(workflows, /FROM procurement_committee_members cm WHERE LOWER\(cm\.email\) = LOWER\(u\.email\)/);
   assert.match(workflows, /Choose an active Head of Department or Procurement Committee member\./);
   const modal = read('../src/components/portals/SendForApprovalModal.jsx');

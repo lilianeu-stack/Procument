@@ -11,7 +11,6 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [recipientId, setRecipientId] = useState('');
   const [otherId, setOtherId] = useState('');
-  const [committeeWithoutAccount, setCommitteeWithoutAccount] = useState([]);
   const [message, setMessage] = useState('');
   const [stage, setStage] = useState('compose');
   const [busy, setBusy] = useState(false);
@@ -27,7 +26,6 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         const list = response.users || response.approvers || [];
         setUsers(Array.isArray(list) ? list : []);
         setOthers(Array.isArray(response.others) ? response.others : []);
-        setCommitteeWithoutAccount(Array.isArray(response.committeeWithoutAccount) ? response.committeeWithoutAccount : []);
       })
       .catch((exception) => { if (active) setError(exception.message || 'Could not load eligible approvers.'); })
       .finally(() => { if (active) setLoadingUsers(false); });
@@ -48,10 +46,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
     setBusy(true);
     setError('');
     try {
-      const response = await onSend(order, {
-        recipientId: Number(recipient.id),
-        message: message.trim()
-      });
+      const response = await onSend(order, recipient.kind === 'committee'
+        ? { committeeMemberId: Number(recipient.committeeMemberId), message: message.trim() }
+        : { recipientId: Number(recipient.id), message: message.trim() });
       setResult(response);
       setStage('sent');
       onSent?.(response);
@@ -120,7 +117,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
                 {otherMode ? <>
                   <option value="">Choose a Procurement Committee member…</option>
                   {others.map((user) => <option key={user.id} value={user.id}>
-                    {user.name} · {user.email}{user.department ? ` · ${user.department}` : ''}
+                    {user.name} · {user.email}
                   </option>)}
                   <option value="back">← Back to Head of Department</option>
                 </> : <>
@@ -133,9 +130,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
               </select>
             </label>
             {otherMode && !others.length && <p className="mt-2 text-[10px] text-black">
-              No Procurement Committee member has an account yet.
-              {committeeWithoutAccount.length > 0 && <> Not listed: {committeeWithoutAccount.map((person) => person.name).join(', ')}. Create their accounts on the Users page to make them selectable.</>}
+              No member is registered on the Procurement Committee page yet.
             </p>}
+
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">
               <div className="flex items-center gap-2 font-bold text-black"><ShieldCheck size={14} />Authorized Purchase Order reviewer</div>
               <dl className="mt-3 grid gap-2 sm:grid-cols-3">

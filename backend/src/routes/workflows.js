@@ -16,7 +16,8 @@ import {
 } from '../services/email.js';
 import { fetchRecord, renderRecordPdf } from '../services/exports.js';
 import { getSettings } from '../services/settings.js';
-import { emailConfigStatus } from '../utils/email-config.js';
+import { emailConfigStatus, validEmail } from '../utils/email-config.js';
+
 import { amountInWords, calculatePurchaseTotals, roundMoney } from '../utils/money.js';
 import { normalizeSignature } from '../utils/signature.js';
 import {
@@ -360,6 +361,9 @@ export function assertApprovalLinkUsable(approval) {
 }
 
 export function assertApprovalRecipient(user, approval) {
+  // A Procurement Committee member without a staff account approves from the
+  // secret link alone: the link was emailed to that member only.
+  if (!approval.recipientUserId) return;
   if (!user) {
     throw httpError(401, 'Sign in with the intended recipient account to open this approval link.');
   }
@@ -445,7 +449,7 @@ export async function recordPurchaseOrderDecision(connection, {
 
   if (approval) {
     if (approval.status !== 'Pending') throw httpError(409, 'This approval request is no longer pending.');
-    if (Number(approval.recipientUserId) !== Number(actorId)) {
+    if (approval.recipientUserId && Number(approval.recipientUserId) !== Number(actorId)) {
       throw httpError(403, 'Only the intended recipient can record this decision.');
     }
     if (new Date(approval.expiresAt).getTime() <= Date.now()) {
@@ -486,7 +490,9 @@ export async function recordPurchaseOrderDecision(connection, {
   // Procurement (the sender and every Procurement user) learns of the decision.
   // When a Committee member approves, the Head of Department who approved the
   // original request is told as well; when the HOD approves, Procurement alone.
-  const [[actor]] = await connection.execute('SELECT name, role FROM users WHERE id = ? LIMIT 1', [actorId]);
+  const [[actor]] = actorId
+    ? await connection.execute('SELECT name, role FROM users WHERE id = ? LIMIT 1', [actorId])
+    : [[null]];
   const decidedBy = actor?.name || approval?.recipientName || 'the reviewer';
   const summary = `${order.reference} was ${decision.toLowerCase()} by ${decidedBy}${decisionComment ? `. Reason: ${decisionComment}` : '.'}`;
   const notified = new Set();
@@ -1417,28 +1423,39 @@ router.get('/purchase-orders/approvers', allowRoles(...procurement), async (req,
         ORDER BY u.name, u.id`,
       [req.user.id]
     );
-    const [others] = await pool.execute(
-      `SELECT u.id, u.name, u.email, u.role, u.active, d.name AS department
-         FROM users u LEFT JOIN departments d ON d.id = u.department_id
-        WHERE u.active = TRUE AND ${COMMITTEE_SQL} AND u.id <> ?
-        ORDER BY u.name, u.id`,
-      [req.user.id]
-    );
-    const [withoutAccount] = await pool.execute(
-      `SELECT CONCAT(cm.first_name, ' ', cm.last_name) AS name, cm.email
+    // Every member registered on the Procurement Committee page is selectable,
+    // with or without a staff account: the approval link is emailed to them.
+    const [members] = await pool.execute(
+      `SELECT cm.id AS committeeMemberId, CONCAT(cm.first_name, ' ', cm.last_name) AS name,
+              cm.email, cm.phone,
+              (SELECT u.id FROM users u WHERE LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE LIMIT 1) AS userId
          FROM procurement_committee_members cm
-        WHERE NOT EXISTS (SELECT 1 FROM users u WHERE LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE)
-        ORDER BY cm.first_name, cm.last_name`
+        ORDER BY cm.first_name, cm.last_name, cm.id`
     );
-    return res.json({ users, others, committeeWithoutAccount: withoutAccount });
+    const others = members
+      .filter((member) => Number(member.userId) !== Number(req.user.id))
+      .map((member) => ({
+        id: `committee:${member.committeeMemberId}`,
+        committeeMemberId: Number(member.committeeMemberId),
+        userId: member.userId ? Number(member.userId) : null,
+        kind: 'committee',
+        name: member.name,
+        email: member.email,
+        role: 'committee',
+        roleLabel: 'Procurement Committee member'
+      }));
+    return res.json({ users, others });
   } catch (error) { return next(error); }
 });
 
 router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement), async (req, res, next) => {
   const id = Number(req.params.id);
   const recipientId = Number(req.body.recipientId);
+  const committeeMemberId = Number(req.body.committeeMemberId);
   if (!Number.isInteger(id) || id < 1) return res.status(400).json({ message: 'Invalid purchase order identifier.' });
-  if (!Number.isInteger(recipientId) || recipientId < 1) return res.status(400).json({ message: 'Choose a registered reviewer.' });
+  if ((!Number.isInteger(recipientId) || recipientId < 1) && (!Number.isInteger(committeeMemberId) || committeeMemberId < 1)) {
+    return res.status(400).json({ message: 'Choose a Head of Department or a Procurement Committee member.' });
+  }
   const message = text(req.body.message, 1000);
 
   return transaction(async (connection) => {
@@ -1460,15 +1477,30 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
       throw httpError(409, 'Only a pending purchase order can be sent for review.');
     }
 
-    const [[recipient]] = await connection.execute(
-      `SELECT u.id, u.name, u.email, u.role, u.active FROM users u
-        WHERE u.id = ? AND u.active = TRUE AND ${APPROVER_ROLE_SQL}`,
-      [recipientId]
-    );
-    if (!recipient) throw httpError(400, 'Choose an active Head of Department or Procurement Committee member.');
-
-    if (Number(recipient.id) === Number(req.user.id)) {
+    let recipient;
+    if (committeeMemberId > 0) {
+      const [[member]] = await connection.execute(
+        `SELECT cm.id, CONCAT(cm.first_name, ' ', cm.last_name) AS name, cm.email,
+                (SELECT u.id FROM users u WHERE LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE LIMIT 1) AS userId
+           FROM procurement_committee_members cm WHERE cm.id = ? LIMIT 1`,
+        [committeeMemberId]
+      );
+      if (!member) throw httpError(400, 'Choose a member registered on the Procurement Committee page.');
+      recipient = { id: member.userId ? Number(member.userId) : null, name: member.name, email: member.email, role: 'committee' };
+    } else {
+      const [[user]] = await connection.execute(
+        `SELECT u.id, u.name, u.email, u.role, u.active FROM users u
+          WHERE u.id = ? AND u.active = TRUE AND ${APPROVER_ROLE_SQL}`,
+        [recipientId]
+      );
+      if (!user) throw httpError(400, 'Choose an active Head of Department or Procurement Committee member.');
+      recipient = user;
+    }
+    if (recipient.id && Number(recipient.id) === Number(req.user.id)) {
       throw httpError(400, 'Choose another authorized user; you cannot review a purchase order you prepared.');
+    }
+    if (!validEmail(recipient.email)) {
+      throw httpError(400, 'The chosen reviewer has no valid email address to receive the approval link.');
     }
 
     const [previous] = await connection.execute(
@@ -1503,7 +1535,7 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
          token_hash, status, message, sent_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)`,
       [id, order.reference, order.total, sender.id, sender.name, sender.email,
-        recipient.id, recipient.name, recipient.email, recipient.role,
+        recipient.id || null, recipient.name, recipient.email, recipient.role,
         hashPurchaseOrderApprovalToken(rawToken), message || null,
         addHours(sentAt, 0), expiresAt]
     );
@@ -1523,11 +1555,13 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
       },
       { previousStatus: 'Pending approval', newStatus: 'Pending approval' }
     );
-    await createNotification(
-      connection, recipient.id, 'Purchase order awaiting your approval',
-      `${order.reference} was sent to you for approval by ${sender.name}. Open the secure link in your email to approve or reject it.`,
-      `/po-approval/${encodeURIComponent(rawToken)}`
-    );
+    if (recipient.id) {
+      await createNotification(
+        connection, recipient.id, 'Purchase order awaiting your approval',
+        `${order.reference} was sent to you for approval by ${sender.name}. Open the secure link in your email to approve or reject it.`,
+        `/po-approval/${encodeURIComponent(rawToken)}`
+      );
+    }
 
     const approvalRow = {
       id: Number(inserted.insertId),
@@ -1542,7 +1576,7 @@ router.post('/purchase-orders/:id/send-for-approval', allowRoles(...procurement)
       senderUserId: sender.id,
       senderName: sender.name,
       senderEmail: sender.email,
-      recipientUserId: recipient.id,
+      recipientUserId: recipient.id || null,
       recipientName: recipient.name,
       recipientEmail: recipient.email,
       recipientRole: recipient.role

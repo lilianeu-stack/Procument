@@ -44,7 +44,7 @@ router.get('/purchase-order-approvals/:token', optionalAuthenticate, async (req,
       );
       approval.viewedAt = viewedAt;
       await writeAudit(
-        pool, req.user.id, 'approval_link_viewed', 'purchase_order', approval.purchaseOrderId,
+        pool, req.user?.id || null, 'approval_link_viewed', 'purchase_order', approval.purchaseOrderId,
         { approvalRequestId: approval.id, recipientEmail: approval.recipientEmail }
       );
     }
@@ -82,7 +82,7 @@ router.post('/purchase-order-approvals/:token/decision', optionalAuthenticate, a
       approval,
       decision,
       comment,
-      actorId: req.user.id
+      actorId: req.user?.id || null
     });
 
     const fresh = await findApprovalByToken(connection, req.params.token);
@@ -97,8 +97,9 @@ router.post('/purchase-order-approvals/:token/decision', optionalAuthenticate, a
       body,
       afterCommit: async () => {
         body.emailDelivery = await notifySenderOfDecision(
-          req.user.id, fresh, decision, comment
+          req.user?.id || null, fresh, decision, comment
         );
+
         body.message = emailFailureMessage(
           body.emailDelivery,
           decision === 'Approved'
