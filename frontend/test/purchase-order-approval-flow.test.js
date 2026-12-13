@@ -18,9 +18,11 @@ test('a purchase order is approved by a Head of Department or Committee member b
   assert.match(workflows, /FROM procurement_committee_members cm WHERE LOWER\(cm\.email\) = LOWER\(u\.email\)/);
   assert.match(workflows, /Choose an active Head of Department or Procurement Committee member\./);
   const modal = read('../src/components/portals/SendForApprovalModal.jsx');
-  assert.match(modal, /<option value="other">Other user \(Procurement Committee member\)…<\/option>/);
-  assert.match(modal, /Search Committee members/);
-  assert.match(modal, /type="radio" name="other-recipient"/);
+  assert.match(modal, /<option value="other">Other \(Procurement Committee member\)…<\/option>/);
+  assert.match(modal, /<option value="back">← Back to Head of Department<\/option>/);
+  assert.match(modal, /const otherMode = recipientId === 'other';/);
+  assert.equal(modal.split('<select ').length - 1, 1, 'one dropdown only');
+
 
 
   assert.match(workflows, /`\/po-approval\/\$\{encodeURIComponent\(rawToken\)\}`/);
