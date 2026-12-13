@@ -9,14 +9,12 @@ import { parseRoute } from '../utils/routes.js';
 import { normalizeType } from './NotificationProvider.jsx';
 import StockIssuanceNotification from './StockIssuanceNotification.jsx';
 
+// The full page filters by read state only; the header dropdown keeps the
+// per-type filters.
 const FILTERS = [
-  ['all', 'All'],
+  ['all', 'All notifications'],
   ['unread', 'Unread'],
-  ['error', 'Errors'],
-  ['warning', 'Warnings'],
-  ['success', 'Success'],
-  ['information', 'Information'],
-  ['stock_issuance', 'Stock Issuance Notifications']
+  ['read', 'Read']
 ];
 
 const TYPE_META = {
@@ -48,13 +46,14 @@ export default function NotificationsPage({
 
   const backendCounts = counts?.notificationCounts || {};
   const unread = Number(counts?.notificationUnread ?? items.filter((item) => !item.isRead).length) || 0;
-  const filterCount = (value) => Number(
+  const readCount = Math.max(0, (Number(backendCounts.total) || items.length) - unread);
+  const filterCount = (value) => value === 'read' ? readCount : Number(
     value === 'all' ? backendCounts.total : value === 'unread' ? unread : backendCounts[value]
   ) || 0;
   const visible = useMemo(() => {
-    if (filter === 'all') return items;
     if (filter === 'unread') return items.filter((item) => !item.isRead);
-    return items.filter((item) => noticeType(item) === filter);
+    if (filter === 'read') return items.filter((item) => item.isRead);
+    return items;
   }, [filter, items]);
 
   async function refresh() {
@@ -111,12 +110,16 @@ export default function NotificationsPage({
           <CheckCheck size={14} />Mark all as read
         </button>}
       </div>}>
-      <div id={id} className="flex flex-wrap items-center gap-1 border-b border-subtle bg-white px-5 py-3" role="tablist" aria-label="Notification filters">
-        {FILTERS.map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={filter === value}
-          onClick={() => setFilter(value)}
-          className={`rounded-md border px-2.5 py-1.5 text-[10px] font-bold ${filter === value ? 'border-accent-border bg-accent-tint text-black' : 'border-brand bg-white text-black'}`}>
-          {label}{filterCount(value) ? ` ${filterCount(value)}` : ''}
-        </button>)}
+      <div id={id} className="flex flex-wrap items-center gap-3 border-b border-subtle bg-white px-5 py-3">
+        <label className="flex items-center gap-2 text-xs font-bold text-black">
+          Show
+          <select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Notification filter"
+            className="field w-auto min-w-[180px] bg-white">
+            {FILTERS.map(([value, label]) => <option key={value} value={value}>
+              {label}{filterCount(value) ? ` (${filterCount(value)})` : ''}
+            </option>)}
+          </select>
+        </label>
       </div>
 
       {visible.length ? <div className="divide-y divide-subtle">

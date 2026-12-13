@@ -443,8 +443,12 @@ export default function App() {
           may(RECEIVED_REQUESTS_PAGE)
             ? api(filtered('/procurement/received-requests?page=1&limit=10'))
             : Promise.resolve({ requisitions: empty.receivedRequests }),
-          needsInventory && (may('Stock overview') || may('Stock movements') || may('Store requests')
-            || may('Goods receipts') || may(PURCHASE_ORDERS_PAGE))
+          // The item list is only requested when the API will allow it:
+          // Inventory readers, plus purchase-order and goods-receipt managers
+          // whose pages use it to receive stock.
+          needsInventory && (canAccessPermission(user, 'read', 'Inventory')
+            || canAccessPermission(user, 'manage', 'PurchaseOrder')
+            || canAccessPermission(user, 'manage', 'GoodsReceipt'))
             ? api('/inventory') : Promise.resolve(empty.inventory),
           // Supplier records back the RFQ and purchase-order forms. A Committee
           // member only reviews quotations: the supplier register is not part

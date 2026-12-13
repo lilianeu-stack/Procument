@@ -5,6 +5,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { log } from '../lib/logger.js';
 import { findSentToken } from '../services/google-email.js';
 import { markRfqLinkOpened } from '../services/rfq-email.js';
+import { validateBusinessDateTime } from '../utils/dates.js';
 import { normalizeEmail, validEmail } from '../utils/email-config.js';
 import { extractRfqIdentity, hashRfqToken, parseRfqToken } from '../utils/rfq-link.js';
 import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
@@ -12,19 +13,24 @@ import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '..
 const router = Router();
 
 // 'YYYY-MM-DD' for a valid date, null when not provided, false when invalid.
+// Suppliers enter a delivery date and time (sent as a UTC instant). A plain
+// YYYY-MM-DD value is still accepted from older forms. Returns the MySQL
+// DATETIME text, null when empty, or false when the value is invalid.
 function parseDeliveryDate(value) {
   if (value === undefined || value === null || value === '') return null;
-  const text = String(value).trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
-  const date = new Date(`${text}T00:00:00Z`);
-  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== text) return false;
-  return text;
+  const result = validateBusinessDateTime(value, 'Delivery date', { allowPast: true });
+  if (result.error) return false;
+  // A date-time earlier than today (UTC) is rejected; later today is fine.
+  if (result.value.slice(0, 10) < new Date().toISOString().slice(0, 10)) return false;
+  return result.value;
 }
 
+const toIso = (value) => (value ? new Date(value).toISOString() : null);
+
 // Whole days from today (UTC) to the date; a same-day delivery counts as one day.
-function daysFromToday(isoDate) {
+function daysFromToday(dateTime) {
   const today = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
-  const target = new Date(`${isoDate}T00:00:00Z`);
+  const target = new Date(`${String(dateTime).slice(0, 10)}T00:00:00Z`);
   const days = Math.round((target.getTime() - today.getTime()) / 86_400_000);
   return days < 0 ? 0 : Math.max(1, days);
 }
@@ -146,7 +152,7 @@ router.get('/supplier/rfq/:token', async (req, res, next) => {
         id: undefined,
         amount: Number(quotation.amount) || 0,
         deliveryDays: Number(quotation.deliveryDays) || null,
-        deliveryDate: quotation.deliveryDate ? new Date(quotation.deliveryDate).toISOString().slice(0, 10) : null,
+        deliveryDate: toIso(quotation.deliveryDate),
         validityDays: Number(quotation.validityDays) || null,
         items: quotedItems.map((item) => ({
           ...item,
@@ -196,7 +202,7 @@ router.post('/supplier/rfq/:token/quotation', async (req, res, next) => {
     // existing comparisons keep working. A plain day count is still accepted.
     const deliveryDate = parseDeliveryDate(req.body.deliveryDate);
     if (deliveryDate === false) {
-      return res.status(400).json({ message: 'Enter a valid delivery date (today or later).' });
+      return res.status(400).json({ message: 'Enter a valid delivery date and time (today or later).' });
     }
     const deliveryDays = deliveryDate
       ? daysFromToday(deliveryDate)

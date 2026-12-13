@@ -2,14 +2,18 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import SignatureUpload from '../ui/SignatureUpload.jsx';
+import PurchaseOrderDocument from '../documents/PurchaseOrderDocument.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { useSavedSignature } from '../../utils/savedSignature.js';
 import { EmptyState, ErrorState, KeyValue, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
 
+
 // Purchase orders sent to the signed-in Head of Department for approval. A
 // decision is recorded here, in the portal, with a reason and the approver's
 // signature; an approved order is then sent to the supplier automatically.
-export default function PurchaseOrderApprovalsPage({ portalApi, initial = [], query = {} }) {
+// `initial` is the list the portal loader already fetched; while it is still
+// undefined (first render after navigating here) the page fetches its own.
+export default function PurchaseOrderApprovalsPage({ portalApi, initial, query = {} }) {
   const [approvals, setApprovals] = useState(Array.isArray(initial) ? initial : []);
   const [loading, setLoading] = useState(!Array.isArray(initial));
   const [error, setError] = useState('');
@@ -32,7 +36,12 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial = [], qu
     } finally { setLoading(false); }
   }, [portalApi]);
 
-  useEffect(() => { if (!Array.isArray(initial)) load(); }, [initial, load]);
+  // A fresh list from the portal loader replaces the one shown; without one
+  // the page fetches its own queue.
+  useEffect(() => {
+    if (Array.isArray(initial)) setApprovals(initial);
+    else load();
+  }, [initial, load]);
 
   const openApproval = useCallback(async (id) => {
     setDetailLoading(true); setError(''); setNotice(''); setReason(''); setPending('');
@@ -73,7 +82,6 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial = [], qu
 
   if (detail) {
     const order = detail.purchaseOrder || {};
-    const items = Array.isArray(order.items) ? order.items : [];
     const open = detail.status === 'Pending';
     return <div className="space-y-5">
       <button type="button" onClick={() => { setDetail(null); setNotice(''); setError(''); }}
@@ -86,68 +94,51 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial = [], qu
         <div className="space-y-6 p-5">
           {error && <ErrorState message={error} />}
           {notice && <p role="status" className="rounded-lg border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p>}
-          <div className="grid gap-8 lg:grid-cols-2">
-            <section>
-              <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Purchase order details</h3>
-              <dl className="grid gap-5 sm:grid-cols-2">
-                <KeyValue label="Reference">{order.reference}</KeyValue>
-                <KeyValue label="Supplier">{order.supplier || order.supplierName}</KeyValue>
-                <KeyValue label="Original request">{order.requisitionDisplayReference || order.requisition}</KeyValue>
-                <KeyValue label="Delivery date">{order.deliveryDate ? dateLabel(order.deliveryDate) : '—'}</KeyValue>
-                <KeyValue label="Type">{order.type || 'Standard'}</KeyValue>
-                <KeyValue label="Order status"><StatusBadge value={order.status} /></KeyValue>
-              </dl>
-            </section>
-            <section>
-              <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Approval request</h3>
-              <dl className="grid gap-5 sm:grid-cols-2">
-                <KeyValue label="Request status"><StatusBadge value={detail.status} /></KeyValue>
-                <KeyValue label="Sent by">{detail.sender?.name}</KeyValue>
-                <KeyValue label="Sent on">{dateTimeLabel(detail.sentAt)}</KeyValue>
-                <KeyValue label="Link expires">{dateTimeLabel(detail.expiresAt)}</KeyValue>
-                {detail.message && <KeyValue label="Message from Procurement" className="sm:col-span-2">{detail.message}</KeyValue>}
-                {detail.decidedAt && <KeyValue label="Decided on">{dateTimeLabel(detail.decidedAt)}</KeyValue>}
-                {detail.decisionComment && <KeyValue label="Reason" className="sm:col-span-2">{detail.decisionComment}</KeyValue>}
-              </dl>
-            </section>
-          </div>
           <section>
-            <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Ordered items</h3>
-            {items.length ? <TableScroll minWidth={600}>
-              <table className="w-full border-collapse border border-brand text-left text-xs">
-                <thead className="text-[10px] uppercase"><tr>{['#', 'Item', 'Description', 'Quantity', 'Unit'].map((head) =>
-                  <th key={head} className="border border-brand px-3 py-2 font-extrabold">{head}</th>)}</tr></thead>
-                <tbody>{items.map((item, index) => <tr key={item.id || index}>
-                  <td className="border border-brand px-3 py-2">{index + 1}</td>
-                  <td className="border border-brand px-3 py-2 font-bold">{item.itemName || item.name || '—'}</td>
-                  <td className="border border-brand px-3 py-2">{item.description || '—'}</td>
-                  <td className="border border-brand px-3 py-2">{item.quantity ?? '—'}</td>
-                  <td className="border border-brand px-3 py-2">{item.unit || '—'}</td>
-                </tr>)}</tbody>
-              </table>
-            </TableScroll> : <p className="text-xs text-black">No items recorded.</p>}
+            <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Approval request</h3>
+            <dl className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+              <KeyValue label="Request status"><StatusBadge value={detail.status} /></KeyValue>
+              <KeyValue label="Sent by">{detail.sender?.name}</KeyValue>
+              <KeyValue label="Sent on">{dateTimeLabel(detail.sentAt)}</KeyValue>
+              <KeyValue label="Link expires">{dateTimeLabel(detail.expiresAt)}</KeyValue>
+              {detail.message && <KeyValue label="Message from Procurement" className="sm:col-span-2 lg:col-span-4">{detail.message}</KeyValue>}
+              {detail.decidedAt && <KeyValue label="Decided on">{dateTimeLabel(detail.decidedAt)}</KeyValue>}
+              {detail.decisionComment && <KeyValue label="Reason" className="sm:col-span-2 lg:col-span-4">{detail.decisionComment}</KeyValue>}
+            </dl>
+          </section>
+          <section>
+            <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Official purchase order</h3>
+            <div className="overflow-x-auto rounded-lg border border-brand bg-white p-3 sm:p-5">
+              <PurchaseOrderDocument order={order} />
+            </div>
           </section>
           {open && <section className="space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wide">Your decision</h3>
-            <label className="block text-xs font-bold">Reason (required for approval and rejection)
-              <textarea rows="3" value={reason} onChange={(event) => { setReason(event.target.value); setError(''); }}
-                placeholder="Explain your decision…" className="field mt-1 h-auto py-2" />
-            </label>
-            <SignatureUpload label="Approved by" value={signature} onChange={setSignature} disabled={busy} />
-            <p className="text-[10px] text-black">Your signature is printed on the Approved by line of the official purchase order. It is saved on your account and reused next time.</p>
-            {!pending ? <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy} onClick={() => setPending('Approved')} className={primaryButtonClass()}><CheckCircle2 size={14} />Approve</button>
-              <button type="button" disabled={busy} onClick={() => setPending('Rejected')} className={secondaryButtonClass()}><XCircle size={14} />Reject</button>
-            </div> : <div className="space-y-3 rounded-lg border border-brand bg-white p-4 text-xs">
+            {!pending ? <>
+              <p className="text-xs text-black">Choose Approve or Reject. You will then be asked for a reason{signature ? '' : ' and, for an approval, your signature'} before the decision is recorded.</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={busy} onClick={() => { setPending('Approved'); setError(''); }} className={primaryButtonClass()}><CheckCircle2 size={14} />Approve</button>
+                <button type="button" disabled={busy} onClick={() => { setPending('Rejected'); setError(''); }} className={secondaryButtonClass()}><XCircle size={14} />Reject</button>
+              </div>
+            </> : <div className="space-y-3 rounded-lg border border-brand bg-white p-4 text-xs">
               <strong>{pending === 'Approved' ? 'Confirm approval' : 'Confirm rejection'}</strong>
               <p className="text-black">{pending === 'Approved'
                 ? 'The purchase order will be marked approved, Procurement will be notified, and the signed order will be sent to the supplier automatically.'
                 : 'The purchase order will be rejected and Procurement will be told your reason.'}</p>
+              <label className="block text-xs font-bold">{pending === 'Approved' ? 'Reason for approval' : 'Reason for rejection'} (required)
+                <textarea rows="3" value={reason} onChange={(event) => { setReason(event.target.value); setError(''); }}
+                  placeholder={pending === 'Approved' ? 'Explain why you approve this purchase order…' : 'Explain why you reject this purchase order…'}
+                  className="field mt-1 h-auto py-2" />
+              </label>
+              {pending === 'Approved' && <>
+                <SignatureUpload label="Approved by" value={signature} onChange={setSignature} disabled={busy} />
+                <p className="text-[10px] text-black">Your signature is kept on the approval record. It is saved on your account and reused next time.</p>
+              </>}
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy} onClick={() => decide(pending)} className={primaryButtonClass()}>
                   {busy ? 'Recording…' : `Confirm ${pending === 'Approved' ? 'approval' : 'rejection'}`}
                 </button>
-                <button type="button" disabled={busy} onClick={() => setPending('')} className={secondaryButtonClass()}>Back</button>
+                <button type="button" disabled={busy} onClick={() => { setPending(''); setError(''); }} className={secondaryButtonClass()}>Back</button>
               </div>
             </div>}
           </section>}

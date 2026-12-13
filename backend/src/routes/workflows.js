@@ -173,7 +173,8 @@ export async function loadPurchaseOrder(executor, id) {
       p.delivery_date AS deliveryDate,
       p.supplier_id AS supplierId, p.supplier_contact AS supplierContact,
       p.supplier_address AS supplierAddress,
-      p.prepared_signature AS preparedSignature, p.approved_signature AS approvedSignature,
+      COALESCE(creator.signature, p.prepared_signature) AS preparedSignature,
+      p.approved_signature AS approvedSignature,
       p.subtotal, p.vat_rate AS vatRate, p.vat_amount AS vatAmount,
       p.amount_in_words AS amountInWords, p.total,
       p.approved_at AS approvedAt, p.created_at AS createdAt, p.updated_at AS updatedAt,
@@ -386,18 +387,12 @@ export async function expireApprovalIfNeeded(executor, approval) {
   return approval;
 }
 
+// The approver reviews the official purchase order in full, including line
+// amounts and totals, so the decision is made on the same document Procurement
+// prints and sends to the supplier.
 export async function approvalView(executor, approval) {
   const loadedOrder = await loadPurchaseOrder(executor, approval.purchaseOrderId);
-  const purchaseOrder = { ...loadedOrder };
-  for (const field of ['subtotal', 'vatRate', 'vatAmount', 'total', 'amountInWords']) {
-    delete purchaseOrder[field];
-  }
-  purchaseOrder.items = loadedOrder.items.map((item) => {
-    const visibleItem = { ...item };
-    delete visibleItem.unitPrice;
-    delete visibleItem.lineTotal;
-    return visibleItem;
-  });
+  const purchaseOrder = { ...loadedOrder, items: loadedOrder.items.map((item) => ({ ...item })) };
   const [users] = await executor.execute(
     'SELECT id, name, email, role, active FROM users WHERE id IN (?, ?)',
     [approval.senderUserId || 0, approval.recipientUserId || 0]
@@ -1267,13 +1262,13 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
   } catch (error) {
     return res.status(error.status || 400).json({ message: error.message });
   }
-  if (!preparedSignature) {
-    return res.status(400).json({ message: 'Upload the Prepared by signature image.' });
-  }
-  if (!approvedSignature) {
-    return res.status(400).json({ message: 'Upload the Approved by signature image.' });
-  }
   return transaction(async (connection) => {
+    // The Prepared by line carries the Procurement officer's saved profile
+    // signature, so nothing has to be uploaded on the form.
+    if (!preparedSignature) {
+      const [[profile]] = await connection.execute('SELECT signature FROM users WHERE id = ? LIMIT 1', [req.user.id]);
+      preparedSignature = profile?.signature || null;
+    }
     if (supplierId !== null) {
       const [[recommendation]] = await connection.execute(
         'SELECT id FROM rfq_committee_reviews WHERE rfq_id = ? AND recommended_supplier_id = ? LIMIT 1',

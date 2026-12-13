@@ -352,7 +352,8 @@ async function findResponseByToken(token, executor = pool, lock = false) {
        p.subtotal AS purchaseOrderSubtotal, p.vat_rate AS purchaseOrderVatRate,
        p.vat_amount AS purchaseOrderVatAmount, p.total AS purchaseOrderTotal,
        p.amount_in_words AS purchaseOrderAmountInWords,
-       p.prepared_signature AS preparedSignature, p.approved_signature AS approvedSignature,
+       COALESCE(creator.signature, p.prepared_signature) AS preparedSignature,
+       p.approved_signature AS approvedSignature,
        DATE_FORMAT(p.approved_at, '%Y-%m-%d') AS approvedAt,
        creator.name AS preparedBy, reviewer.name AS approvedBy
       FROM purchase_order_pricing_responses r

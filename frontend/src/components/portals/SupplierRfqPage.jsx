@@ -2,14 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, FileText, RefreshCw, Send } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
-import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { currency, dateTimeLabel } from '../../utils/format.js';
+import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../../utils/dates.js';
 import { api } from '../../services/api.js';
 
 const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '' };
 
-function todayInputValue() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+// Earliest delivery the picker allows: now, in the configured display zone.
+function nowInputValue() {
+  return toDateTimeInputValue(new Date());
 }
 
 export default function SupplierRfqPage({ token }) {
@@ -36,7 +37,7 @@ export default function SupplierRfqPage({ token }) {
         notes: quotation?.notes || '',
         prices,
         company: quotation?.company || response.rfq.supplier?.company || '',
-        deliveryDate: quotation?.deliveryDate || ''
+        deliveryDate: quotation?.deliveryDate ? toDateTimeInputValue(quotation.deliveryDate) : ''
       });
     } catch (exception) {
       setError(exception.message || 'This response link could not be opened.');
@@ -48,6 +49,7 @@ export default function SupplierRfqPage({ token }) {
   function setPrice(itemId, value) {
     setForm((current) => ({ ...current, prices: { ...current.prices, [itemId]: value } }));
   }
+
 
   async function submit(event) {
     event.preventDefault();
@@ -70,7 +72,7 @@ export default function SupplierRfqPage({ token }) {
         body: JSON.stringify({
           notes: form.notes.trim(),
           company: form.company.trim(),
-          deliveryDate: form.deliveryDate,
+          deliveryDate: toUtcDateTimeInputValue(form.deliveryDate),
           items
         })
       });
@@ -184,7 +186,7 @@ export default function SupplierRfqPage({ token }) {
             <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-4">
               <strong className="text-xs font-extrabold uppercase tracking-wide text-black">Your quotation terms</strong>
               {rfq.quotation.company && <p className="mt-2 text-xs text-black">Company: {rfq.quotation.company}</p>}
-              <p className="mt-2 text-xs text-black">Delivery date: {rfq.quotation.deliveryDate ? dateLabel(rfq.quotation.deliveryDate) : `${rfq.quotation.deliveryDays} days`}</p>
+              <p className="mt-2 text-xs text-black">Delivery date and time: {rfq.quotation.deliveryDate ? dateTimeLabel(rfq.quotation.deliveryDate) : `${rfq.quotation.deliveryDays} days`}</p>
               {rfq.quotation.notes && <>
                 <strong className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-black">Supplier remarks</strong>
                 <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-black">{rfq.quotation.notes}</p>
@@ -192,10 +194,8 @@ export default function SupplierRfqPage({ token }) {
             </div>
           </> : <>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block text-xs font-bold">Delivery date
-
-
-                <input required type="date" min={todayInputValue()} value={form.deliveryDate}
+              <label className="block text-xs font-bold">Delivery date and time
+                <input required type="datetime-local" min={nowInputValue()} value={form.deliveryDate}
                   onChange={(event) => setForm({ ...form, deliveryDate: event.target.value })}
                   className="field mt-1" />
               </label>

@@ -949,7 +949,8 @@ const RECORD_QUERIES = {
     sql: `
       SELECT p.id, p.reference, p.type, p.status, p.delivery_date AS deliveryDate,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
-        p.prepared_signature AS preparedSignature, p.approved_signature AS approvedSignature,
+        COALESCE(creator.signature, p.prepared_signature) AS preparedSignature,
+        p.approved_signature AS approvedSignature,
         p.approved_at AS approvedAt, p.created_at AS createdAt,
         s.name AS supplier, s.contact_name AS contactName, s.phone AS supplierPhone,
         s.email AS supplierEmail, s.address AS registeredAddress,
@@ -1505,13 +1506,9 @@ async function drawPurchaseOrderDocument(doc, record) {
   });
 
   y = ensureSpace(doc, y, 70, pageStart);
-  const approved = Boolean(row.approvedAt && row.approvedBy);
+  // Only Procurement signs the printed order; the approver's decision is kept
+  // on the approval record rather than printed as a second signature.
   await drawSignatureField(doc, 'Prepared By:', row.preparedBy, row.preparedSignature, 40, y, columnWidth);
-  await drawSignatureField(
-    doc, 'Approved By:',
-    approved ? `${row.approvedBy} - ${documentDate(row.approvedAt)}` : '',
-    row.approvedSignature, secondColumnX, y, columnWidth
-  );
 }
 
 function grnPhone(value) {

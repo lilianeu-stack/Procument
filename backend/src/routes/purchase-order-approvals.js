@@ -36,13 +36,16 @@ const APPROVAL_COLUMNS = `a.id, a.purchase_order_id AS purchaseOrderId, a.po_ref
        a.viewed_at AS viewedAt, a.decided_at AS decidedAt,
        a.decision_comment AS decisionComment, p.status AS purchaseOrderStatus`;
 
-async function findApprovalForUser(executor, approvalId, userId) {
+// A request is the signed-in user's when it was addressed to their account or,
+// for a recipient whose account was linked after sending, to their email.
+async function findApprovalForUser(executor, approvalId, userId, userEmail) {
   const [[row]] = await executor.execute(
     `SELECT ${APPROVAL_COLUMNS}
        FROM purchase_order_approval_requests a
        JOIN purchase_orders p ON p.id = a.purchase_order_id
-      WHERE a.id = ? AND a.recipient_user_id = ? LIMIT 1`,
-    [approvalId, userId]
+      WHERE a.id = ? AND (a.recipient_user_id = ?
+         OR (a.recipient_user_id IS NULL AND LOWER(a.recipient_email) = LOWER(?))) LIMIT 1`,
+    [approvalId, userId, userEmail || '']
   );
   return row || null;
 }
@@ -200,8 +203,9 @@ router.get('/purchase-order-approvals/mine/list', authenticate, allowRoles(...ap
          LEFT JOIN rfqs f ON f.id = p.rfq_id
          LEFT JOIN requisitions r ON r.id = f.requisition_id
         WHERE a.recipient_user_id = ?
+           OR (a.recipient_user_id IS NULL AND LOWER(a.recipient_email) = LOWER(?))
         ORDER BY FIELD(a.status, 'Pending') DESC, a.sent_at DESC, a.id DESC`,
-      [req.user.id]
+      [req.user.id, req.user.email || '']
     );
     return res.json({ approvals: rows });
   } catch (error) { return next(error); }
@@ -211,7 +215,7 @@ router.get('/purchase-order-approvals/mine/:id', authenticate, allowRoles(...app
   try {
     const approvalId = Number(req.params.id);
     if (!Number.isInteger(approvalId) || approvalId < 1) return res.status(400).json({ message: 'Invalid approval identifier.' });
-    const approval = await findApprovalForUser(pool, approvalId, req.user.id);
+    const approval = await findApprovalForUser(pool, approvalId, req.user.id, req.user.email);
     if (!approval) return res.status(404).json({ message: 'Approval request not found.' });
     await expireApprovalIfNeeded(pool, approval);
     return res.json({ approval: await approvalView(pool, approval) });
@@ -227,13 +231,13 @@ router.post('/purchase-order-approvals/mine/:id/decision', authenticate, allowRo
   if (problem) return res.status(400).json({ message: problem });
 
   return transaction(async (connection) => {
-    const approval = await findApprovalForUser(connection, approvalId, req.user.id);
+    const approval = await findApprovalForUser(connection, approvalId, req.user.id, req.user.email);
     if (!approval) throw httpError(404, 'Approval request not found.');
     await expireApprovalIfNeeded(connection, approval);
     assertApprovalLinkUsable(approval);
     await decide({ connection, approval, decision, comment, signature: req.body.signature, actorId: req.user.id });
 
-    const fresh = await findApprovalForUser(connection, approvalId, req.user.id);
+    const fresh = await findApprovalForUser(connection, approvalId, req.user.id, req.user.email);
     const body = {
       message: decisionMessage(decision),
       approval: await approvalView(connection, fresh),

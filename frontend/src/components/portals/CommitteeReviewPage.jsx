@@ -3,7 +3,7 @@ import { CheckCircle2, FileCheck2, RefreshCw, Send } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { api } from '../../services/api.js';
-import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { currency, dateTimeLabel } from '../../utils/format.js';
 
 const responseTotal = (response) => {
   if (response.amount !== null && response.amount !== undefined) return Number(response.amount);
@@ -114,10 +114,10 @@ export default function CommitteeReviewPage({ token }) {
           <h1 className="display-font mt-1 text-2xl font-extrabold text-black">{review.reference}</h1>
           <p className="mt-1 text-sm text-black">{review.title || 'Supplier response review'}</p>
           <div className="mt-5 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border p-3"><span className="block text-black">Committee member</span><strong className="mt-1 block">{review.recipientName || '—'}</strong></div>
             <div className="rounded-lg border p-3"><span className="block text-black">Requisition</span><strong className="mt-1 block">{review.requisitionDisplayReference || review.requisitionReference || '—'}</strong></div>
             <div className="rounded-lg border p-3"><span className="block text-black">Department</span><strong className="mt-1 block">{review.department || '—'}</strong></div>
-            <div className="rounded-lg border p-3"><span className="block text-black">Form sent</span><strong className="mt-1 block">{dateTimeLabel(review.sentAt)}</strong></div>
-            <div className="rounded-lg border p-3"><span className="block text-black">Response deadline</span><strong className="mt-1 block">{dateTimeLabel(review.dueDate)}</strong></div>
+            <div className="rounded-lg border p-3"><span className="block text-black">Requested on</span><strong className="mt-1 block">{review.requestedAt ? dateTimeLabel(review.requestedAt) : '—'}</strong></div>
           </div>
           {review.message && <div className="mt-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-5">
             <strong className="block text-sm font-extrabold uppercase tracking-wide text-black">Message from Procurement</strong>
@@ -127,9 +127,16 @@ export default function CommitteeReviewPage({ token }) {
             <span className="inline-flex rounded-full bg-brand px-3 py-1 text-[10px] font-extrabold uppercase tracking-widest text-black">
               Procurement recommendation
             </span>
-            <p className="mt-3 text-xl font-extrabold leading-snug text-black sm:text-2xl">
-              Recommended supplier: {review.recommendation.supplierName}
-            </p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border border-brand/20 bg-white/80 p-4">
+                <strong className="block text-xs font-extrabold uppercase tracking-wide text-black">Recommended supplier</strong>
+                <p className="mt-1 text-lg font-extrabold leading-snug text-black">{review.recommendation.supplierName || '—'}</p>
+              </div>
+              <div className="rounded-lg border border-brand/20 bg-white/80 p-4">
+                <strong className="block text-xs font-extrabold uppercase tracking-wide text-black">Company</strong>
+                <p className="mt-1 text-lg font-extrabold leading-snug text-black">{review.recommendation.company || '—'}</p>
+              </div>
+            </div>
             <div className="mt-3 rounded-lg border border-brand/20 bg-white/80 p-4">
               <strong className="block text-xs font-extrabold uppercase tracking-wide text-black">Reason for recommendation</strong>
               <p className="mt-2 whitespace-pre-wrap text-sm font-semibold leading-relaxed text-black">
@@ -172,7 +179,7 @@ export default function CommitteeReviewPage({ token }) {
                   <h3 className="text-sm font-extrabold">{response.supplier}{response.company ? <span className="ml-2 text-xs font-bold text-black">· {response.company}</span> : null}</h3>
 
                   <p className="mt-1 text-[11px] text-black">
-                    Response received {dateTimeLabel(response.submittedAt)} · Delivery {response.deliveryDate ? dateLabel(response.deliveryDate) : response.deliveryDays != null ? ` days` : 'Not specified'}
+                    Response received {dateTimeLabel(response.submittedAt)} · Delivery {response.deliveryDate ? dateTimeLabel(response.deliveryDate) : response.deliveryDays != null ? `${response.deliveryDays} days` : 'Not specified'}
                   </p>
                 </div>
                 <div className="rounded-lg bg-brand-light px-3 py-2 text-right">

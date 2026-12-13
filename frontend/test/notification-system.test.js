@@ -194,8 +194,14 @@ test('dropdown and full page filters render authoritative backend counts', () =>
 });
 
 test('stock issuance notifications have a distinct filter, transaction details and authorized request links', () => {
+  // The header dropdown keeps the per-type filters; the full page filters by
+  // read state only (All / Unread / Read) but still renders the issuance card.
+  assert.ok(center.includes("['stock_issuance', 'Stock Issuance Notifications']"), 'dropdown lacks the dedicated filter');
+  assert.ok(page.includes("['read', 'Read']"), 'page lacks the Read filter option');
+  assert.ok(page.includes("['unread', 'Unread']"), 'page lacks the Unread filter option');
+  assert.ok(!page.includes("['error', 'Errors']"), 'page still shows the per-type filter buttons');
+  assert.ok(page.includes('<select value={filter}'), 'page filter is not a dropdown');
   for (const [name, source] of [['dropdown', center], ['page', page]]) {
-    assert.ok(source.includes("['stock_issuance', 'Stock Issuance Notifications']"), `${name} lacks the dedicated filter`);
     assert.ok(source.includes('type === \'stock_issuance\''), `${name} does not render the dedicated issuance card`);
   }
   assert.ok(provider.includes("'stock_issuance'"));

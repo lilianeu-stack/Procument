@@ -248,6 +248,15 @@ export async function applySchemaMigrations() {
     await pool.query('ALTER TABLE rfqs MODIFY due_date DATETIME NULL');
   }
 
+  // Suppliers quote a delivery date and time, so the quotation column keeps
+  // the time component as well. Existing date-only values become midnight UTC.
+  const [quotationDeliveryColumns] = await pool.query(
+    "SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'quotations' AND column_name = 'delivery_date'"
+  );
+  if (quotationDeliveryColumns[0]?.DATA_TYPE === 'date') {
+    await pool.query('ALTER TABLE quotations MODIFY delivery_date DATETIME NULL');
+  }
+
   // In-app conversations can be Department-scoped or global. Relaxing the
   // column preserves every existing message and lets Administrator/Procurement
   // conversations exist without inventing a Department assignment.

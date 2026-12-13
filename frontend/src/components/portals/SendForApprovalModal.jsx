@@ -64,7 +64,8 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
     }
   }
 
-  return <Modal title={`Send ${order.reference || 'purchase order'} for approval`} size="lg" onClose={onClose}>
+  const resending = order?.approval?.status === 'Pending';
+  return <Modal title={`${resending ? 'Resend' : 'Send'} ${order.reference || 'purchase order'} for approval`} size="lg" onClose={onClose}>
     <div className="space-y-5" onClick={() => { if (otherOpen) setOtherOpen(false); }}>
       <section className="rounded-lg border border-brand bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -174,6 +175,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         <section className="rounded-lg border border-brand bg-white p-4 text-xs">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-black"><CheckCircle2 size={16} />Confirm before sending</h3>
           <p className="mt-2 leading-5 text-black">A secure, single-purpose approval link will be sent to the registered email address below. Sending does not approve the purchase order.</p>
+          {resending && <p className="mt-2 leading-5 font-bold text-black">This order was already sent to {order.approval.recipientName || 'an approver'}. Resending replaces that earlier link, which will stop working.</p>}
           <dl className="mt-4 grid gap-2 sm:grid-cols-2">
             <div><dt className="text-[10px] text-black">Recipient</dt><dd className="font-bold">{recipient?.name}</dd></div>
             <div><dt className="text-[10px] text-black">Role</dt><dd className="font-bold">{recipient?.roleLabel || roleLabel(recipient?.role)}</dd></div>

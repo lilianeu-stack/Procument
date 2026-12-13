@@ -5,7 +5,7 @@ import { allowRoles } from '../middleware/auth.js';
 import { writeAudit } from '../lib/events.js';
 import { committeeReviewLink, sendEmail } from '../services/email.js';
 import {
-  buildCommitteeReport, committeeReportText, committeeReviewEmailHtml, parseRfqIds
+  buildCommitteeReport, committeeReportText, committeeReviewEmailHtml, parseRfqIds, recommendationLabel
 } from '../services/committee-review.js';
 import { getSettings } from '../services/settings.js';
 import {
@@ -109,6 +109,7 @@ router.post('/rfqs/send-to-committee', allowRoles(...managers), async (req, res,
         recommendations[String(section.id)] = {
           supplierId: Number(supplier.supplierId),
           supplierName: supplier.name,
+          company: supplier.company || null,
           reason
         };
       }
@@ -171,7 +172,7 @@ router.post('/rfqs/send-to-committee', allowRoles(...managers), async (req, res,
           const base = committeeReportText(section, settings);
           const recommendation = recommendations[String(section.id)];
           return recommendation
-            ? `${base}\n\nProcurement recommendation: ${recommendation.supplierName}\nReason: ${recommendation.reason}`
+            ? `${base}\n\nProcurement recommendation: ${recommendationLabel(recommendation)}\nReason: ${recommendation.reason}`
             : base;
         }),
         '',
@@ -333,7 +334,7 @@ router.get('/committee-recommendations', allowRoles(...managers), async (req, re
           quotationId: row.quotationId ? Number(row.quotationId) : null,
           quotationAmount: row.quotationAmount === null ? null : Number(row.quotationAmount),
           deliveryDays: row.deliveryDays === null ? null : Number(row.deliveryDays),
-          deliveryDate: row.deliveryDate ? new Date(row.deliveryDate).toISOString().slice(0, 10) : null,
+          deliveryDate: row.deliveryDate ? new Date(row.deliveryDate).toISOString() : null,
           company: row.company || null,
 
           purchaseOrderId: row.purchaseOrderId ? Number(row.purchaseOrderId) : null,
@@ -383,7 +384,7 @@ router.post('/rfqs/:id/committee-reviews/:reviewId/resend', allowRoles(...manage
       '',
       'Choose one Accept or Deny for Procurement’s recommendation. Give a reason for that decision. Only one decision is accepted per link.',
       '',
-      recommendation ? `${base}\n\nProcurement recommendation: ${recommendation.supplierName}\nReason: ${recommendation.reason}` : base,
+      recommendation ? `${base}\n\nProcurement recommendation: ${recommendationLabel(recommendation)}\nReason: ${recommendation.reason}` : base,
       '',
       'All amounts are in RWF.'
     ].join('\n');

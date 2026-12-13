@@ -95,6 +95,11 @@ export function permissionsForApiRequest(method, requestPath) {
   if (isPath(path, '/procurement-committee')) return [manage('RFQ')];
 
   if (isPath(path, '/inventory')) {
+    // The stock item list also backs the Purchase Orders receive form and the
+    // Goods Receipts page, so their managers may read it without an Inventory grant.
+    if (path === '/inventory' && read) {
+      return [has('Inventory'), manage('PurchaseOrder'), manage('GoodsReceipt')];
+    }
     return [actionForMethod(verb, has('Inventory'), manage('Inventory'))];
   }
   if (isPath(path, '/suppliers')) {

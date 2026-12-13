@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Mail, Pencil, Plus, Send } from 'lucide-react';
+import { Eye, Mail, Plus, Send } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
@@ -8,14 +8,13 @@ import PurchaseOrderDocument from '../components/documents/PurchaseOrderDocument
 import SupplierPricingAwardSummary from '../components/documents/SupplierPricingAwardSummary.jsx';
 import SendForApprovalModal from '../components/portals/SendForApprovalModal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
-import SignatureUpload from '../components/ui/SignatureUpload.jsx';
 import { dateLabel, dateTimeLabel } from '../utils/format.js';
 import { toDateInputValue } from '../utils/dates.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import { canAccessPermission, rolesForUser } from '../utils/access.js';
 import {
   PURCHASE_ORDER_TYPES, calculatePurchaseTotals,
-  canEditPurchaseOrder, configuredVatRate, formatRwf
+  configuredVatRate, formatRwf
 } from '../utils/purchaseCalculations.js';
 
 // The frontend values are previews only; the backend recalculates all totals.
@@ -167,6 +166,12 @@ function canSendForApproval(order) {
   return order?.status === 'Pending approval';
 }
 
+// Once an approval link is out, the action reads as a resend so Procurement
+// knows the earlier link will be replaced rather than a first send.
+function approvalSendLabel(order) {
+  return order?.approval?.status === 'Pending' ? 'Resend for approval' : 'Send for approval';
+}
+
 // Only itemized lines submitted by the supplier can be placed on a purchase order.
 function supplierQuoteLines(items) {
   return (Array.isArray(items) ? items : [])
@@ -262,8 +267,6 @@ export function OrderForm({
     type: 'Standard'
   });
   const [lines, setLines] = useState(initialSupplierLines);
-  const [preparedSignature, setPreparedSignature] = useState('');
-  const [approvedSignature, setApprovedSignature] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -330,9 +333,7 @@ export function OrderForm({
       rfqId: Number(selectedRfq?.id),
       ...(selectedRfq?.__supplierId ? { supplierId: Number(selectedRfq.__supplierId) } : {}),
       deliveryDate: form.deliveryDate,
-      type: form.type,
-      preparedBySignature: preparedSignature,
-      approvedBySignature: approvedSignature
+      type: form.type
     };
   }
 
@@ -340,8 +341,6 @@ export function OrderForm({
     if (!form.selection) return 'Choose an awarded RFQ or Procurement recommendation.';
     if (!form.deliveryDate) return 'Choose the expected delivery date.';
     if (form.deliveryDate < TODAY) return 'The delivery date cannot be in the past.';
-    if (!preparedSignature) return 'Upload the Prepared by signature image.';
-    if (!approvedSignature) return 'Upload the Approved by signature image.';
     if (!lines.length) return 'The selected supplier quotation must include itemized prices for every requested item.';
     return validateLines(lines);
   }
@@ -415,17 +414,7 @@ export function OrderForm({
         <p className="mt-2 text-[10px] text-black">Registered details come from the awarded or Procurement-recommended supplier quotation and are printed on the official purchase order.</p>
       </section>
 
-      <section className="grid gap-5 sm:grid-cols-2">
-        <div>
-          <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Prepared by signature</h3>
-          <SignatureUpload label="Prepared by" value={preparedSignature} onChange={setPreparedSignature} />
-        </div>
-        <div>
-          <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Approved by signature</h3>
-          <SignatureUpload label="Approved by" value={approvedSignature} onChange={setApprovedSignature} />
-        </div>
-        <p className="sm:col-span-2 text-[10px] text-black">Both signature images are required before the official purchase order can be saved.</p>
-      </section>
+      <p className="text-[10px] text-black">The Prepared by line of the official purchase order carries the signature saved on your Profile page.</p>
 
       <section>
         <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Purchase order items</h3>
@@ -514,7 +503,7 @@ export function OrderEditForm({ order, onClose, onSubmit, onSendIntent }) {
             }} className="field" />
           </label>
         </div>
-        <p className="mt-2 text-[10px] text-black">VAT is fixed at {vatRate}% by the configured business settings and cannot be edited here.</p>
+        <p className="mt-2 text-[10px] text-black">VAT is fixed at {configuredVatRate()}% by the configured business settings and cannot be edited here.</p>
       </section>
 
       <section>
@@ -577,9 +566,6 @@ export default function PurchaseOrdersPage({
   const [detailMode, setDetailMode] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
-  const [signatureDraft, setSignatureDraft] = useState({ preparedBySignature: '', approvedBySignature: '' });
-  const [signatureBusy, setSignatureBusy] = useState(false);
-  const [signatureError, setSignatureError] = useState('');
   const [recommendationError, setRecommendationError] = useState('');
   const openedQueryOrder = useRef(null);
   const openedQueryRfq = useRef(null);
@@ -667,11 +653,6 @@ export default function PurchaseOrdersPage({
         supplier: full.supplier || order.supplier,
         reference: full.reference || order.reference
       });
-      setSignatureDraft({
-        preparedBySignature: full.preparedSignature || '',
-        approvedBySignature: full.approvedSignature || ''
-      });
-      setSignatureError('');
     } catch (exception) {
       setDetailError(exception.message || 'The purchase order could not be opened.');
     } finally { setDetailLoading(false); }
@@ -702,26 +683,6 @@ export default function PurchaseOrdersPage({
     return refreshed;
   }
 
-  async function saveSignatures() {
-    if (!onSaveSignatures || !detail) throw new Error('Signature upload is not available.');
-    setSignatureBusy(true); setSignatureError('');
-    try {
-      const payload = {
-        ...(canCreate ? { preparedBySignature: signatureDraft.preparedBySignature || null } : {}),
-        ...(canApprove ? { approvedBySignature: signatureDraft.approvedBySignature || null } : {})
-      };
-      const result = await onSaveSignatures(detail.id, payload);
-      const refreshed = normalizeDetail(result);
-      setDetail((current) => ({ ...current, ...refreshed }));
-      setSignatureDraft({
-        preparedBySignature: refreshed.preparedSignature || '',
-        approvedBySignature: refreshed.approvedSignature || ''
-      });
-      setNotice('Signature images saved to the official purchase order.');
-    } catch (exception) {
-      setSignatureError(exception.message || 'The signatures could not be saved.');
-    } finally { setSignatureBusy(false); }
-  }
 
   async function prepareSupplierRequest(preview) {
     let saved;
@@ -860,17 +821,16 @@ export default function PurchaseOrdersPage({
         <table className="w-full min-w-[1120px] table-fixed border-collapse text-left text-xs">
           <colgroup>
             <col style={{ width: '10%' }} />
-            <col style={{ width: '17%' }} />
+            <col style={{ width: '18%' }} />
+            <col style={{ width: '11%' }} />
+            <col style={{ width: '22%' }} />
             <col style={{ width: '10%' }} />
-            <col style={{ width: '7%' }} />
-            <col style={{ width: '19%' }} />
-            <col style={{ width: '9%' }} />
-            <col style={{ width: '13%' }} />
+            <col style={{ width: '14%' }} />
             <col style={{ width: '15%' }} />
           </colgroup>
           <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
             <tr className="border-b border-subtle">
-              {['PO', 'Supplier / registered contact', 'Requisition', 'Type', 'Items', 'Delivery', 'Status', 'Actions']
+              {['PO', 'Supplier / registered contact', 'Requisition', 'Items', 'Delivery', 'Status', 'Actions']
                 .map((cell) => <th key={cell} scope="col" className="whitespace-nowrap px-3 py-3.5 font-extrabold">{cell}</th>)}
             </tr>
           </thead>
@@ -884,11 +844,6 @@ export default function PurchaseOrdersPage({
                 </div>
               </td>
               <td className="break-words px-3 py-4 font-medium text-black">{order.requisitionDisplayReference || order.requisition || '—'}</td>
-              <td className="px-3 py-4">
-                <span className="inline-flex rounded-md border border-brand bg-white px-2 py-1 text-[10px] font-semibold text-black">
-                  {order.type || 'Standard'}
-                </span>
-              </td>
               <td className="whitespace-pre-line break-words px-3 py-4 text-[11px] leading-5 text-black">{order.items || '—'}</td>
               <td className="whitespace-nowrap px-3 py-4 tabular-nums text-black">{dateLabel(order.deliveryDate) || '—'}</td>
               <td className="px-3 py-4">
@@ -906,13 +861,9 @@ export default function PurchaseOrdersPage({
                     aria-label={`View purchase order ${order.reference}`} className={rowActionClass}>
                     <Eye size={12} />View
                   </button>
-                  {canEditPurchaseOrder(order, user) && <button type="button" onClick={() => openDetail(order, 'edit')}
-                    aria-label={`Edit purchase order ${order.reference}`} className={rowActionClass}>
-                    <Pencil size={12} />Edit
-                  </button>}
                   {canCreate && order.status === 'Pending approval' && canSendForApproval(order) && <button type="button"
                     onClick={() => { setNotice(''); setSendOrder(order); }} className={rowPrimaryActionClass}>
-                    <Mail size={12} />Send for approval
+                    <Mail size={12} />{approvalSendLabel(order)}
                   </button>}
                   {canCreate && order.status === 'Approved' && <button type="button"
                     onClick={() => { void emailPurchaseOrder(order); }} disabled={sendBusy} className={rowPrimaryActionClass}>
@@ -956,44 +907,11 @@ export default function PurchaseOrdersPage({
           <DownloadButton type="purchaseOrder" id={detail.id} format="xlsx" label="Excel" />
         </div>
         <div className="flex flex-wrap gap-2">
-          {canEditPurchaseOrder(detail, user) && <button type="button" onClick={() => setDetailMode('edit')} className="inline-flex items-center gap-1.5 rounded-lg border border-brand px-3 py-2 text-xs font-bold text-black"><Pencil size={14} />Edit</button>}
-          {canCreate && detail.status === 'Pending approval' && canSendForApproval(detail) && <button type="button" onClick={() => { setNotice(''); setSendOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black"><Mail size={14} />Send for approval</button>}
+          {canCreate && detail.status === 'Pending approval' && canSendForApproval(detail) && <button type="button" onClick={() => { setNotice(''); setSendOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black"><Mail size={14} />{approvalSendLabel(detail)}</button>}
           {canCreate && detail.status === 'Approved' && <button type="button" onClick={() => { void emailPurchaseOrder(detail); }} disabled={sendBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Send size={14} />{sendBusy ? 'Sending…' : 'Send to Supplier'}</button>}
           <button type="button" onClick={closeDetail} className="rounded-lg border border-brand px-3 py-2 text-xs font-bold">Close</button>
         </div>
       </div>
-      {detail.approval && <section className="no-print mb-4 rounded-lg border border-brand bg-white p-4 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-black">Approval request · {detail.approval.status}</strong>
-          {detail.approval.status === 'Pending' && canCreate && <button type="button" onClick={() => revokeApproval(detail)} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">Revoke link</button>}
-        </div>
-        <dl className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <div><dt className="text-[10px] text-black">Recipient</dt><dd className="font-bold">{detail.approval.recipientName || '—'}</dd></div>
-          <div><dt className="text-[10px] text-black">Sender</dt><dd className="font-bold">{detail.approval.senderName || '—'}</dd></div>
-          <div><dt className="text-[10px] text-black">Sent</dt><dd className="font-bold">{dateTimeLabel(detail.approval.sentAt)}</dd></div>
-          <div><dt className="text-[10px] text-black">Decision</dt><dd className="font-bold">{detail.approval.decidedAt ? dateTimeLabel(detail.approval.decidedAt) : '—'}</dd></div>
-          {detail.approval.decisionComment && <div className="sm:col-span-4"><dt className="text-[10px] text-black">Comment</dt><dd className="italic">“{detail.approval.decisionComment}”</dd></div>}
-        </dl>
-      </section>}
-      {(canCreate || canApprove) && <section className="no-print mb-4 rounded-lg border border-brand bg-white p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-xs font-extrabold uppercase tracking-wide text-black">Official signatures</h3>
-            <p className="mt-1 text-[10px] text-black">Uploaded images appear on the Prepared by and Approved by lines of the purchase order.</p>
-          </div>
-          <button type="button" onClick={() => { void saveSignatures(); }} disabled={signatureBusy}
-            className="rounded-lg bg-brand px-3 py-2 text-[11px] font-bold text-black disabled:opacity-50">
-            {signatureBusy ? 'Saving…' : 'Save signatures'}
-          </button>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {canCreate && <SignatureUpload label="Prepared by" value={signatureDraft.preparedBySignature}
-            onChange={(value) => setSignatureDraft((current) => ({ ...current, preparedBySignature: value }))} />}
-          {canApprove && <SignatureUpload label="Approved by" value={signatureDraft.approvedBySignature}
-            onChange={(value) => setSignatureDraft((current) => ({ ...current, approvedBySignature: value }))} />}
-        </div>
-        {signatureError && <ErrorMessage>{signatureError}</ErrorMessage>}
-      </section>}
       <div className="max-h-[65vh] overflow-auto rounded-lg border border-brand bg-white p-3">
         <PurchaseOrderDocument order={detail} />
         {detail.supplierPricingAward && <div className="mt-4"><SupplierPricingAwardSummary award={detail.supplierPricingAward} /></div>}

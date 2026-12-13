@@ -68,13 +68,10 @@ test('official purchase order follows the supplied template and requires image s
   assert.match(documentSource, /Sincerely Yours,/);
   assert.match(documentSource, /SignatureLine/);
   assert.match(documentSource, /order\.preparedSignature/);
-  assert.match(documentSource, /order\.approvedSignature/);
-  assert.match(purchaseOrders, /SignatureUpload/);
-  assert.match(purchaseOrders, /Upload the Prepared by signature image\./);
-  assert.match(purchaseOrders, /Upload the Approved by signature image\./);
-  assert.match(purchaseOrders, /approvedBySignature: approvedSignature/);
-  assert.match(purchaseOrders, /<SignatureUpload label="Approved by"/);
-  assert.match(purchaseOrders, /Official signatures/);
+  assert.doesNotMatch(documentSource, /Approved By:|order\.approvedSignature/);
+  assert.doesNotMatch(purchaseOrders, /SignatureUpload|Official signatures|Approval request ·|Revoke link/);
+  assert.doesNotMatch(purchaseOrders, /<Pencil size=\{1[24]\} \/>Edit|'Type', 'Items'/);
+  assert.match(purchaseOrders, /signature saved on your Profile page/);
   assert.match(purchaseOrders, /Supplier Email/);
   assert.match(purchaseOrders, /Supplier Phone/);
   assert.match(purchaseOrders, /rfq\?\.selectedSupplierEmail/);
@@ -282,7 +279,13 @@ test('Send to Committee previews recipient content and stores one decision per l
   assert.match(form, /\/committee-review\/\$\{encodeURIComponent\(token\)\}/);
   assert.match(form, /\/committee-review\/\$\{encodeURIComponent\(token\)\}\/decisions/);
   assert.match(form, /Message from Procurement/);
-  assert.match(form, /Recommended supplier:/);
+  assert.match(form, /Recommended supplier/);
+  assert.match(form, /review\.recommendation\.company/);
+  assert.match(form, /Requested on/);
+  assert.match(form, /Committee member/);
+  assert.match(form, /review\.recipientName \|\| '—'/);
+  assert.match(form, /review\.requestedAt/);
+  assert.doesNotMatch(form, /Form sent|Response deadline/);
   assert.match(form, /Reason for recommendation/);
   assert.match(form, /Supplier response total/);
   assert.match(form, /name="committee-decision"/);
@@ -623,8 +626,9 @@ test('supplier page presents the public RFQ quotation form without internal pric
   assert.match(supplierPage, /Your unit price \(RWF\)/);
   assert.match(supplierPage, /Submit Quotation/);
   assert.match(supplierPage, /Quotation terms and conditions/);
-  assert.match(supplierPage, /Delivery date/);
-  assert.match(supplierPage, /type="date" min=\{todayInputValue\(\)\}/);
+  assert.match(supplierPage, /Delivery date and time/);
+  assert.match(supplierPage, /type="datetime-local" min=\{nowInputValue\(\)\}/);
+  assert.match(supplierPage, /toUtcDateTimeInputValue\(form\.deliveryDate\)/);
   assert.doesNotMatch(supplierPage, /Quotation validity|validityDays/);
   assert.match(supplierPage, /Supplier remarks/);
   assert.match(supplierPage, /quotation/);
@@ -795,7 +799,6 @@ test('page containers fill the available width and stay left aligned everywhere'
 
 test('all signature uploads require removal before a replacement', () => {
   const upload = source('../src/components/ui/SignatureUpload.jsx');
-  const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
   const receipts = source('../src/components/ui/SupplierGRNForm.jsx');
   const rfqs = source('../src/pages/RfqsPage.jsx');
   const publicApproval = source('../src/components/portals/PurchaseOrderApprovalPage.jsx');
@@ -808,7 +811,7 @@ test('all signature uploads require removal before a replacement', () => {
   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
   assert.doesNotMatch(upload, /ml-auto/);
-  for (const [name, source] of Object.entries({ purchaseOrders, receipts, rfqs, publicApproval })) {
+  for (const [name, source] of Object.entries({ receipts, rfqs, publicApproval })) {
     assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
   }
 });

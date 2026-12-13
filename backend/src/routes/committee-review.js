@@ -84,6 +84,15 @@ async function loadReview(token, connection = pool) {
   };
 }
 
+// Older reviews stored the recommendation without the supplier's company, so
+// fall back to the company recorded on that supplier's response.
+function withRecommendationCompany(recommendation, responses) {
+  if (!recommendation) return null;
+  if (recommendation.company) return recommendation;
+  const response = responses.find((entry) => entry.supplierId === Number(recommendation.supplierId));
+  return { ...recommendation, company: response?.company || null };
+}
+
 function reviewPayload(review) {
   const responses = (review.snapshot.suppliers || []).filter((supplier) =>
     supplier.responseAt || supplier.amount !== null || (supplier.items || []).length
@@ -94,6 +103,7 @@ function reviewPayload(review) {
     recipientEmail: supplier.recipientEmail || supplier.email || null,
     submittedAt: supplier.responseAt || null,
     emailSentAt: supplier.emailSentAt || null,
+    company: supplier.company || null,
     amount: supplier.amount === null || supplier.amount === undefined ? null : Number(supplier.amount),
     deliveryDays: supplier.deliveryDays === null || supplier.deliveryDays === undefined ? null : Number(supplier.deliveryDays),
     notes: supplier.notes || '',
@@ -116,14 +126,19 @@ function reviewPayload(review) {
     message: review.message || '',
     issuedAt: review.issuedAt || null,
     dueDate: review.dueDate || null,
+    // When the underlying requisition was requested by the department.
+    requestedAt: review.requisitionSubmittedAt || review.requisitionCreatedAt || review.issuedAt || null,
     sentAt: review.sentAt || null,
     submittedAt: review.submittedAt || null,
     recipientName: review.recipientName,
     recipientEmail: review.recipientEmail,
     responded: Boolean(review.submittedAt),
-    recommendation: review.snapshot.recommendation
-      || (review.snapshot.recommendations || {})[String(review.rfqId)]
-      || null,
+    recommendation: withRecommendationCompany(
+      review.snapshot.recommendation
+        || (review.snapshot.recommendations || {})[String(review.rfqId)]
+        || null,
+      responses
+    ),
     requestedItems: review.snapshot.requestedItems || [],
     responses: responses.map((response) => ({
       ...response,
