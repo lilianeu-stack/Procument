@@ -26,9 +26,12 @@ export default function PurchaseOrderDocument({ order = {} }) {
     || ['Approved', 'Partially received', 'Received', 'Completed'].includes(order.status);
   const reference = order.reference || order.displayReference || '';
   const currencySymbol = order.currencySymbol || '';
-  const amount = (value) => hasValue(value)
+  const amount = (value) => hasValue(value) && Number.isFinite(Number(value))
     ? `${currencySymbol}${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : '';
+  // Stored orders carry lineTotal; older snapshots carry total or only a price.
+  const lineAmount = (item) => item.total ?? item.lineTotal
+    ?? (hasValue(item.unitPrice) ? Number(item.quantity) * Number(item.unitPrice) : null);
 
   return <DocumentSheet label="Official purchase order" className="purchase-order-document">
     <header className="official-header">
@@ -93,7 +96,7 @@ export default function PurchaseOrderDocument({ order = {} }) {
               {item.description && <span className="official-subtext">{item.description}</span>}
             </> : null}
           </td>
-          <td className="official-right">{item ? amount(item.total ?? (Number(item.quantity) * Number(item.unitPrice))) : ''}</td>
+          <td className="official-right">{item ? amount(lineAmount(item)) : ''}</td>
         </tr>)}
       </tbody>
     </table>
@@ -114,12 +117,9 @@ export default function PurchaseOrderDocument({ order = {} }) {
       <p className="official-po-signoff">Sincerely Yours,</p>
       <div className="official-po-signature-grid">
         <SignatureLine label="Prepared By:" name={order.preparedBy} signature={order.preparedSignature} />
-        <SignatureLine
-          label="Approved By:"
-          name={approved ? (order.approvedBy || '') : ''}
-          date={approved && order.approvedAt ? dateLabel(order.approvedAt) : ''}
-          signature={order.approvedSignature}
-        />
+        {order.approvedSignature
+          ? <SignatureLine label="Approved By:" name={order.approvedBy} date={dateLabel(order.approvedAt)} signature={order.approvedSignature} />
+          : null}
       </div>
     </section>
 

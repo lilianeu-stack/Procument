@@ -7,7 +7,7 @@ const workspace = read('../src/components/portals/PaymentWorkspace.jsx');
 const paymentRoutes = read('../../backend/src/routes/payments.js');
 
 test('Finance opens request details before the review actions', () => {
-  const queueView = workspace.indexOf('>View details</button>');
+  const queueView = workspace.indexOf('>View details</ViewButton>');
   const requestDetails = workspace.indexOf('>Request details</h3>');
   const financeReview = workspace.indexOf('>Finance review</h3>');
   assert.ok(queueView >= 0);
@@ -23,11 +23,27 @@ test('every Finance decision requires a comment and presents the requested actio
   assert.ok(workspace.includes('Finance comment (required for every decision)'));
   assert.ok(reject >= 0 && approve > reject && requestInformation > approve);
   assert.ok(workspace.includes('disabled={busy || !reason.trim()}'));
-  assert.match(workspace, /disabled=\{busy \|\| !reason\.trim\(\) \|\| !amount\.trim\(\)/);
-  assert.match(workspace, /decision: 'Approved', reason, amount/);
+  // Approval needs only the comment; the amount is entered with the payment method.
+  assert.doesNotMatch(workspace, /Payment amount \(required for Finance review\)/);
+  assert.match(workspace, /decision: 'Approved', reason \}/);
+  // The amount is only entered for a bank transfer; Petty Cash records it on disbursement.
+  assert.match(workspace, /<label className="text-xs font-bold">Payment amount \(\{detail\.currency \|\| 'RWF'\}\)\s*<div className="relative mt-1">\s*<input type="number"/);
+  assert.doesNotMatch(workspace, /Payment amount[^]*?Assign Petty Cash officer/);
+  assert.match(workspace, /setPaymentMethod\(detail\.id, \{ method: paymentMethod \}\)/);
   assert.match(workspace, /decision: 'Rejected', reason/);
   assert.match(workspace, /decision: 'Returned for Clarification', reason/);
   assert.match(paymentRoutes, /if \(!reason\) return res\.status\(400\)\.json\(\{ message: 'A comment is required for every Finance decision\.'/);
+});
+
+test('Finance detail hides the decision and instruction dates and offers PDF and Excel downloads', () => {
+  assert.doesNotMatch(workspace, /label: 'Finance decision date'|label: 'Instruction received'/);
+  assert.match(workspace, /<DownloadButton type="paymentRequest" id=\{detail\.id\} format="pdf"/);
+  assert.match(workspace, /<DownloadButton type="paymentRequest" id=\{detail\.id\} format="xlsx"/);
+  assert.match(workspace, /<DownloadButton exportKey="financePayments" format="pdf"/);
+  assert.match(workspace, /<DownloadButton exportKey="financePayments" format="xlsx"/);
+  // Finance has no All Documents page any more.
+  assert.match(workspace, /page === 'All Documents' && portal !== 'finance'/);
+  assert.doesNotMatch(workspace, /Supplier invoice amount/);
 });
 
 test('Finance must continue before selecting a payment method and sending to Petty Cash', () => {

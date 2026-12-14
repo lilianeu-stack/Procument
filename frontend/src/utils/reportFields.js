@@ -37,15 +37,7 @@ export const PAGE_REPORTS = {
     fields: [{ key: 'received', label: 'Date received' }, { key: 'expected', label: 'Expected delivery' }],
     defaultField: 'received'
   },
-  Invoices: {
-    exportKey: 'invoices', title: 'Invoices',
-    fields: [
-      { key: 'submitted', label: 'Date submitted' }, { key: 'approved', label: 'Date approved' },
-      { key: 'paid', label: 'Date paid' }, { key: 'due', label: 'Payment due date' },
-      { key: 'created', label: 'Date created' }
-    ],
-    defaultField: 'submitted'
-  },
+
   'Store requests': {
     exportKey: 'storeRequests', title: 'Store requests',
     fields: [

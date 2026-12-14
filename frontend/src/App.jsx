@@ -53,6 +53,8 @@ import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js
 import { dateQueryForFilter } from './utils/reportFields.js';
 
 const StockKeeperRequesters = lazy(() => import('./components/portals/StockKeeperRequesters.jsx'));
+const PurchaseOrderApprovalsPage = lazy(() => import('./components/portals/PurchaseOrderApprovalsPage.jsx'));
+
 const StockKeeperSupervisorRequests = lazy(() => import('./components/portals/StockKeeperSupervisorRequests.jsx'));
 const StockKeeperStockOverview = lazy(() => import('./components/portals/StockKeeperStockOverview.jsx'));
 const StockKeeperStockIn = lazy(() => import('./components/portals/StockKeeperStockIn.jsx'));
@@ -98,7 +100,6 @@ function pageLabelForPath(path) {
   if (value.startsWith('/portal/stockkeeper')) return 'Stock Keeper Portal';
   if (value.startsWith('/inventory')) return 'Inventory';
   if (value.startsWith('/goods-receipts')) return 'Goods receipts';
-  if (value.startsWith('/invoices')) return 'Invoices';
   if (value.startsWith('/suppliers')) return 'Suppliers';
   if (value.startsWith('/admin')) return 'Administration';
   return 'Workspace';
@@ -114,19 +115,19 @@ function toQuery(params = {}) {
 }
 
 // Portal pages need more than the summary; load the data each page starts with.
-async function loadPortalExtras(portal, page) {
+async function loadPortalExtras(portal, page, user = null) {
   // Every authenticated portal uses the same role-scoped messaging endpoint.
   if (page === 'Messages' || page === 'Department Messages') {
     return { conversations: await api('/messages/conversations') };
   }
   if (portal === 'finance') {
     if (page === 'Payment Requests' || page === 'Reports') return { paymentRequests: (await api('/payments/finance/requests')).requests || [] };
-    if (page === 'All Documents') return await api('/payments/finance/documents');
     return null;
   }
   if (portal === 'hod') {
     if (page === 'Requests from Supervisors') return { hodRequests: (await api('/portal/hod/requisitions')).requisitions || [] };
     if (page === 'Payment Requests') return { paymentRequests: (await api('/payments/hod/requests')).requests || [] };
+    if (page === 'PO Approvals') return { poApprovals: (await api('/purchase-order-approvals/mine/list')).approvals || [] };
     return null;
   }
   if (portal === 'petty-cash') {
@@ -160,9 +161,12 @@ async function loadPortalExtras(portal, page) {
   }
   if (portal === 'supervisor') {
     if (page === 'Supervisor Dashboard' || page === 'Department Overview') {
+      // Department stock needs the Inventory permission; skip the call instead of
+      // triggering a 403 for supervisors whose role does not include it.
+      const canSeeStock = canAccessPermission(user, 'read', 'Inventory');
       const [supervisorRequests, stock, users] = await Promise.all([
         api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10 })}`),
-        api('/portal/supervisor/stock'),
+        canSeeStock ? api('/portal/supervisor/stock') : Promise.resolve(null),
         api('/portal/supervisor/department-users')
       ]);
       return { supervisorRequests, stock, requesters: users };
@@ -189,6 +193,7 @@ async function loadPortalExtras(portal, page) {
       return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
     }
     if (page === 'Stock Overview') {
+      if (!canAccessPermission(user, 'read', 'Inventory')) return { stock: null };
       return { stock: await api('/portal/supervisor/stock') };
     }
   }
@@ -441,8 +446,12 @@ export default function App() {
           may(RECEIVED_REQUESTS_PAGE)
             ? api(filtered('/procurement/received-requests?page=1&limit=10'))
             : Promise.resolve({ requisitions: empty.receivedRequests }),
-          needsInventory && (may('Stock overview') || may('Stock movements') || may('Store requests')
-            || may('Goods receipts') || may(PURCHASE_ORDERS_PAGE))
+          // The item list is only requested when the API will allow it:
+          // Inventory readers, plus purchase-order and goods-receipt managers
+          // whose pages use it to receive stock.
+          needsInventory && (canAccessPermission(user, 'read', 'Inventory')
+            || canAccessPermission(user, 'manage', 'PurchaseOrder')
+            || canAccessPermission(user, 'manage', 'GoodsReceipt'))
             ? api('/inventory') : Promise.resolve(empty.inventory),
           // Supplier records back the RFQ and purchase-order forms. A Committee
           // member only reviews quotations: the supplier register is not part
@@ -455,7 +464,7 @@ export default function App() {
           may('Goods receipts')
             ? api('/goods-receipts/sent-suppliers')
             : Promise.resolve(empty.grnSuppliers),
-          may('Invoices') ? api(filtered('/invoices')) : Promise.resolve(empty.invoices),
+          Promise.resolve(empty.invoices),
           may('Store requests') ? api(filtered('/store-requests')) : Promise.resolve(empty.storeRequests),
           may('Notifications') ? api('/notifications') : Promise.resolve(empty.notifications),
           may(PROCUREMENT_COMMITTEE_PAGE)
@@ -518,7 +527,7 @@ export default function App() {
           canAccessPermission(user, 'read', 'Notification', 'own')
             ? api('/notifications')
             : Promise.resolve({ notifications: [] }),
-          loadPortalExtras(portal, activePage).catch(() => null)
+          loadPortalExtras(portal, activePage, user).catch(() => null)
         ]);
         setData({ ...initialData, portalSummary: summary, notifications: notifications.notifications, portalExtras });
       }
@@ -679,6 +688,9 @@ export default function App() {
       getHodRequests: (params = {}) => api(`/portal/hod/requisitions${toQuery(params)}`),
       getHodRequest: (id) => api(`/portal/hod/requisitions/${id}`),
       decideHodRequest: (id, payload) => post(`/portal/hod/requisitions/${id}/decision`, payload),
+      getMyPoApprovals: () => api('/purchase-order-approvals/mine/list'),
+      getMyPoApproval: (id) => api(`/purchase-order-approvals/mine/${id}`),
+      decideMyPoApproval: (id, payload) => post(`/purchase-order-approvals/mine/${id}/decision`, payload),
       getHodPaymentRequests: (params = {}) => api(`/payments/hod/requests${toQuery(params)}`),
       getHodPaymentRequest: (id) => api(`/payments/hod/requests/${id}`),
       getFinancePaymentRequests: (params = {}) => api(`/payments/finance/requests${toQuery(params)}`),
@@ -865,7 +877,14 @@ export default function App() {
       setNotificationsOpen(false);
 
       const parsed = parseRoute(link);
+      // A purchase-order approval request links to its signed approval page,
+      // which lives outside the staff portals: open it directly.
+      if (parsed.portal === PORTALS.PURCHASE_ORDER_APPROVAL && parsed.query.token) {
+        window.location.assign(link);
+        return;
+      }
       if (canonicalPage(parsed.page) === RECEIVED_REQUESTS_PAGE && canAccessPage(user, RECEIVED_REQUESTS_PAGE)) {
+
         go('admin', RECEIVED_REQUESTS_PAGE, { view: parsed.query.request });
         void loadData();
         return;
@@ -896,8 +915,8 @@ export default function App() {
       const destination = parsedDestination && canAccessPage(user, parsedDestination) ? parsedDestination
         : link.includes('rfq') ? 'RFQs'
           : link.includes('purchase') ? RECEIVED_REQUESTS_PAGE
-            : link.includes('invoice') ? 'Invoices'
-              : link.includes('store') ? 'Store requests'
+            : link.includes('store') ? 'Store requests'
+
                 : link.includes('inventory') ? 'Stock movements' : RECEIVED_REQUESTS_PAGE;
       const safeDestination = canAccessPage(user, destination) ? destination
         : canAccessPage(user, RECEIVED_REQUESTS_PAGE) ? RECEIVED_REQUESTS_PAGE : defaultPageForUser(user);
@@ -1028,8 +1047,6 @@ export default function App() {
     updateRequesterRequest: (id, form) => mutate(`/portal/requester/requisitions/${id}`, form, 'PATCH'),
     onPODecision: (id, decision) => mutate(`/purchase-orders/${id}/decision`, { decision }, 'PATCH'),
     onReceivePO: (form) => mutate('/goods-receipts', form),
-    onCreateInvoice: (form) => mutate('/invoices', form),
-    onInvoiceDecision: (id, decision) => mutate(`/invoices/${id}/decision`, { decision }, 'PATCH'),
     onCreateStoreRequest: (form) => mutate('/store-requests', form),
     onStoreDecision: (id, decision) => mutate(`/store-requests/${id}/decision`, { decision }, 'PATCH'),
     onIssueStoreRequest: (id) => mutate(`/store-requests/${id}/issue`, {}, 'PATCH'),
@@ -1108,7 +1125,6 @@ export default function App() {
     && activePage !== 'RFQs'
     && activePage !== 'Purchase orders'
     && activePage !== 'Goods receipts'
-    && activePage !== 'Invoices'
     && activePage !== 'Messages'
     && activePage !== 'Stock movements'
     && activePage !== 'Store requests'
@@ -1208,6 +1224,10 @@ export default function App() {
       />;
     } else if (activePage === PROFILE_PAGE) {
       portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
+    } else if (portal === 'hod' && activePage === 'PO Approvals') {
+      portalContent = <Suspense fallback={<div role="status" className="p-8 text-sm text-black">Loading purchase order approvals…</div>}>
+        <PurchaseOrderApprovalsPage portalApi={portalApi} initial={extras.poApprovals} query={route.query || {}} user={displayUser} />
+      </Suspense>;
     } else {
       portalContent = <PaymentWorkspace
         portal={portal}

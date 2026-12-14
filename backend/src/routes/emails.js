@@ -5,7 +5,7 @@ import { allowRoles } from '../middleware/auth.js';
 import { writeAudit } from '../lib/events.js';
 import { committeeReviewLink, sendEmail } from '../services/email.js';
 import {
-  buildCommitteeReport, committeeReportText, committeeReviewEmailHtml, parseRfqIds
+  buildCommitteeReport, committeeReportText, committeeReviewEmailHtml, parseRfqIds, recommendationLabel
 } from '../services/committee-review.js';
 import { getSettings } from '../services/settings.js';
 import {
@@ -109,6 +109,7 @@ router.post('/rfqs/send-to-committee', allowRoles(...managers), async (req, res,
         recommendations[String(section.id)] = {
           supplierId: Number(supplier.supplierId),
           supplierName: supplier.name,
+          company: supplier.company || null,
           reason
         };
       }
@@ -171,7 +172,7 @@ router.post('/rfqs/send-to-committee', allowRoles(...managers), async (req, res,
           const base = committeeReportText(section, settings);
           const recommendation = recommendations[String(section.id)];
           return recommendation
-            ? `${base}\n\nProcurement recommendation: ${recommendation.supplierName}\nReason: ${recommendation.reason}`
+            ? `${base}\n\nProcurement recommendation: ${recommendationLabel(recommendation)}\nReason: ${recommendation.reason}`
             : base;
         }),
         '',
@@ -298,7 +299,13 @@ router.get('/committee-recommendations', allowRoles(...managers), async (req, re
           (SELECT po.id FROM purchase_orders po
             WHERE po.rfq_id = f.id ORDER BY po.id DESC LIMIT 1) AS purchaseOrderId,
           (SELECT po.reference FROM purchase_orders po
-            WHERE po.rfq_id = f.id ORDER BY po.id DESC LIMIT 1) AS purchaseOrderReference
+            WHERE po.rfq_id = f.id ORDER BY po.id DESC LIMIT 1) AS purchaseOrderReference,
+          f.status AS rfqStatus, f.selected_quotation_id AS selectedQuotationId,
+          (SELECT COUNT(*) FROM rfq_committee_reviews r2 WHERE r2.rfq_id = f.id) AS committeeTotal,
+          (SELECT COUNT(*) FROM rfq_committee_reviews r2
+            WHERE r2.rfq_id = f.id
+              AND (SELECT d2.decision FROM rfq_committee_decisions d2
+                    WHERE d2.review_id = r2.id ORDER BY d2.id DESC LIMIT 1) = 'Accepted') AS committeeAccepted
          FROM rfq_committee_reviews r
          JOIN rfqs f ON f.id = r.rfq_id
          JOIN requisitions q ON q.id = f.requisition_id
@@ -322,6 +329,13 @@ router.get('/committee-recommendations', allowRoles(...managers), async (req, re
         }
         const quotedItems = (snapshot.suppliers || [])
           .find((entry) => Number(entry.supplierId) === Number(row.supplierId))?.items || [];
+        const committeeTotal = Number(row.committeeTotal || 0);
+        const committeeAccepted = Number(row.committeeAccepted || 0);
+        // At least half of the committee members must accept before the
+        // recommended supplier can be turned into a purchase order.
+        const committeeApproved = committeeTotal > 0 && committeeAccepted >= Math.ceil(committeeTotal / 2);
+        const awarded = row.rfqStatus === 'Awarded' && row.quotationId !== null
+          && Number(row.selectedQuotationId) === Number(row.quotationId);
         return {
           ...row,
           requisitionDisplayReference: requisitionDisplayReference({
@@ -333,10 +347,15 @@ router.get('/committee-recommendations', allowRoles(...managers), async (req, re
           quotationId: row.quotationId ? Number(row.quotationId) : null,
           quotationAmount: row.quotationAmount === null ? null : Number(row.quotationAmount),
           deliveryDays: row.deliveryDays === null ? null : Number(row.deliveryDays),
-          deliveryDate: row.deliveryDate ? new Date(row.deliveryDate).toISOString().slice(0, 10) : null,
+          deliveryDate: row.deliveryDate ? new Date(row.deliveryDate).toISOString() : null,
           company: row.company || null,
 
           purchaseOrderId: row.purchaseOrderId ? Number(row.purchaseOrderId) : null,
+          committeeTotal,
+          committeeAccepted,
+          committeeApproved,
+          awarded,
+          readyForPurchaseOrder: committeeApproved || awarded,
           recommendedSupplier: row.supplier || 'Supplier',
           reason: row.recommendationReason || '',
           items: quotedItems
@@ -383,7 +402,7 @@ router.post('/rfqs/:id/committee-reviews/:reviewId/resend', allowRoles(...manage
       '',
       'Choose one Accept or Deny for Procurement’s recommendation. Give a reason for that decision. Only one decision is accepted per link.',
       '',
-      recommendation ? `${base}\n\nProcurement recommendation: ${recommendation.supplierName}\nReason: ${recommendation.reason}` : base,
+      recommendation ? `${base}\n\nProcurement recommendation: ${recommendationLabel(recommendation)}\nReason: ${recommendation.reason}` : base,
       '',
       'All amounts are in RWF.'
     ].join('\n');

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Copy, FileCheck2, FileText, Link2, RefreshCw, Send } from 'lucide-react';
+import { ArrowLeft, FileCheck2, FileText, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
@@ -35,18 +35,13 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
-  const [financeAmount, setFinanceAmount] = useState('');
   const [financeComment, setFinanceComment] = useState('');
   const [sendError, setSendError] = useState('');
-  const [linksOpen, setLinksOpen] = useState(false);
-  const [sentForms, setSentForms] = useState([]);
-  const [linkBusy, setLinkBusy] = useState(false);
-  const [linkError, setLinkError] = useState('');
-  const [copiedThreadId, setCopiedThreadId] = useState(null);
 
   // A completed request is closed. Procurement must not be able to reopen it by
   // sending a new response form or continuing into the RFQ workflow.
-  const requestCompleted = normalizeStatus(request?.status) === 'Completed';
+  // A request is closed once procurement finished it or Finance / Petty Cash paid it.
+  const requestCompleted = ['Completed', 'Payment Completed'].includes(normalizeStatus(request?.status));
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -57,17 +52,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
       setError(exception.message || 'The document could not be opened.');
     } finally {
       setLoading(false);
-    }
-  }, [portalApi, id]);
-
-  const loadForms = useCallback(async () => {
-    setLinkError('');
-    if (!portalApi.getRequisitionForms) return;
-    try {
-      const forms = await portalApi.getRequisitionForms(id);
-      setSentForms(forms.forms || []);
-    } catch (exception) {
-      setLinkError(exception.message || 'The response links could not be loaded.');
     }
   }, [portalApi, id]);
 
@@ -87,50 +71,9 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
 
   function openSendModal() {
     if (requestCompleted) return;
-    setFinanceAmount('');
     setFinanceComment('');
     setSendError('');
     setSendOpen(true);
-  }
-
-  function openLinksModal() {
-    setLinkError('');
-    setCopiedThreadId(null);
-    setLinksOpen(true);
-    void loadForms();
-  }
-
-  async function copyResponseLink(form) {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(form.responseUrl);
-      } else {
-        const input = document.createElement('textarea');
-        input.value = form.responseUrl;
-        input.setAttribute('readonly', '');
-        input.style.position = 'fixed';
-        input.style.opacity = '0';
-        document.body.appendChild(input);
-        input.select();
-        document.execCommand('copy');
-        input.remove();
-      }
-      setCopiedThreadId(form.id);
-    } catch {
-      setLinkError('Copy failed. Select the link in the box and copy it manually.');
-    }
-  }
-
-  async function resendForm(threadId) {
-    if (!window.confirm('Resend this response form to the original recipient with the current public link?')) return;
-    setLinkBusy(true); setLinkError('');
-    try {
-      const result = await portalApi.resendRequisitionForm(id, threadId);
-      setNotice(result.message || 'Response form resent.');
-      await loadForms();
-    } catch (exception) {
-      setLinkError(exception.message || 'The response form could not be resent.');
-    } finally { setLinkBusy(false); }
   }
 
   async function sendToFinance(event) {
@@ -138,8 +81,8 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
     if (requestCompleted) return;
     setBusy(true); setSendError(''); setNotice('');
     try {
+      // Finance fixes the amount when it chooses the payment method.
       const result = await portalApi.sendReceivedRequestToFinance(id, {
-        amount: financeAmount.trim(),
         comments: financeComment.trim()
       });
       setNotice(result.message || 'Request sent to Finance.');
@@ -180,9 +123,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
           title={requestCompleted ? 'This request is completed.' : undefined}
           className={secondaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
           <Send size={14} />Send to Finance
-        </button>
-        <button type="button" onClick={openLinksModal} disabled={busy} className={secondaryButtonClass('disabled:opacity-50')}>
-          <Link2 size={14} />Response links
         </button>
       </div>
       <button type="button" onClick={continueProcessing} disabled={requestCompleted}
@@ -286,13 +226,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
             </table>
           </TableScroll> : <EmptyState title="No items recorded" />}
         </Section>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="block text-xs font-bold">
-            Amount to pay (RWF)
-            <input type="number" min="0" step="0.01" value={financeAmount} onChange={(event) => setFinanceAmount(event.target.value)}
-              placeholder="Leave empty for Finance to fill in" className="field" />
-          </label>
-        </div>
         <label className="block text-xs font-bold">
           Comment to Finance (optional)
           <textarea rows="3" maxLength={3000} value={financeComment} onChange={(event) => setFinanceComment(event.target.value)}
@@ -310,39 +243,5 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
       </form>
     </Modal>}
 
-    {linksOpen && <Modal title="Response links" size="lg" onClose={() => !linkBusy && setLinksOpen(false)}>
-      <div className="space-y-4">
-        <p className="text-xs leading-5 text-black">
-          Each link opens the requested items and response form on any phone, tablet or computer.
-          The recipient does not need a staff account. Only one response can be submitted per form.
-        </p>
-        {linkError && <p role="alert" className="rounded-lg border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">{linkError}</p>}
-        {sentForms.length ? <ul className="space-y-3">
-          {sentForms.map((form) => <li key={form.id} className="rounded-xl border border-brand bg-white p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-extrabold break-all text-black">{form.recipientEmail}</span>
-              <span className="text-[10px] font-bold text-black">
-                {form.responded ? `Submitted ${dateTimeLabel(form.responseSubmittedAt)}` : `Sent ${dateTimeLabel(form.createdAt)}`}
-              </span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <input readOnly value={form.responseUrl || ''} aria-label={`Response link for ${form.recipientEmail}`}
-                onFocus={(event) => event.target.select()} className="field min-w-[220px] flex-1 text-[11px]" />
-              <button type="button" disabled={!form.responseUrl} onClick={() => copyResponseLink(form)}
-                className={secondaryButtonClass('disabled:opacity-50')}>
-                <Copy size={13} />{copiedThreadId === form.id ? 'Copied' : 'Copy link'}
-              </button>
-              <button type="button" disabled={linkBusy} onClick={() => resendForm(form.id)}
-                className={secondaryButtonClass('disabled:opacity-50')}>
-                <RefreshCw size={13} />{linkBusy ? 'Sending…' : 'Resend email'}
-              </button>
-            </div>
-          </li>)}
-        </ul> : <EmptyState
-          title="No response links yet"
-          description="Use Send to another user to create a public response form."
-        />}
-      </div>
-    </Modal>}
   </div>;
 }

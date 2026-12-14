@@ -2,6 +2,8 @@ import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { requisitionDisplayReference } from '../utils/requisition-display.js';
+import { committeeTally } from '../services/committee-review.js';
+import { buildPurchaseOrder, loadAwardedRfq } from '../services/purchase-order-builder.js';
 
 const router = Router();
 const TOKEN_PATTERN = /^[a-f0-9]{64}$/i;
@@ -84,6 +86,15 @@ async function loadReview(token, connection = pool) {
   };
 }
 
+// Older reviews stored the recommendation without the supplier's company, so
+// fall back to the company recorded on that supplier's response.
+function withRecommendationCompany(recommendation, responses) {
+  if (!recommendation) return null;
+  if (recommendation.company) return recommendation;
+  const response = responses.find((entry) => entry.supplierId === Number(recommendation.supplierId));
+  return { ...recommendation, company: response?.company || null };
+}
+
 function reviewPayload(review) {
   const responses = (review.snapshot.suppliers || []).filter((supplier) =>
     supplier.responseAt || supplier.amount !== null || (supplier.items || []).length
@@ -94,6 +105,7 @@ function reviewPayload(review) {
     recipientEmail: supplier.recipientEmail || supplier.email || null,
     submittedAt: supplier.responseAt || null,
     emailSentAt: supplier.emailSentAt || null,
+    company: supplier.company || null,
     amount: supplier.amount === null || supplier.amount === undefined ? null : Number(supplier.amount),
     deliveryDays: supplier.deliveryDays === null || supplier.deliveryDays === undefined ? null : Number(supplier.deliveryDays),
     notes: supplier.notes || '',
@@ -116,14 +128,19 @@ function reviewPayload(review) {
     message: review.message || '',
     issuedAt: review.issuedAt || null,
     dueDate: review.dueDate || null,
+    // When the underlying requisition was requested by the department.
+    requestedAt: review.requisitionSubmittedAt || review.requisitionCreatedAt || review.issuedAt || null,
     sentAt: review.sentAt || null,
     submittedAt: review.submittedAt || null,
     recipientName: review.recipientName,
     recipientEmail: review.recipientEmail,
     responded: Boolean(review.submittedAt),
-    recommendation: review.snapshot.recommendation
-      || (review.snapshot.recommendations || {})[String(review.rfqId)]
-      || null,
+    recommendation: withRecommendationCompany(
+      review.snapshot.recommendation
+        || (review.snapshot.recommendations || {})[String(review.rfqId)]
+        || null,
+      responses
+    ),
     requestedItems: review.snapshot.requestedItems || [],
     responses: responses.map((response) => ({
       ...response,
@@ -132,6 +149,108 @@ function reviewPayload(review) {
     overallDecision: review.decisions[0] || null,
     decisions: review.decisions
   };
+}
+
+// Once at least half of the committee members who received the review have
+// accepted the recommendation, the RFQ is awarded to that supplier so
+// Procurement can go straight to the Purchase orders page and create the PO.
+export async function awardOnCommitteeMajority(connection, review) {
+  const tally = await committeeTally(connection, review.rfqId);
+  if (!tally.approved) return null;
+  const [[rfq]] = await connection.execute(
+    `SELECT f.id, f.reference, f.status, r.recommended_supplier_id AS supplierId, r.created_by AS createdBy,
+        s.name AS supplier
+       FROM rfqs f
+       JOIN rfq_committee_reviews r ON r.id = ?
+       LEFT JOIN suppliers s ON s.id = r.recommended_supplier_id
+      WHERE f.id = ? FOR UPDATE`,
+    [review.id, review.rfqId]
+  );
+  if (!rfq || !rfq.supplierId) return null;
+  const [[quotation]] = await connection.execute(
+    `SELECT id, delivery_date AS deliveryDate, delivery_days AS deliveryDays
+       FROM quotations WHERE rfq_id = ? AND supplier_id = ? ORDER BY id DESC LIMIT 1`,
+    [rfq.id, rfq.supplierId]
+  );
+  if (!quotation) return null;
+  const summary = { ...tally, supplier: rfq.supplier || 'the recommended supplier', reference: rfq.reference };
+  if (!['Sent', 'Evaluating'].includes(rfq.status)) return { ...summary, alreadyAwarded: true };
+  await connection.execute(
+    "UPDATE rfqs SET selected_quotation_id = ?, status = 'Awarded', closed_at = UTC_TIMESTAMP() WHERE id = ?",
+    [quotation.id, rfq.id]
+  );
+  await writeAudit(
+    connection, null, 'awarded', 'rfq', rfq.id,
+    { quotationId: quotation.id, committeeAccepted: tally.accepted, committeeTotal: tally.total },
+    { previousStatus: rfq.status, newStatus: 'Awarded' }
+  );
+
+  // The purchase order is prepared straight away (Pending approval) so
+  // Procurement only has to open Purchase orders and send it for approval.
+  // The PO is optional: if the quotation cannot be converted (for example a
+  // quotation without itemized prices) the award and the notification stand.
+  const [[existingOrder]] = await connection.execute(
+    'SELECT id, reference FROM purchase_orders WHERE rfq_id = ? ORDER BY id DESC LIMIT 1', [rfq.id]
+  );
+  if (existingOrder) return { ...summary, alreadyAwarded: false, purchaseOrder: existingOrder };
+  const [[creator]] = await connection.execute(
+    'SELECT id, signature FROM users WHERE id = ? LIMIT 1', [rfq.createdBy || 0]
+  );
+  await connection.query('SAVEPOINT committee_auto_po');
+  try {
+    const awardedRfq = await loadAwardedRfq(connection, rfq.id);
+    const purchaseOrder = await buildPurchaseOrder(connection, {
+      rfq: awardedRfq,
+      deliveryDate: autoDeliveryDate(quotation),
+      preparedSignature: creator?.signature || null,
+      userId: creator?.id || null,
+      notificationBody: `${rfq.reference}: the Procurement Committee accepted ${summary.supplier}. The purchase order is ready to be sent for approval.`
+    });
+    await connection.query('RELEASE SAVEPOINT committee_auto_po');
+    return { ...summary, alreadyAwarded: false, purchaseOrder };
+  } catch (error) {
+    await connection.query('ROLLBACK TO SAVEPOINT committee_auto_po');
+    console.warn(`[committee] ${rfq.reference}: purchase order not created automatically: ${error.message}`);
+    return { ...summary, alreadyAwarded: false, purchaseOrder: null, purchaseOrderError: error.message };
+  }
+}
+
+// Awards the RFQ and prepares the purchase order once the committee majority
+// is reached, then tells Procurement where to find it. Shared by the decision
+// endpoint and the reconcile script.
+export async function applyCommitteeMajority(connection, review, managers) {
+  const majority = await awardOnCommitteeMajority(connection, review);
+  if (!majority || majority.alreadyAwarded) return majority;
+  const order = majority.purchaseOrder;
+  for (const manager of managers) {
+    await createNotification(
+      connection,
+      manager.id,
+      'Committee approved the recommendation',
+      order
+        ? `${majority.accepted} of ${majority.total} committee members accepted ${majority.supplier} for ${majority.reference}. Purchase order ${order.reference} is pending and ready to be sent for approval.`
+        : `${majority.accepted} of ${majority.total} committee members accepted ${majority.supplier} for ${majority.reference}. Create the purchase order and send it for approval.`,
+      order ? '#/admin/Purchase orders' : `#/admin/Purchase orders?rfq=${review.rfqId}`,
+      'email'
+    );
+  }
+  return majority;
+}
+
+// Delivery date for the automatic PO: the supplier's quoted date when it is
+// still ahead, otherwise today plus the quoted delivery days (14 by default).
+function isoDay(date) {
+  return Number.isFinite(date?.getTime?.()) ? date.toISOString().slice(0, 10) : '';
+}
+
+function autoDeliveryDate(quotation) {
+  const today = isoDay(new Date());
+  const quoted = quotation.deliveryDate ? isoDay(new Date(quotation.deliveryDate)) : '';
+  if (quoted && quoted > today) return quoted;
+  const days = Number(quotation.deliveryDays);
+  const target = new Date();
+  target.setUTCDate(target.getUTCDate() + (Number.isInteger(days) && days > 0 ? days : 14));
+  return isoDay(target);
 }
 
 async function persistDecisions(connection, res, review, decisions, responderName) {
@@ -197,6 +316,8 @@ async function persistDecisions(connection, res, review, decisions, responderNam
         'email'
       );
     }
+
+    await applyCommitteeMajority(connection, review, managers);
 
     await connection.commit();
     return res.status(201).json({

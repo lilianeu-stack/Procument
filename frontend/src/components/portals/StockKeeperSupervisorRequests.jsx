@@ -1,6 +1,7 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRightLeft, CheckCircle2, ClipboardCheck, Eye, PackageCheck, RefreshCw, TriangleAlert, XCircle
+  ArrowRightLeft, CheckCircle2, ClipboardCheck, PackageCheck, RefreshCw, TriangleAlert, XCircle
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PageCard from '../ui/PageCard.jsx';
@@ -381,7 +382,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
                   </td>
                   <td className="px-3 py-3">
                     <div className="flex flex-wrap gap-1.5">
-                      <button type="button" onClick={() => loadDetail(group.requestId)} className={secondaryButtonClass()}><Eye size={13} />View</button>
+                      <ViewButton onClick={() => loadDetail(group.requestId)} />
                       {group.decision === 'Pending'
                         && (!group.verificationOutcome
                           || (group.verificationOutcome === 'Clarification Requested' && group.verificationSupervisorResponse))

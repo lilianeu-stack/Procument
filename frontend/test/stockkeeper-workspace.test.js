@@ -186,7 +186,8 @@ test('Stock Keeper notifications uses the shared center without a duplicated hea
   assert.match(sharedNotifications, />Mark all as read/);
   assert.match(sharedNotifications, /id=\{id\}/);
   assert.match(sharedNotifications, /\['unread', 'Unread'\]/);
-  assert.match(sharedNotifications, /\['information', 'Information'\]/);
+  // The page filters by read state only; per-type buttons were removed.
+  assert.match(sharedNotifications, /\['read', 'Read'\]/);
 });
 
 test('Supervisor request register shows every required column and all eight states', () => {

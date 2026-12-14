@@ -164,7 +164,7 @@ export async function buildCommitteeReport(rfqIds) {
         quotationId: quote?.quotationId || null,
         amount: quote ? Number(quote.amount) : null,
         deliveryDays: quote && Number(quote.deliveryDays) > 0 ? Number(quote.deliveryDays) : null,
-        deliveryDate: quote?.deliveryDate ? new Date(quote.deliveryDate).toISOString().slice(0, 10) : null,
+        deliveryDate: quote?.deliveryDate ? new Date(quote.deliveryDate).toISOString() : null,
         company: quote?.company || null,
 
         qualityScore: quote ? Number(quote.qualityScore) : null,
@@ -228,7 +228,7 @@ export function committeeReportText(section, settings = {}) {
       `Invitation email sent: ${readableDate(supplier.emailSentAt, settings)} (${supplier.emailStatus})`,
       `Response received: ${readableDate(supplier.responseAt, settings)}`,
       `Supplier response total: ${formatRwf(supplier.amount)}`,
-      `Delivery: ${supplier.deliveryDays === null || supplier.deliveryDays === undefined ? 'Not specified' : `${supplier.deliveryDays} days`}`
+      `Delivery: ${supplier.deliveryDate ? readableDate(supplier.deliveryDate, settings) : supplier.deliveryDays === null || supplier.deliveryDays === undefined ? 'Not specified' : `${supplier.deliveryDays} days`}`
     );
     if (supplier.notes) lines.push(`Overall supplier comment: ${supplier.notes}`);
     for (const item of supplier.items) {
@@ -260,6 +260,29 @@ function tableHead({ priced = true } = {}) {
     ? '<th style="padding:8px 10px">Unit price</th><th style="padding:8px 10px;text-align:right">Total</th>'
     : '';
   return `<thead><tr style="background:#f1f5f9;text-align:left;color:#475569"><th style="padding:8px 10px">Item</th><th style="padding:8px 10px">Quantity</th>${prices}</tr></thead>`;
+}
+
+// "Supplier name (Company)" when the recommended supplier belongs to a company.
+// Counts, per RFQ, how many committee members received the review and how many
+// of them accepted Procurement's recommendation (latest decision per link).
+export async function committeeTally(executor, rfqId) {
+  const [[tally]] = await executor.execute(
+    `SELECT COUNT(*) AS total,
+        COALESCE(SUM((SELECT d.decision FROM rfq_committee_decisions d
+          WHERE d.review_id = r.id ORDER BY d.id DESC LIMIT 1) = 'Accepted'), 0) AS accepted
+       FROM rfq_committee_reviews r
+      WHERE r.rfq_id = ?`,
+    [rfqId]
+  );
+  const total = Number(tally?.total || 0);
+  const accepted = Number(tally?.accepted || 0);
+  return { total, accepted, approved: total > 0 && accepted >= Math.ceil(total / 2) };
+}
+
+export function recommendationLabel(recommendation) {
+  if (!recommendation) return '';
+  const name = recommendation.supplierName || 'Supplier';
+  return recommendation.company ? `${name} (${recommendation.company})` : name;
 }
 
 export function committeeReviewEmailHtml({ recipientName, sections, links, recommendations = {}, generatedAt, settings = {} }) {
@@ -298,14 +321,14 @@ export function committeeReviewEmailHtml({ recipientName, sections, links, recom
       ${section.message ? `<p style="margin:14px 0;padding:12px;background:#ecfdf5;border-left:4px solid #123d3a;font-size:13px"><strong>Message from Procurement</strong><br>${escapeHtml(section.message).replace(/\n/g, '<br>')}</p>` : ''}
       <h3 style="margin:18px 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#475569">Requested items</h3>
       <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px">${tableHead({ priced: false })}<tbody>${itemRows(section.requestedItems, { priced: false })}</tbody></table>
-      ${recommendations[String(section.id)] ? `<div style="margin:16px 0;padding:12px;border-left:4px solid #123d3a;background:#ecfdf5;font-size:12px"><strong>Procurement recommendation: ${escapeHtml(recommendations[String(section.id)].supplierName)}</strong><br><span style="color:#475569">${escapeHtml(recommendations[String(section.id)].reason).replace(/\n/g, '<br>')}</span></div>` : ''}
+      ${recommendations[String(section.id)] ? `<div style="margin:16px 0;padding:12px;border-left:4px solid #123d3a;background:#ecfdf5;font-size:12px"><strong>Procurement recommendation: ${escapeHtml(recommendationLabel(recommendations[String(section.id)]))}</strong><br><span style="color:#475569">${escapeHtml(recommendations[String(section.id)].reason).replace(/\n/g, '<br>')}</span></div>` : ''}
       <h3 style="margin:20px 0 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#475569">Supplier responses</h3>
       ${responses.map((supplier) => `<div style="margin-top:12px;border:1px solid #dbe4ea;border-radius:8px;padding:14px">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px">
           <strong style="font-size:13px">${escapeHtml(supplier.name)}</strong>
           <strong style="font-size:13px;color:#123d3a">${escapeHtml(formatRwf(supplier.amount))}</strong>
         </div>
-        <p style="margin:6px 0;font-size:11px;color:#64748b">Email sent ${escapeHtml(readableDate(supplier.emailSentAt, settings))} · Response received ${escapeHtml(readableDate(supplier.responseAt, settings))} · Delivery ${escapeHtml(supplier.deliveryDays ?? 'Not specified')}</p>
+        <p style="margin:6px 0;font-size:11px;color:#64748b">Email sent ${escapeHtml(readableDate(supplier.emailSentAt, settings))} · Response received ${escapeHtml(readableDate(supplier.responseAt, settings))} · Delivery ${escapeHtml(supplier.deliveryDate ? readableDate(supplier.deliveryDate, settings) : supplier.deliveryDays == null ? 'Not specified' : `${supplier.deliveryDays} days`)}</p>
         ${supplier.notes ? `<p style="margin:10px 0;padding:10px;background:#f8fafc;font-size:12px"><strong>Overall supplier comment:</strong> ${escapeHtml(supplier.notes)}</p>` : ''}
         <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px">${tableHead()}<tbody>${itemRows(supplier.items)}</tbody></table>
       </div>`).join('')}

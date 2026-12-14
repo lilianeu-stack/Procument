@@ -213,31 +213,35 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   const forbidden = await request(`/payments/finance/requests/${paymentRequestId}`, { user: pettyCash });
   assert.equal(forbidden.status, 403);
 
-  const approvalWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
-    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Reviewed the request.' }
-  });
-  assert.equal(approvalWithoutAmount.status, 400, JSON.stringify(approvalWithoutAmount.data));
-  assert.match(approvalWithoutAmount.data.message, /positive payment amount/i);
   const approvalWithoutComment = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
     method: 'POST', user: finance, body: { decision: 'Approved', amount: '100.00' }
   });
   assert.equal(approvalWithoutComment.status, 400, JSON.stringify(approvalWithoutComment.data));
   assert.match(approvalWithoutComment.data.message, /comment is required/i);
+  // Finance approves without an amount; the amount is fixed with the payment method.
   const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
-    method: 'POST', user: finance, body: {
-      decision: 'Approved', amount: '100.00', reason: 'Approved for payment.'
-    }
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved for payment.' }
   });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
-  const [[amountAfterApproval]] = await pool.execute(
+  // A bank transfer needs the amount; Petty Cash does not (the officer records it on disbursement).
+  const methodWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
+    method: 'POST', user: finance, body: { method: 'Bank Transfer', bankName: 'Bank of Kigali', bankTransferNumber: 'TX-1' }
+  });
+  assert.equal(methodWithoutAmount.status, 400, JSON.stringify(methodWithoutAmount.data));
+  assert.match(methodWithoutAmount.data.message, /payment amount/i);
+  const pettyCashWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
+    method: 'POST', user: finance, body: { method: 'Petty Cash' }
+  });
+  assert.equal(pettyCashWithoutAmount.status, 200, JSON.stringify(pettyCashWithoutAmount.data));
+  const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
+    method: 'POST', user: finance, body: { method: 'Petty Cash', amount: '100.00' }
+  });
+  assert.equal(method.status, 200, JSON.stringify(method.data));
+  const [[amountAfterMethod]] = await pool.execute(
     'SELECT amount FROM payment_requests WHERE id = ?',
     [paymentRequestId]
   );
-  assert.equal(Number(amountAfterApproval.amount), 100);
-  const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
-    method: 'POST', user: finance, body: { method: 'Petty Cash' }
-  });
-  assert.equal(method.status, 200, JSON.stringify(method.data));
+  assert.equal(Number(amountAfterMethod.amount), 100);
   const forwarded = await request(`/payments/finance/requests/${paymentRequestId}/forward`, {
     method: 'POST', user: finance, body: { assignedUserId: pettyCash.id }
   });

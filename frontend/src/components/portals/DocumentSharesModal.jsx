@@ -1,5 +1,6 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Download, Eye, Inbox, Send } from 'lucide-react';
+import { ArrowLeft, Download, Inbox, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import { api } from '../../services/api.js';
 import { dateTimeLabel } from '../../utils/format.js';
@@ -111,10 +112,7 @@ export default function DocumentSharesModal({
                       </td>
                       <td className="px-3 py-3">
                         {item.authorized ? <div className="flex flex-wrap gap-1.5">
-                          <button type="button" onClick={() => onOpenDocument?.(item)}
-                            className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-                            <Eye size={12} />View
-                          </button>
+                          <ViewButton onClick={() => onOpenDocument?.(item)} />
                           <button type="button" onClick={() => onDownloadDocument?.(item)}
                             className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
                             <Download size={12} />PDF

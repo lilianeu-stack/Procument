@@ -14,8 +14,8 @@ for (const [name, source] of [['Topbar', topbar], ['SharedHeader', sharedHeader]
     assert.match(notificationCenter, /notifications\.filter\(\(item\) => !item\.isRead\)\.length/,
       'the shared center must derive unread counts when backend counts are absent');
     assert.match(notificationCenter, /\{unread\} unread/, 'the shared center must show the unread count');
-    assert.match(notificationCenter, /!notice\.isRead && <span[^>]*>New<\/span>/,
-      'the shared center must mark unread notices');
+    assert.match(notificationCenter, /!notice\.isRead && <span[^>]*>Unread<\/span>/,
+      'the shared center must mark unread notices in green');
     assert.match(notificationCenter, /notice\.isRead \? 'bg-white' : 'bg-accent-row'/,
       'the shared center must distinguish read and unread notices');
   });

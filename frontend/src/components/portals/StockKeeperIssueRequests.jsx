@@ -1,5 +1,6 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, ClipboardCheck, Eye, PackageCheck, RefreshCw, TriangleAlert } from 'lucide-react';
+import { ArrowRightLeft, ClipboardCheck, PackageCheck, RefreshCw, TriangleAlert } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PageCard from '../ui/PageCard.jsx';
 import {
@@ -213,9 +214,7 @@ export default function StockKeeperIssueRequests({ portalApi, query = {}, initia
                 <td className="px-3 py-3"><PortalBadge>{group.status || 'Awaiting Stock Issue'}</PortalBadge></td>
                 <td className="px-3 py-3">
                   <div className="flex flex-wrap gap-1.5">
-                    <button type="button" onClick={() => loadDetail(group.requestId)} className={secondaryButtonClass()}>
-                      <Eye size={13} />View
-                    </button>
+                    <ViewButton onClick={() => loadDetail(group.requestId)} />
                     {group.lines.map((line) => <button key={line.storeRequestItemId || line.itemId} type="button"
                       onClick={() => openIssue(line)}
                       className={secondaryButtonClass()}>

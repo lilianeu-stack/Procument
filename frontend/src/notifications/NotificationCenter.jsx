@@ -1,20 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   AlertCircle, AlertTriangle, Bell, Check, CheckCheck, Info, PackageMinus, Trash2
 } from 'lucide-react';
 import { dateTimeLabel } from '../utils/format.js';
 import { normalizeType } from './NotificationProvider.jsx';
 import StockIssuanceNotification from './StockIssuanceNotification.jsx';
-
-const FILTERS = [
-  ['all', 'All'],
-  ['unread', 'Unread'],
-  ['error', 'Errors'],
-  ['warning', 'Warnings'],
-  ['success', 'Success'],
-  ['information', 'Information'],
-  ['stock_issuance', 'Stock Issuance Notifications']
-];
 
 const TYPE_META = {
   error: { label: 'Error', icon: AlertCircle, background: '#FEF2F2', border: 'rgba(185, 28, 28, 0.24)' },
@@ -32,13 +22,8 @@ export default function NotificationCenter({
   open, onToggle, notifications = [], counts = {}, busy = false,
   onNotification, onMarkRead, onMarkAllRead, onDelete, onViewAll
 }) {
-  const [filter, setFilter] = useState('all');
   const containerRef = useRef(null);
-  const backendCounts = counts?.notificationCounts || {};
   const unread = Number(counts?.notificationUnread ?? notifications.filter((item) => !item.isRead).length) || 0;
-  const filterCount = (value) => Number(
-    value === 'all' ? backendCounts.total : value === 'unread' ? unread : backendCounts[value]
-  ) || 0;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -56,12 +41,12 @@ export default function NotificationCenter({
     };
   }, [open, onToggle]);
 
+  // The bell card lists the most recent notices without filter buttons; the
+  // full Notifications page offers the Read / Unread filter.
   const visible = useMemo(() => {
     const items = Array.isArray(notifications) ? notifications : [];
-    if (filter === 'all') return items.slice(0, 8);
-    if (filter === 'unread') return items.filter((item) => !item.isRead).slice(0, 8);
-    return items.filter((item) => noticeType(item) === filter).slice(0, 8);
-  }, [filter, notifications]);
+    return items.slice(0, 8);
+  }, [notifications]);
 
   return <div className="relative" ref={containerRef}>
     <button aria-label={`Notifications${unread ? `, ${unread} unread` : ''}`} aria-expanded={Boolean(open)}
@@ -80,19 +65,14 @@ export default function NotificationCenter({
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-xs font-extrabold text-black">Notification center</h2>
-            <p className="mt-0.5 text-[10px] text-black">{unread} unread · {notifications.length} recent</p>
+            <p className="mt-0.5 text-[10px] text-black">
+            <span className={unread ? 'pims-notification-unread-text font-bold' : ''}>{unread} unread</span> · {notifications.length} recent
+          </p>
           </div>
           <button type="button" disabled={busy || !unread} onClick={() => onMarkAllRead?.()}
             className="inline-flex items-center gap-1 rounded-lg border border-brand bg-white px-2 py-1.5 text-[10px] font-bold text-black disabled:cursor-not-allowed">
             <CheckCheck size={12} aria-hidden="true" />Mark all
           </button>
-        </div>
-        <div className="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Notification filters">
-          {FILTERS.map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={filter === value}
-            onClick={() => setFilter(value)}
-            className={`rounded-md border px-2 py-1 text-[10px] font-bold ${filter === value ? 'border-accent-border bg-accent-tint text-black' : 'border-brand bg-white text-black'}`}>
-            {label}{filterCount(value) ? ` ${filterCount(value)}` : ''}
-          </button>)}
         </div>
       </div>
 
@@ -124,8 +104,8 @@ export default function NotificationCenter({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-1.5">
-                  {!notice.isRead && <span className="rounded bg-white px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-black">New</span>}
-                  <span className="text-xs font-bold text-black">{notice.title}</span>
+                  {!notice.isRead && <span className="pims-notification-unread-label text-[9px] font-extrabold uppercase">Unread</span>}
+                  <span className={`text-xs font-bold ${notice.isRead ? 'text-black' : 'pims-notification-unread-title'}`}>{notice.title}</span>
                 </span>
                 <span className="mt-1 block text-[11px] leading-4 text-black">{notice.body}</span>
                 <span className="mt-1 block text-[9px] text-black">
@@ -144,7 +124,7 @@ export default function NotificationCenter({
               </button>
             </div>
           </article>;
-        }) : <p className="px-3 py-8 text-center text-xs text-black">No notifications match this filter.</p>}
+        }) : <p className="px-3 py-8 text-center text-xs text-black">No notifications yet.</p>}
       </div>
 
       <button type="button" onClick={() => { onViewAll?.(); onToggle(false); }}

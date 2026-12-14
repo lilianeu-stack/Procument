@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { approvalView } from '../src/routes/workflows.js';
 import { buildPurchaseOrderReviewEmail } from '../src/services/email.js';
 
-test('purchase order approval views omit purchase-order amounts', async () => {
+test('purchase order approval views keep purchase-order amounts for the approver', async () => {
   const rows = [
     [{
       id: 12,
@@ -59,11 +59,11 @@ test('purchase order approval views omit purchase-order amounts', async () => {
     recipientRole: 'admin'
   });
 
-  for (const field of ['subtotal', 'vatRate', 'vatAmount', 'total', 'amountInWords']) {
-    assert.equal(approval.purchaseOrder[field], undefined);
-  }
-  assert.equal(approval.purchaseOrder.items[0].unitPrice, undefined);
-  assert.equal(approval.purchaseOrder.items[0].lineTotal, undefined);
+  assert.equal(approval.purchaseOrder.subtotal, 100);
+  assert.equal(approval.purchaseOrder.total, 100);
+  assert.equal(approval.purchaseOrder.amountInWords, 'One hundred');
+  assert.equal(approval.purchaseOrder.items[0].unitPrice, 100);
+  assert.equal(approval.purchaseOrder.items[0].lineTotal, 100);
 });
 
 test('purchase order review email does not include PO amounts', () => {

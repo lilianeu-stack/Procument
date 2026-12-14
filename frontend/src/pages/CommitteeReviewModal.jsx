@@ -13,11 +13,19 @@ export default function CommitteeReviewModal({ rfqIds = [], onClose, onPreview, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sending = useRef(false);
+  // The parent re-renders every few seconds (background data refresh) and
+  // passes a new loader function and id array each time. Keep the loader in a
+  // ref and key the effect on the ids' content so the preview loads once per
+  // set of RFQs instead of on every parent render.
+  const previewRef = useRef(onPreview);
+  previewRef.current = onPreview;
+  const rfqKey = rfqIds.map(Number).join(',');
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    onPreview(rfqIds)
+    const ids = rfqKey ? rfqKey.split(',').map(Number) : [];
+    previewRef.current(ids)
       .then((result) => {
         if (!active) return;
         setReport(result.report || []);
@@ -26,7 +34,8 @@ export default function CommitteeReviewModal({ rfqIds = [], onClose, onPreview, 
       .catch((exception) => { if (active) setError(exception.message || 'The review could not be prepared.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [onPreview, rfqIds]);
+  }, [rfqKey]);
+
 
   function toggleMember(id) {
     setSelectedMembers((current) => current.includes(id)

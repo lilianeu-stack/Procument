@@ -1,5 +1,6 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, FilePlus2, MessageSquare, Pencil, X } from 'lucide-react';
+import { FilePlus2, MessageSquare, Pencil, X } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import RequestDetail from './RequestDetail.jsx';
@@ -369,7 +370,7 @@ export default function RequesterRequests({
                         {request.requestType && <div className="mt-0.5 text-[10px] font-bold text-black">Request Type: {requestTypeLabel(request.requestType)}</div>}
                         <div className="mt-1 flex min-w-0 items-center gap-1.5">
                           <span className="min-w-0 max-w-full truncate text-[11px] leading-4 text-black" title={itemsSummary}>{itemsSummary}</span>
-                          <TextLink onClick={() => openRequest(request.id)} className="shrink-0 !text-[10px]">View items</TextLink>
+                          <ViewButton onClick={() => openRequest(request.id)} className="shrink-0">View items</ViewButton>
                         </div>
                       </td>
                       <td className={`${CELL_CLASS} truncate`} title={request.department || ''}>{request.department || '—'}</td>
@@ -392,9 +393,7 @@ export default function RequesterRequests({
                       </td>
                       <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white`}>
                         <span className="inline-flex max-w-full items-center gap-1">
-                          <TextLink onClick={() => openRequest(request.id)} title={`View ${displayReference}`} className="!text-[11px]">
-                            <span className="inline-flex items-center gap-1"><Eye size={13} aria-hidden="true" />View</span>
-                          </TextLink>
+                          <ViewButton onClick={() => openRequest(request.id)} title={`View ${displayReference}`} />
                           {!history && request.status === 'Draft' && <button
                             type="button"
                             title={`Edit ${displayReference}`}

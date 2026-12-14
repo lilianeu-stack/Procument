@@ -248,6 +248,15 @@ export async function applySchemaMigrations() {
     await pool.query('ALTER TABLE rfqs MODIFY due_date DATETIME NULL');
   }
 
+  // Suppliers quote a delivery date and time, so the quotation column keeps
+  // the time component as well. Existing date-only values become midnight UTC.
+  const [quotationDeliveryColumns] = await pool.query(
+    "SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'quotations' AND column_name = 'delivery_date'"
+  );
+  if (quotationDeliveryColumns[0]?.DATA_TYPE === 'date') {
+    await pool.query('ALTER TABLE quotations MODIFY delivery_date DATETIME NULL');
+  }
+
   // In-app conversations can be Department-scoped or global. Relaxing the
   // column preserves every existing message and lets Administrator/Procurement
   // conversations exist without inventing a Department assignment.
@@ -1520,6 +1529,7 @@ export async function applySchemaMigrations() {
   const paymentColumns = [
     { table: 'payment_documents', column: 'source_requisition_attachment_id', ddl: 'ALTER TABLE payment_documents ADD COLUMN source_requisition_attachment_id BIGINT UNSIGNED NULL AFTER payment_id' },
     { table: 'petty_cash_payments', column: 'idempotency_key', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN idempotency_key VARCHAR(64) NULL AFTER payment_request_id' },
+    { table: 'petty_cash_payments', column: 'payment_method', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN payment_method VARCHAR(40) NULL AFTER amount' },
     { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' },
     { table: 'payment_requests', column: 'bank_name', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_name VARCHAR(150) NULL AFTER payment_method' },
     { table: 'payment_requests', column: 'bank_transfer_number', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_transfer_number VARCHAR(100) NULL AFTER bank_name' }

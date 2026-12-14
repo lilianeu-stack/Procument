@@ -3516,11 +3516,10 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
     const eligible = await request('/purchase-orders/approvers', { user: users.procurement });
     assert.equal(eligible.response.status, 200, eligible.data.message);
     const eligibleIds = new Set(eligible.data.users.map((user) => user.id));
-    assert.ok(eligibleIds.has(approver.id), 'an active Administrator must be selectable');
-    assert.ok(eligibleIds.has(otherApprover.id));
-    assert.ok(eligibleIds.has(admin.id), 'an active Administrator must be selectable');
+    assert.ok(!eligibleIds.has(admin.id), 'Administrators are not chosen as purchase order approvers');
     assert.ok(!eligibleIds.has(inactiveApprover.id), 'an inactive user must not be selectable');
-    assert.ok(!eligibleIds.has(users.legacy.id), 'the department Approver must not be selectable for purchase orders');
+    assert.ok(eligibleIds.has(users.legacy.id), 'the Head of Department (Approver) must be selectable for purchase orders');
+
     assert.ok(!eligibleIds.has(users.procurement.id), 'Procurement must not be selectable as its own approver');
     assert.ok(!eligibleIds.has(approveOrder.requester.id), 'a Requester must not be selectable');
     const requesterBlocked = await request('/purchase-orders/approvers', { user: users.requesterA });

@@ -251,12 +251,13 @@ export async function migrateRbac(database = pool) {
     // Several roles were created or extended after their seed markers had
     // already been recorded, so some documented defaults never reached the
     // database (Petty Cash profile/notification grants, Procurement
-    // read_users, Auditor notifications). Grant every role its documented
+    // read_users, Auditor notifications, Supervisor read_inventory for the
+    // department stock pages). Grant every role its documented
     // defaults once more; INSERT IGNORE keeps every grant an administrator
     // added or removed through Access Control intact except for re-adding
     // the defaults listed in seeds/role_permissions.js.
     const [[roleDefaultsBackfill]] = await connection.execute(
-      "SELECT name FROM schema_migrations WHERE name = 'rbac-role-defaults-backfill-v3'"
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-role-defaults-backfill-v4'"
     );
     if (!roleDefaultsBackfill) {
       for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
@@ -270,7 +271,7 @@ export async function migrateRbac(database = pool) {
         }
       }
       await connection.execute(
-        "INSERT INTO schema_migrations (name) VALUES ('rbac-role-defaults-backfill-v3')"
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-role-defaults-backfill-v4')"
 
       );
     }

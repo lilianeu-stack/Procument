@@ -1,6 +1,7 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Eye, Inbox, RefreshCw, X
+  ArrowDown, ArrowUp, Inbox, RefreshCw, X
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import DateRangeFilter from '../ui/DateRangeFilter.jsx';
@@ -284,11 +285,8 @@ export default function ReceivedRequests({
                         dotClassName={RECEIVED_STATUS_DOT[request.status] || 'bg-black/40'} />
                     </td>
                     <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white text-center`}>
-                      <button type="button" onClick={() => openDocument(request.id)}
-                        aria-label="View" title={`View request ${requisitionDisplayReference(request)}`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 text-[11px] font-bold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
-                        <Eye size={13} aria-hidden="true" />View
-                      </button>
+                      <ViewButton onClick={() => openDocument(request.id)}
+                        aria-label="View" title={`View request ${requisitionDisplayReference(request)}`} />
                     </td>
                   </tr>)}
                 </tbody>

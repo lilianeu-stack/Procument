@@ -1,5 +1,6 @@
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { useState } from 'react';
-import { Building2, Check, FileText, Plus, X } from 'lucide-react';
+import { Building2, Check, Plus, X } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import SupplierGRNForm from '../components/ui/SupplierGRNForm.jsx';
@@ -11,11 +12,23 @@ import { dateLabel } from '../utils/format.js';
 
 const createButtonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black transition-colors hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
 const decisionButtonClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:cursor-not-allowed disabled:opacity-50';
-const supplierButtonClass = 'w-full rounded-xl border border-brand bg-white px-4 py-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand';
+const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50';
+const rowPrimaryActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-reference px-2.5 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50';
 
-function supplierDetails(supplier) {
-  return [supplier.supplierContact, supplier.supplierPhone, supplier.supplierEmail, supplier.supplierAddress]
-    .filter(Boolean).join(' · ');
+// One table row per sent purchase order, carrying its supplier's details.
+function supplierRows(sentSuppliers) {
+  return sentSuppliers.flatMap((supplier) => {
+    const orders = supplier.purchaseOrders || [];
+    if (!orders.length) return [{ supplier, order: null, key: `supplier-${supplier.supplierId || supplier.supplierName}` }];
+    return orders.map((order) => ({ supplier, order, key: `order-${order.id}` }));
+  });
+}
+
+function decisionLabel(order) {
+  if (!order) return 'No purchase order';
+  if (order.grnDecision === 'Allowed') return 'Allowed';
+  if (order.grnDecision === 'Denied') return 'Rejected';
+  return 'Decision needed';
 }
 
 function receivableLines(order) {
@@ -64,30 +77,71 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
         Awaiting goods receipt
       </span>}
     >
-      {sentSuppliers.length ? <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-3">
-        {sentSuppliers.map((supplier) => <button
-          key={supplier.supplierId || supplier.supplierName}
-          type="button"
-          onClick={() => setSelectedSupplier(supplier)}
-          className={supplierButtonClass}
-        >
-          <span className="flex items-start justify-between gap-3">
-            <span className="min-w-0">
-              <span className="block break-words text-sm font-extrabold text-black">{supplier.supplierName}</span>
-              <span className="mt-1 block break-words text-[11px] leading-5 text-black">
-                {supplierDetails(supplier) || 'No registered contact details'}
-              </span>
-            </span>
-            <FileText size={16} className="mt-1 shrink-0 text-black" aria-hidden="true" />
-          </span>
-          <span className="mt-3 flex flex-wrap gap-1.5">
-            {(supplier.purchaseOrders || []).map((order) => (
-              <span key={order.id} className="rounded-full bg-hover px-2.5 py-1 text-[10px] font-bold text-black">
-                {order.reference} · {order.grnDecision === 'Allowed' ? 'Allowed' : 'Decision needed'}
-              </span>
-            ))}
-          </span>
-        </button>)}
+      {sentSuppliers.length ? <div className="overflow-x-auto">
+        <table className="w-full min-w-[1180px] table-fixed border-collapse text-left text-xs">
+          <colgroup>
+            <col style={{ width: '14%' }} />
+            <col style={{ width: '12%' }} />
+            <col style={{ width: '10%' }} />
+            <col style={{ width: '15%' }} />
+            <col style={{ width: '15%' }} />
+            <col style={{ width: '10%' }} />
+            <col style={{ width: '9%' }} />
+            <col style={{ width: '15%' }} />
+          </colgroup>
+          <thead className="bg-hover text-[10px] uppercase tracking-[.08em] text-black">
+            <tr className="border-b border-subtle">
+              {['Supplier', 'Contact person', 'Telephone', 'Email', 'Address', 'Purchase order', 'Decision', 'Actions']
+                .map((cell) => <th key={cell} scope="col" className="whitespace-nowrap px-3 py-3.5 font-extrabold">{cell}</th>)}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-subtle">
+            {supplierRows(sentSuppliers).map(({ supplier, order, key }) => <tr key={key} className="align-top transition-colors hover:bg-hover">
+              <td className="break-words px-3 py-4 font-extrabold leading-5 text-black">{supplier.supplierName}</td>
+              <td className="break-words px-3 py-4 text-black">{supplier.supplierContact || '—'}</td>
+              <td className="break-words px-3 py-4 tabular-nums text-black">{supplier.supplierPhone || '—'}</td>
+              <td className="break-all px-3 py-4 text-black">{supplier.supplierEmail || '—'}</td>
+              <td className="break-words px-3 py-4 text-black">{supplier.supplierAddress || '—'}</td>
+              <td className="px-3 py-4">
+                {order ? <>
+                  <div className="break-words font-bold leading-5 text-black">{order.reference}</div>
+                  <div className="mt-1 break-words text-[10px] leading-4 text-black">
+                    {order.deliveryDate ? `Delivery ${dateLabel(order.deliveryDate)}` : 'No delivery date'}
+                  </div>
+                </> : '—'}
+              </td>
+              <td className="px-3 py-4">
+                <span className="inline-flex items-center gap-1 rounded-full border border-brand bg-white px-2.5 py-1 text-[10px] font-bold text-black">
+                  {order?.grnDecision === 'Allowed' && <Check size={11} aria-hidden="true" />}
+                  {decisionLabel(order)}
+                </span>
+                {order?.decisionReason && <div className="mt-1 break-words text-[10px] leading-4 text-black">{order.decisionReason}</div>}
+              </td>
+              <td className="px-3 py-4">
+                <div className="flex flex-col gap-1.5">
+                  <ViewButton onClick={() => setSelectedSupplier(supplier)}
+                    aria-label={`View goods receiving for ${supplier.supplierName}`} className="w-full" />
+                  {canCreate && order && order.grnDecision !== 'Allowed' && <>
+                    <button type="button" disabled={decidingOrder === order.id}
+                      onClick={() => decide(order, 'Allowed')} className={rowPrimaryActionClass}>
+                      <Check size={12} aria-hidden="true" />Allow
+                    </button>
+                    <button type="button" disabled={decidingOrder === order.id}
+                      onClick={() => decide(order, 'Denied')} className={rowActionClass}>
+                      <X size={12} aria-hidden="true" />Reject
+                    </button>
+                  </>}
+                  {canCreate && order && order.grnDecision === 'Allowed' && <button type="button"
+                    disabled={!receivableLines(order).length}
+                    title={receivableLines(order).length ? 'Create a Good Received Note' : 'Every line has been received or rejected'}
+                    onClick={() => openSupplierGRN(order)} className={rowPrimaryActionClass}>
+                    <Plus size={12} aria-hidden="true" />Create GRN
+                  </button>}
+                </div>
+              </td>
+            </tr>)}
+          </tbody>
+        </table>
       </div> : <EmptyState>
         <div className="flex min-h-[220px] flex-col items-center justify-center px-6 py-10">
           <span className="grid h-12 w-12 place-items-center rounded-2xl border border-brand bg-white text-black">
@@ -104,7 +158,7 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
     <ErrorMessage>{error}</ErrorMessage>
 
     {selectedSupplier && <Modal
-      title={selectedSupplier.supplierName}
+      title="Goods receiving"
       size="lg"
       onClose={() => setSelectedSupplier(null)}
     >
@@ -112,7 +166,7 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
 
       <DocumentSheet label={`Goods receiving for ${selectedSupplier.supplierName}`}>
         <DocumentHeader meta={[selectedSupplier.supplierName, 'Goods receiving']} />
-        <DocumentTitle subtitle={selectedSupplier.supplierName}>GOODS RECEIVING</DocumentTitle>
+        <DocumentTitle>GOODS RECEIVING</DocumentTitle>
 
         <DocumentInfo>
           <DocumentField label="Supplier" value={selectedSupplier.supplierName} />
@@ -147,7 +201,7 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
                 onClick={() => decide(order, 'Denied')}
                 className={decisionButtonClass}
               >
-                <X size={14} aria-hidden="true" />Deny
+                <X size={14} aria-hidden="true" />Reject
               </button>
             </> : <span className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[10px] font-bold text-black">
               <Check size={13} aria-hidden="true" />Allowed

@@ -42,9 +42,8 @@ export default function AppLayout({
           <h1 className="display-font text-[25px] font-extrabold tracking-tight">{page === 'Users' ? 'Users Management' : page}</h1>
           <p className="mt-1 text-xs text-black">{page === 'Goods receipts'
             ? 'Review deliveries received against purchase orders and direct stock sources.'
-            : page === 'Invoices'
-              ? 'Review supplier invoices against purchase orders, received goods, and payment status.'
-              : page === 'Suppliers'
+            : page === 'Suppliers'
+
                 ? 'Manage supplier contacts, ratings, and approval status.'
                 : page === 'Stock overview'
                   ? 'Monitor stock on hand, reorder thresholds, and item costs.'

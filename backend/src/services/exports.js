@@ -214,6 +214,50 @@ const EXPORT_DEFINITIONS = {
       WHERE 1 = 1 {{dateFilter}}
       GROUP BY g.id ORDER BY g.received_at DESC`
   },
+  // Finance "Reports" page: every payment request with its decisions.
+  financePayments: {
+    label: 'Finance Payment Report',
+    role: ['finance'],
+    dateFields: { received: 'pr.created_at', decided: 'pr.finance_decision_at', completed: 'pr.completed_at' },
+    defaultField: 'received',
+    sql: `
+      SELECT pr.reference AS Reference,
+        COALESCE(pr.title, '—') AS Title, COALESCE(d.name, '—') AS Department,
+        COALESCE(requester.name, '—') AS 'Requested by', pr.status AS Status,
+        COALESCE(r.hod_decision, '—') AS 'HOD decision', COALESCE(pr.finance_decision, '—') AS 'Finance decision',
+        COALESCE(pr.payment_method, '—') AS 'Payment method', COALESCE(pr.amount_paid, 0) AS 'Amount paid',
+        COALESCE(pr.created_at, '—') AS 'Received', COALESCE(pr.finance_decision_at, '—') AS 'Finance decision date',
+        COALESCE(pr.completed_at, '—') AS 'Completed'
+      FROM payment_requests pr
+      LEFT JOIN requisitions r ON r.id = pr.requisition_id
+      LEFT JOIN departments d ON d.id = pr.department_id
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      WHERE 1 = 1 {{dateFilter}}
+      ORDER BY pr.created_at DESC`
+  },
+  pettyCashPayments: {
+    label: 'Petty Cash Payment Report',
+    role: ['petty_cash'],
+    scope: 'petty-cash-officer',
+    dateFields: { received: 'i.forwarded_at', accepted: 'i.accepted_at', required: 'i.required_payment_date', created: 'i.created_at' },
+    defaultField: 'received',
+    sql: `
+      SELECT i.reference AS Reference, pr.reference AS 'Payment request', COALESCE(pr.title, '—') AS Title,
+        COALESCE(d.name, '—') AS Department, COALESCE(i.recipient_name, '—') AS Recipient,
+        COALESCE(i.purpose, '—') AS Purpose, i.status AS Status, COALESCE(forwarder.name, '—') AS 'Sent by',
+        COALESCE(i.forwarded_at, '—') AS Received, COALESCE(i.required_payment_date, '—') AS 'Required by',
+        COALESCE(i.accepted_at, '—') AS Accepted,
+        COALESCE((SELECT SUM(p.amount) FROM petty_cash_payments p WHERE p.instruction_id = i.id), 0) AS 'Amount paid',
+        COALESCE((SELECT MAX(p.payment_date) FROM petty_cash_payments p WHERE p.instruction_id = i.id), '—') AS 'Paid on',
+        COALESCE((SELECT GROUP_CONCAT(p.payment_reference ORDER BY p.id SEPARATOR ', ')
+          FROM petty_cash_payments p WHERE p.instruction_id = i.id), '—') AS 'Payment references'
+      FROM petty_cash_instructions i
+      JOIN payment_requests pr ON pr.id = i.payment_request_id
+      LEFT JOIN departments d ON d.id = i.department_id
+      LEFT JOIN users forwarder ON forwarder.id = i.forwarded_by
+      WHERE 1 = 1 {{dateFilter}}
+      ORDER BY i.forwarded_at DESC`
+  },
   invoices: {
     label: 'Invoices',
     role: ['finance', 'procurement'],
@@ -845,6 +889,53 @@ const RECORD_QUERIES = {
       FROM requisition_activity a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.requisition_id = ? ORDER BY a.created_at, a.id`
   },
+  // The Finance payment request with every field the detail page shows.
+  paymentRequest: {
+    roles: ['admin', 'finance', 'approver'],
+    label: 'Payment Request',
+    requisitionDisplay: true,
+    sql: `
+      SELECT pr.id, pr.hod_id AS hodId, pr.requisition_id AS requisitionId,
+        pr.reference, pr.original_document_ref AS originalDocumentRef,
+        pr.title, d.name AS department, requester.name AS requester,
+        pr.recipient_name AS recipient, pr.purpose AS paymentPurpose,
+        pr.amount, pr.currency, pr.status,
+        pr.created_at AS receivedAt,
+        r.hod_decision AS hodDecision, r.hod_decision_at AS hodDecisionAt,
+        hod.name AS hodReviewer, COALESCE(r.hod_comments, r.hod_rejection_reason) AS hodComments,
+        pr.finance_decision AS financeDecision, finance.name AS financeReviewer,
+        COALESCE(pr.finance_reason, pr.finance_comments) AS financeComments,
+        pr.payment_method AS paymentMethod, pr.bank_name AS bankName,
+        pr.bank_transfer_number AS bankTransferNumber,
+        forwarder.name AS forwardedByName, pr.amount_paid AS amountPaid,
+        (SELECT u.name FROM payment_activity pa JOIN users u ON u.id = pa.user_id
+          WHERE pa.payment_request_id = pr.id
+            AND pa.action IN ('Payment completed by bank transfer', 'Payment confirmed', 'Partial payment confirmed')
+          ORDER BY pa.id DESC LIMIT 1) AS paidBy,
+        pr.completed_at AS completedAt,
+        ${REQUISITION_DISPLAY_SQL}
+      FROM payment_requests pr
+      LEFT JOIN requisitions r ON r.id = pr.requisition_id
+      LEFT JOIN departments d ON d.id = pr.department_id
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      LEFT JOIN users hod ON hod.id = pr.hod_id
+      LEFT JOIN users finance ON finance.id = pr.finance_decided_by
+      LEFT JOIN users forwarder ON forwarder.id = pr.forwarded_to_petty_cash_by
+      WHERE pr.id = ?`,
+    itemsSql: `
+      SELECT ri.item_name AS Item, COALESCE(ri.description, '') AS Description,
+        ri.quantity AS Quantity, ri.unit AS Unit
+      FROM requisition_items ri
+      JOIN payment_requests pr ON pr.requisition_id = ri.requisition_id
+      WHERE pr.id = ? ORDER BY ri.id`,
+    activitySql: `
+      SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
+        COALESCE(a.user_role, '') AS Role, a.created_at AS 'Timestamp',
+        COALESCE(a.previous_status, '') AS 'Previous status',
+        COALESCE(a.new_status, '') AS 'New status', COALESCE(a.comments, '') AS Comments
+      FROM payment_activity a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.payment_request_id = ? ORDER BY a.created_at, a.id`
+  },
   pettyCashInstruction: {
     roles: ['admin', 'finance', 'petty_cash'],
     label: 'Petty Cash Payment Record',
@@ -949,12 +1040,15 @@ const RECORD_QUERIES = {
     sql: `
       SELECT p.id, p.reference, p.type, p.status, p.delivery_date AS deliveryDate,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
-        p.prepared_signature AS preparedSignature, p.approved_signature AS approvedSignature,
+        COALESCE(creator.signature, p.prepared_signature) AS preparedSignature,
+        p.approved_signature AS approvedSignature,
         p.approved_at AS approvedAt, p.created_at AS createdAt,
         s.name AS supplier, s.contact_name AS contactName, s.phone AS supplierPhone,
         s.email AS supplierEmail, s.address AS registeredAddress,
         r.reference AS requisition, r.id AS requisitionId, f.reference AS rfq, f.id AS rfqId,
-        creator.name AS preparedBy, creator.name AS createdBy, reviewer.name AS approvedBy
+        creator.name AS preparedBy, creator.name AS createdBy,
+        COALESCE(reviewer.name, (SELECT ar.recipient_name FROM purchase_order_approval_requests ar
+          WHERE ar.purchase_order_id = p.id AND ar.status = 'Approved' ORDER BY ar.id DESC LIMIT 1)) AS approvedBy
       FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id
       JOIN rfqs f ON f.id = p.rfq_id JOIN requisitions r ON r.id = f.requisition_id
       JOIN users creator ON creator.id = p.created_by
@@ -1114,12 +1208,16 @@ function recordMeta(row, definition) {
     submittedAt: 'Submitted', awarded: 'Awarded', deadline: 'Submission deadline',
     currency: 'Currency', awardComment: 'Award comment',
     originalRequest: 'Original request', recipient: 'Recipient',
-    paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date', company: 'Company'
+    paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date', company: 'Company',
+    hodDecision: 'HOD decision', hodDecisionAt: 'HOD decision date', hodReviewer: 'HOD reviewer',
+    hodComments: 'HOD comments', financeDecision: 'Finance decision', financeReviewer: 'Finance reviewer',
+    financeComments: 'Finance comments', paymentMethod: 'Payment method', bankName: 'Bank name',
+    bankTransferNumber: 'Bank transfer number', amountPaid: 'Amount paid', paidBy: 'Paid by', completedAt: 'Completed'
 
   };
   return Object.entries(row)
     .filter(([key, value]) => !['id', 'requesterId', 'requesterDepartmentId', 'supervisorDepartmentId',
-      'assignedToId', 'requisitionId', 'originalDocumentRef',
+      'assignedToId', 'hodId', 'requisitionId', 'originalDocumentRef',
       'preparedSignature', 'approvedSignature', 'receivedSignature', 'verifiedSignature'].includes(key))
     .filter(([, value]) => value !== null && value !== undefined && value !== '')
     .map(([key, value]) => ({ label: labelMap[key] || key.replace(/([A-Z])/g, ' $1'), value: displayValue(value) }));
@@ -1159,6 +1257,12 @@ export async function fetchRecord(type, id, user) {
       error.status = 403;
       throw error;
     }
+  }
+  if (type === 'paymentRequest' && !roles.has('admin') && !roles.has('finance')
+    && Number(row.hodId) !== Number(user.id)) {
+    const error = new Error('This payment request is outside your assigned role scope.');
+    error.status = 403;
+    throw error;
   }
   if (type === 'pettyCashInstruction' && !roles.has('admin') && !roles.has('finance')
     && Number(row.assignedToId) !== Number(user.id)) {
@@ -1505,13 +1609,12 @@ async function drawPurchaseOrderDocument(doc, record) {
   });
 
   y = ensureSpace(doc, y, 70, pageStart);
-  const approved = Boolean(row.approvedAt && row.approvedBy);
   await drawSignatureField(doc, 'Prepared By:', row.preparedBy, row.preparedSignature, 40, y, columnWidth);
-  await drawSignatureField(
-    doc, 'Approved By:',
-    approved ? `${row.approvedBy} - ${documentDate(row.approvedAt)}` : '',
-    row.approvedSignature, secondColumnX, y, columnWidth
-  );
+  // The Approved by block appears once the Head of Department (or Committee
+  // member) has approved the order with their signature.
+  if (row.approvedSignature) {
+    await drawSignatureField(doc, 'Approved By:', row.approvedBy, row.approvedSignature, secondColumnX, y, columnWidth);
+  }
 }
 
 function grnPhone(value) {
@@ -2071,6 +2174,8 @@ const EXPORT_PERMISSIONS = {
   purchaseOrders: [{ action: 'manage', subject: 'PurchaseOrder', scope: 'all' }],
   goodsReceipts: [{ action: 'manage', subject: 'Inventory', scope: 'all' }],
   invoices: [{ action: 'read', subject: 'Invoice', scope: 'all' }],
+  financePayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
+  pettyCashPayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
   storeRequests: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventory: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventoryMovements: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
@@ -2123,6 +2228,11 @@ async function reportScope(definition, query, user) {
       throw error;
     }
     return { clause: 'AND m.item_id = ?', params: [itemId, itemId] };
+  }
+  if (definition.scope === 'petty-cash-officer') {
+    // Officers only report on the instructions assigned to them.
+    if (assignedRoles(user).has('admin')) return { clause: '', params: [] };
+    return { clause: 'AND i.assigned_to = ?', params: [user.id] };
   }
   if (!assignedRoles(user).has('supervisor')) return { clause: '', params: [] };
   const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);
@@ -2336,52 +2446,111 @@ export async function renderPdf(report, reference = '') {
 
   const columns = Object.keys(report.rows[0] || { Generated: '' });
   const usableWidth = doc.page.width - 80;
-  const rawWidths = columns.map((column) => {
-    const samples = report.rows.slice(0, 20).map((row) => displayValue(row[column]).length);
-    return Math.min(190, Math.max(70, column.length * 8, ...samples.map((length) => length * 5)));
-  });
-  const widthScale = usableWidth / rawWidths.reduce((sum, width) => sum + width, 0);
-  const widths = rawWidths.map((width) => width * widthScale);
-  const rowHeight = 24;
+  const cellPadding = 4;
+  const cellValues = report.rows.map((row) => columns.map((column) => exportFormatValue(row[column], column, report)));
+
+  // Measure the longest unbreakable word in every header and cell so each column is
+  // wide enough to read without splitting words; longer values wrap onto extra lines.
+  const longestSegment = (text) => Math.max(0, ...String(text ?? '').split(/\s+|(?<=-)/).map((part) => doc.widthOfString(part)));
+  function measure(size) {
+    doc.font('Helvetica-Bold').fontSize(size);
+    const headerWord = columns.map((column) => longestSegment(String(column).toUpperCase()));
+    doc.font('Helvetica').fontSize(size);
+    const minWidths = [];
+    const idealWidths = [];
+    columns.forEach((column, index) => {
+      let full = doc.widthOfString(String(column));
+      let word = headerWord[index];
+      for (const values of cellValues) {
+        const text = String(values[index] ?? '');
+        const width = doc.widthOfString(text);
+        full = Math.max(full, width);
+        // Amounts and other numeric values stay on one line instead of breaking at a comma.
+        const unbreakable = isMoneyColumn(column) || /^[A-Z]{0,4}\s?[\d.,-]+$/.test(text);
+        word = Math.max(word, unbreakable ? width : longestSegment(text));
+      }
+      const min = Math.max(40, word + cellPadding * 2 + 2);
+      minWidths.push(min);
+      idealWidths.push(Math.max(min, Math.min(full + cellPadding * 2 + 2, 170)));
+    });
+    return { minWidths, idealWidths, minTotal: minWidths.reduce((sum, width) => sum + width, 0) };
+  }
+  let fontSize = 8;
+  let measured = measure(fontSize);
+  if (measured.minTotal > usableWidth) {
+    fontSize = 7;
+    measured = measure(fontSize);
+  }
+  const lineHeight = fontSize + 3;
+  const { minWidths, idealWidths } = measured;
+  const idealTotal = idealWidths.reduce((sum, width) => sum + width, 0);
+  let widths;
+  if (idealTotal > usableWidth) {
+    // Shrink only the columns that have slack above their minimum width.
+    if (measured.minTotal >= usableWidth) {
+      widths = minWidths.map((width) => width * (usableWidth / measured.minTotal));
+    } else {
+      const slack = idealTotal - measured.minTotal;
+      const needed = idealTotal - usableWidth;
+      widths = idealWidths.map((width, index) => width - (width - minWidths[index]) * (needed / slack));
+    }
+  } else {
+    const extra = usableWidth - idealTotal;
+    widths = idealWidths.map((width) => width + extra * (width / idealTotal));
+  }
+
+  function textHeight(text, width, font) {
+    doc.font(font).fontSize(fontSize);
+    return doc.heightOfString(String(text ?? ''), { width: Math.max(10, width - cellPadding * 2), lineGap: 1 });
+  }
 
   function drawHeader() {
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.ink);
+    const height = Math.max(...columns.map((column, index) => textHeight(String(column).toUpperCase(), widths[index], 'Helvetica-Bold'))) + 12;
+    doc.font('Helvetica-Bold').fontSize(fontSize).fillColor(THEME.ink);
     let x = 40;
     for (const [index, column] of columns.entries()) {
-      doc.text(String(column).toUpperCase(), x + 5, y + 7, { width: widths[index] - 10, height: 12, ellipsis: true });
+      doc.text(String(column).toUpperCase(), x + cellPadding, y + 6, { width: Math.max(10, widths[index] - cellPadding * 2), lineGap: 1 });
       x += widths[index];
     }
-    y += rowHeight;
+    y += height;
     doc.moveTo(40, y).lineTo(doc.page.width - 40, y).strokeColor(THEME.border).stroke();
   }
 
   drawHeader();
-  doc.font('Helvetica').fontSize(8).fillColor(THEME.ink);
-  report.rows.forEach((row, rowIndex) => {
+  doc.font('Helvetica').fontSize(fontSize).fillColor(THEME.ink);
+  cellValues.forEach((values, rowIndex) => {
+    const rowHeight = Math.max(lineHeight, ...values.map((value, index) => textHeight(value, widths[index], 'Helvetica'))) + 12;
     if (y + rowHeight > doc.page.height - 52) {
       doc.addPage({ layout: 'landscape' });
       y = 46;
       drawBrand(doc);
       y = 116;
       drawHeader();
-      doc.font('Helvetica').fontSize(8).fillColor(THEME.ink);
+      doc.font('Helvetica').fontSize(fontSize).fillColor(THEME.ink);
     }
     if (rowIndex % 2 === 1) {
       doc.save().rect(40, y, usableWidth, rowHeight).fill(THEME.surface).restore();
     }
     let x = 40;
-    for (const [index, column] of columns.entries()) {
-      doc.text(exportFormatValue(row[column], column, report), x + 5, y + 7, { width: widths[index] - 10, height: 12, ellipsis: true, lineBreak: false });
+    for (const [index] of columns.entries()) {
+      doc.font('Helvetica').fontSize(fontSize).fillColor(THEME.ink)
+        .text(String(values[index] ?? ''), x + cellPadding, y + 6, { width: Math.max(10, widths[index] - cellPadding * 2), lineGap: 1 });
       x += widths[index];
     }
     y += rowHeight;
+    doc.moveTo(40, y).lineTo(doc.page.width - 40, y).strokeColor(THEME.border).lineWidth(0.3).stroke();
   });
 
   const pages = doc.bufferedPageRange();
   for (let index = pages.start; index < pages.start + pages.count; index += 1) {
     doc.switchToPage(index);
+    // The footer sits inside the bottom margin; drop the margin so pdfkit does not
+    // open a blank extra page while writing it.
+    const bottomMargin = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
     doc.font('Helvetica').fontSize(8).fillColor(THEME.ink)
-      .text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, doc.page.height - 32, { width: doc.page.width - 80, align: 'right' });
+      .text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, doc.page.height - 32, { width: doc.page.width - 80, align: 'right', lineBreak: false });
+    doc.page.margins.bottom = bottomMargin;
   }
   doc.end();
   return done;
@@ -2426,7 +2595,12 @@ export async function renderXlsx(report, reference = '') {
     cell.font = { bold: true, color: { argb: XLSX_INK } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XLSX_HEADER_FILL } };
     cell.alignment = { vertical: 'middle' };
-    sheet.getColumn(index + 1).width = Math.min(42, Math.max(14, column.length + 4));
+    const longest = report.rows.reduce((max, row) => {
+      const value = xlsxCellValue(row[column], column, report);
+      const text = value instanceof Date ? 'dd/mm/yyyy hh:mm' : String(value ?? '');
+      return Math.max(max, ...text.split('\n').map((line) => line.length));
+    }, column.length);
+    sheet.getColumn(index + 1).width = Math.min(48, Math.max(14, longest + 4));
   });
   headerRow.height = 22;
 

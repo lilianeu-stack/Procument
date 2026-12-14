@@ -19,7 +19,8 @@ test('every applicable admin register has a report definition and generic toolba
   const fields = read('../src/utils/reportFields.js');
   for (const key of [
     'requisitions', 'receivedRequests', 'rfqs', 'purchaseOrders', 'goodsReceipts',
-    'invoices', 'storeRequests', 'inventory', 'inventoryMovements', 'suppliers',
+    'storeRequests', 'inventory', 'inventoryMovements', 'suppliers',
+
     'users', 'committeeMembers'
   ]) {
     assert.match(fields, new RegExp(`exportKey: '${key}'`), `${key} is missing from the report map`);

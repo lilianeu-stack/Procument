@@ -1,6 +1,7 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle, Award, CheckCircle2, Eye, Loader2, MailWarning, RefreshCw, RotateCcw
+  AlertCircle, Award, CheckCircle2, Loader2, MailWarning, RefreshCw, RotateCcw
 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../ui/PageCard.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
@@ -216,7 +217,7 @@ export default function SupplierResponsesPage({
                         <td className="px-3 py-3">{response.deliveryLeadTime || '—'}</td>
                         <td className="px-3 py-3">
                           <div className="flex flex-wrap gap-1">
-                            <button type="button" onClick={() => setQuotation(response)} className="no-print inline-flex items-center gap-1 rounded border border-brand px-2 py-1 text-black"><Eye size={12} />View Quotation</button>
+                            <ViewButton onClick={() => setQuotation(response)} className="no-print">View Quotation</ViewButton>
                             <DownloadButton type="supplierPricingResponse" id={response.id} format="pdf" label="Download PDF" />
                             <PrintButton label="Print" />
                             <button type="button" onClick={() => setComparison({ requestId: response.requestId || requestRow.id })}

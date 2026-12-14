@@ -76,17 +76,18 @@ const approved = {
   approver: {
     section: 'DEPARTMENT WORKSPACE',
     portal: 'hod',
-    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'Messages', 'Notifications', 'Document Archive', 'Profile']
+    links: ['HOD Dashboard', 'Requests from Supervisors', 'Payment Requests', 'PO Approvals', 'Messages', 'Notifications', 'Document Archive', 'Profile']
+
   },
   finance: {
     section: 'FINANCE WORKSPACE',
     portal: 'finance',
-    links: ['Finance Dashboard', 'Payment Requests', 'All Documents', 'Reports']
+    links: ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Profile', 'Reports']
   },
   petty_cash: {
     section: 'PETTY CASH WORKSPACE',
     portal: 'petty-cash',
-    links: ['Petty Cash Dashboard', 'Instructions', 'Payment Records']
+    links: ['Petty Cash Dashboard', 'Instructions', 'Notifications', 'Profile', 'Reports']
   }
 };
 

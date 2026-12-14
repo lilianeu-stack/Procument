@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, Check, CheckCircle2, ChevronDown, Clock3, FileEdit, FileText,
   Plus, RefreshCw, Search, Send, X as XIcon
@@ -19,6 +19,16 @@ import { reportForPage } from '../utils/reportFields.js';
 import { canAccessPermission, roleLabel, rolesForUser } from '../utils/access.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import { useSavedSignature } from '../utils/savedSignature.js';
+
+// Money in narrow table cells: the currency code sits above the number so the
+// amount itself never has to wrap or overflow the column.
+function stackedAmount(value) {
+  const [code, ...rest] = currency(value).split(' ');
+  return <>
+    <span className="block text-[10px] font-normal leading-tight">{code}</span>
+    <span className="whitespace-nowrap">{rest.join(' ') || code}</span>
+  </>;
+}
 
 function newIdempotencyKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -218,6 +228,8 @@ export default function RfqsPage({
   const [emailBusy, setEmailBusy] = useState(false);
   const [committeeBusy, setCommitteeBusy] = useState(false);
   const [selectedRfqIds, setSelectedRfqIds] = useState([]);
+  const reviewRfqIds = useMemo(() => selectedRfqIds.map(Number), [selectedRfqIds]);
+
   const [statusFilter, setStatusFilter] = useState(query.status || '');
   const assignedRoles = rolesForUser(user);
   const canAward = assignedRoles.some((role) => ['admin', 'committee'].includes(role))
@@ -587,7 +599,7 @@ export default function RfqsPage({
                       </div>
                       <div className="text-right">
                         <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
-                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateLabel(quote.deliveryDate) : ` days`}</div>}
+                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : `${quote.deliveryDays} days`}</div>}
                         {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
                           Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
                         </div>}
@@ -595,15 +607,19 @@ export default function RfqsPage({
                     </div>
                     <div className="px-3 py-3">
                       {quote.items.length ? <div className="overflow-x-auto">
-                        <table className="official-table">
+                        <table className="official-table" style={{ minWidth: '860px' }}>
+                          <colgroup>
+                            {['14%', '22%', '9%', '17%', '20%', '18%'].map((width, index) => <col key={index} style={{ width }} />)}
+                          </colgroup>
                           <thead><tr>{['Item', 'Description', 'Quantity', 'Unit price', 'Line total', 'Supplier comment'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
                           <tbody>{quote.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
                             <td className="font-semibold">{item.itemName}</td>
                             <td>{item.description || '—'}</td>
                             <td>{item.quantity} {item.unit}</td>
-                            <td>{currency(item.unitPrice)}</td>
-                            <td className="font-bold">{currency(item.lineTotal)}</td>
-                            <td className="whitespace-pre-wrap">{item.comment || '—'}</td>
+                            <td>{stackedAmount(item.unitPrice)}</td>
+                            <td className="font-bold">{stackedAmount(item.lineTotal)}</td>
+                            {/* A supplier who left no per-item note still has their overall remark shown here. */}
+                            <td className="whitespace-pre-wrap">{item.comment || quote.notes || '—'}</td>
                           </tr>)}</tbody>
                         </table>
                       </div> : <p className="text-xs text-black">No itemized prices were submitted.</p>}
@@ -687,7 +703,7 @@ export default function RfqsPage({
     </PageCard></div>}
 
     {reviewOpen && <CommitteeReviewModal
-      rfqIds={selectedRfqIds.map(Number)}
+      rfqIds={reviewRfqIds}
       members={committeeMembers}
       onClose={() => setReviewOpen(false)}
       onPreview={onPreviewCommittee}

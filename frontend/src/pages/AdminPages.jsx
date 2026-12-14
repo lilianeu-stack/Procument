@@ -1,3 +1,4 @@
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, Download, Eye,
@@ -805,8 +806,7 @@ export function AccessControlPage({
               <span className="truncate text-black">{person.department || 'Unassigned'}</span>
               <span className="min-w-16 text-black">{person.active ? 'Active' : 'Inactive'}</span>
               <span className="flex min-w-20 justify-end">
-                <button type="button" onClick={() => { void viewRoleUser(person); }} aria-label={`View `}
-                  className={secondaryActionClass}><Eye size={14} />View</button>
+                <ViewButton onClick={() => { void viewRoleUser(person); }} aria-label="View" />
               </span>
             </div>)}
             {!visibleRoleUsers.length && <p className="px-3 py-6 text-center text-xs text-black">

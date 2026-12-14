@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
-import { createNotification, writeAudit } from '../lib/events.js';
+import { createNotification, notifyRoles, writeAudit } from '../lib/events.js';
 import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -104,6 +104,19 @@ async function transaction(res, next, work) {
   }
 }
 
+// Procurement sends some requests on to Finance after HOD approval. When such a
+// request is paid and closed, every Procurement user is told so they can close
+// their side of the file.
+async function notifyProcurementIfSent(connection, row, title, body, key) {
+  if (row.hodDestination !== 'Procurement' || !row.requisitionId) return;
+  await notifyRoles(connection, ['procurement'], title, body,
+    `#/admin/Requests%20Received%20from%20Departments?request=${row.requisitionId}`, 'payment', {
+      module: 'Payments',
+      relatedRecordId: String(key),
+      dedupeKey: `payment:${key}:procurement:${title}`.slice(0, 191)
+    });
+}
+
 async function notifyUser(connection, userId, title, body, link, key) {
   if (!userId) return;
   await createNotification(connection, userId, title, body, link, 'payment', {
@@ -201,12 +214,27 @@ async function paymentDetail(connection, row) {
     : [[]];
   const [payments] = row.instructionId
     ? await connection.execute(
-      `SELECT id, amount, payment_date AS paymentDate, recipient_name AS recipientName,
-          payment_reference AS paymentReference, remarks, paid_by AS paidBy, created_at AS createdAt
-         FROM petty_cash_payments WHERE instruction_id = ? ORDER BY created_at, id`,
+      `SELECT p.id, p.amount, p.payment_method AS paymentMethod, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+          p.payment_reference AS paymentReference, p.remarks, p.paid_by AS paidBy, payer.name AS paidByName,
+          p.created_at AS createdAt
+         FROM petty_cash_payments p LEFT JOIN users payer ON payer.id = p.paid_by
+        WHERE p.instruction_id = ? ORDER BY p.created_at, p.id`,
       [row.instructionId]
     )
     : [[]];
+  // Who actually paid: the Petty Cash officer(s) who disbursed, or the Finance
+  // officer who completed the bank transfer.
+  const pettyCashPaid = payments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  let paidByName = [...new Set(payments.map((payment) => payment.paidByName).filter(Boolean))].join(', ') || null;
+  if (!paidByName && row.paymentMethod === 'Bank Transfer') {
+    const [[completion]] = await connection.execute(
+      `SELECT u.name FROM payment_activity pa JOIN users u ON u.id = pa.user_id
+        WHERE pa.payment_request_id = ? AND pa.action = 'Payment completed by bank transfer'
+        ORDER BY pa.id DESC LIMIT 1`,
+      [row.id]
+    );
+    paidByName = completion?.name || null;
+  }
   const [history] = await connection.execute(
     `SELECT pa.id, pa.action, pa.comments, pa.previous_status AS previousStatus,
         pa.new_status AS newStatus, pa.destination, pa.created_at AS createdAt,
@@ -215,7 +243,11 @@ async function paymentDetail(connection, row) {
       WHERE pa.payment_request_id = ? ORDER BY pa.created_at, pa.id`,
     [row.id]
   );
-  return { ...row, items, documents, sourceDocuments, payments, history };
+  return {
+    ...row, items, documents, sourceDocuments, payments, history,
+    paidByName,
+    pettyCashPaidAmount: payments.length ? pettyCashPaid.toFixed(2) : null
+  };
 }
 
 function parseDocument(input, required = false) {
@@ -233,7 +265,9 @@ function parseDocument(input, required = false) {
 
 async function assertFinanceRequest(connection, requestId, lock = false) {
   const row = await requestById(connection, requestId, lock);
-  if (!row || row.hodDestination !== 'Finance' || !row.financeForwardedAt) {
+  // Finance handles every request forwarded to it, whether the HOD routed it to
+  // Finance directly or Procurement sent it on after HOD approval.
+  if (!row || !row.financeForwardedAt) {
     throw httpError(404, 'Finance payment request not found.');
   }
   return row;
@@ -412,11 +446,13 @@ router.post('/finance/requests/:id/decision', allowRoles(...FINANCE_ROLES), asyn
     if (!['Pending Finance Review', 'Returned for Clarification'].includes(row.status)) {
       throw httpError(409, 'This payment request has already received a Finance decision.');
     }
+    // Finance approves on the comment alone; the payment amount is entered
+    // when the payment method is chosen. An amount sent here is still kept.
     let amount = row.amount;
-    if (decision === 'Approved') {
-      const submittedAmount = text(req.body.amount, 30) || String(row.amount ?? '').trim();
+    const submittedAmount = text(req.body.amount, 30);
+    if (decision === 'Approved' && submittedAmount) {
       if (!/^\d{1,12}(\.\d{1,2})?$/.test(submittedAmount) || Number(submittedAmount) <= 0) {
-        throw httpError(400, 'Enter a positive payment amount before approving this request.');
+        throw httpError(400, 'The payment amount must be a positive amount with up to two decimal places.');
       }
       amount = Number(submittedAmount).toFixed(2);
     }
@@ -463,9 +499,16 @@ router.post('/finance/requests/:id/payment-method', allowRoles(...FINANCE_ROLES)
   if (method === 'Bank Transfer' && (!bankName || !bankTransferNumber)) {
     return res.status(400).json({ message: 'Enter the bank name and the bank transfer number.' });
   }
+  const submittedAmount = text(req.body.amount, 30);
   return transaction(res, next, async (connection) => {
     const row = await assertFinanceRequest(connection, requestId, true);
     if (row.status !== 'Finance Approved') throw httpError(409, 'Only a Finance-approved request can be assigned a payment method.');
+    // A bank transfer carries the amount Finance pays, so it is required here.
+    // Petty Cash records the amount when the officer disburses, so Finance may skip it.
+    if (method === 'Bank Transfer' || submittedAmount) {
+      const amountCents = moneyCents(submittedAmount || row.amount, 'Payment amount');
+      await connection.execute('UPDATE payment_requests SET amount = ? WHERE id = ?', [amountFromCents(amountCents), requestId]);
+    }
     if (method === 'Petty Cash') {
       await connection.execute(
         `UPDATE payment_requests SET payment_method = ?, bank_name = NULL, bank_transfer_number = NULL,
@@ -527,6 +570,8 @@ router.post('/finance/requests/:id/complete', allowRoles(...FINANCE_ROLES), asyn
       `#/hod/Payment%20Requests?request=${requestId}`, `${requestId}-bank`);
     await notifyUser(connection, row.supervisorId, 'Payment completed by bank transfer', body,
       `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, `${requestId}-bank`);
+    await notifyProcurementIfSent(connection, row, 'Request you sent to Finance was paid',
+      `${body} Amount paid: ${amountFromCents(amountCents)} ${row.currency}.`, `${requestId}-bank`);
     return { requestId, status: newStatus, amountPaid: amountFromCents(amountCents) };
   });
 });
@@ -564,7 +609,8 @@ router.post('/finance/requests/:id/forward', allowRoles(...FINANCE_ROLES), async
       [assignedTo]
     );
     if (!assignee) throw httpError(400, 'The selected Petty Cash officer is not active or authorized.');
-    const amountCents = moneyCents(row.amount, 'Payment amount');
+    // Finance may forward without an amount; Petty Cash then records the amount disbursed.
+    const amountCents = Number(row.amount) > 0 ? moneyCents(row.amount, 'Payment amount') : 0;
     const instructionReference = `PCI-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
     const [existingInstructions] = await connection.execute(
       'SELECT id, reference, status FROM petty_cash_instructions WHERE payment_request_id = ? FOR UPDATE',
@@ -617,35 +663,6 @@ router.post('/finance/requests/:id/forward', allowRoles(...FINANCE_ROLES), async
       `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, requestId);
     return { requestId, instructionId, instructionReference: effectiveReference, status: 'Pending Petty Cash Acceptance' };
   });
-});
-
-router.get('/finance/documents', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
-  try {
-    const [requests] = await pool.execute(
-      `SELECT pr.id, pr.reference, pr.original_document_ref AS originalDocumentRef,
-          pr.title, pr.status, pr.amount, pr.currency, pr.created_at AS createdAt,
-          d.name AS department, r.id AS requisitionId
-       FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
-       LEFT JOIN departments d ON d.id = pr.department_id
-       WHERE r.finance_forwarded_at IS NOT NULL
-       ORDER BY pr.created_at DESC`
-    );
-    const [purchaseOrders] = await pool.execute(
-      `SELECT po.id, po.reference, po.total AS amount, po.status, po.created_at AS createdAt,
-          s.name AS supplierName, 'Purchase Order' AS documentType
-         FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
-        ORDER BY po.created_at DESC LIMIT 200`
-    );
-    const [invoices] = await pool.execute(
-      `SELECT i.id, i.reference, i.amount, i.status, i.invoice_date AS invoiceDate,
-          i.due_date AS dueDate, po.reference AS purchaseOrderReference, s.name AS supplierName,
-          'Invoice' AS documentType
-         FROM invoices i JOIN purchase_orders po ON po.id = i.purchase_order_id
-         JOIN suppliers s ON s.id = po.supplier_id
-        ORDER BY i.created_at DESC LIMIT 200`
-    );
-    return res.json({ paymentRequests: requests, purchaseOrders, invoices });
-  } catch (error) { return next(error); }
 });
 
 async function pettyInstruction(connection, instructionId, userId, lock = false) {
@@ -709,7 +726,7 @@ async function pettyDetail(connection, row) {
     )
     : [[]];
   const [payments] = await connection.execute(
-    `SELECT p.id, p.amount, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+    `SELECT p.id, p.amount, p.payment_method AS paymentMethod, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
         p.payment_reference AS paymentReference, p.remarks, u.name AS paidByName,
         p.created_at AS createdAt
        FROM petty_cash_payments p JOIN users u ON u.id = p.paid_by
@@ -795,7 +812,7 @@ router.get('/petty-cash/instructions/:id', allowRoles(...PETTY_CASH_ROLES), asyn
 router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
   try {
     const [payments] = await pool.execute(
-      `SELECT p.id, p.amount, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+      `SELECT p.id, p.amount, p.payment_method AS paymentMethod, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
           p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
           i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
           pr.original_document_ref AS originalDocumentRef, pr.currency, d.name AS department,
@@ -976,6 +993,12 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     return res.status(400).json({ message: 'Enter a valid payment date.' });
   }
   const reference = text(req.body.paymentReference, 120) || null;
+  // How the officer handed over the cash: mobile money or in hand.
+  const PETTY_CASH_METHODS = ['MoMo', 'In hand'];
+  const paymentMethod = text(req.body.paymentMethod, 40);
+  if (!PETTY_CASH_METHODS.includes(paymentMethod)) {
+    return res.status(400).json({ message: 'Choose how the payment was made: MoMo or In hand.' });
+  }
   const recipientName = text(req.body.recipientName, 190);
   const remarks = text(req.body.remarks, 3000);
   return transaction(res, next, async (connection) => {
@@ -995,17 +1018,20 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     if (!['In Progress', 'Partially Paid'].includes(row.instructionStatus)) {
       throw httpError(409, 'Start payment before recording an actual disbursement.');
     }
-    const totalCents = moneyCents(row.amount, 'Authorized amount');
+    // An instruction forwarded without an amount is open: the officer's single
+    // disbursement fixes the amount and closes the request.
+    const openAmount = Number(row.amount || 0) <= 0;
+    const totalCents = openAmount ? amountCents : moneyCents(row.amount, 'Authorized amount');
     const alreadyPaid = Math.round(Number(row.paidAmount || 0) * 100);
     const remaining = totalCents - alreadyPaid;
-    if (amountCents > remaining) throw httpError(400, `The payment exceeds the remaining authorized amount of ${amountFromCents(remaining)} ${row.currency}.`);
+    if (!openAmount && amountCents > remaining) throw httpError(400, `The payment exceeds the remaining authorized amount of ${amountFromCents(remaining)} ${row.currency}.`);
     const paymentReference = reference || `PC-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
     const [result] = await connection.execute(
       `INSERT INTO petty_cash_payments
-        (instruction_id, payment_request_id, idempotency_key, amount, payment_date, recipient_name,
+        (instruction_id, payment_request_id, idempotency_key, amount, payment_method, payment_date, recipient_name,
          purpose, payment_reference, remarks, paid_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentDate,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentMethod, paymentDate,
         recipientName || row.recipientName, row.purpose, paymentReference, remarks || null, req.user.id]
     );
     const paymentId = Number(result.insertId);
@@ -1022,6 +1048,10 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     }
     const newPaid = alreadyPaid + amountCents;
     const isComplete = newPaid === totalCents;
+    if (openAmount) {
+      await connection.execute('UPDATE petty_cash_instructions SET amount = ? WHERE id = ?', [amountFromCents(amountCents), instructionId]);
+      await connection.execute('UPDATE payment_requests SET amount = ? WHERE id = ?', [amountFromCents(amountCents), row.paymentRequestId]);
+    }
     const status = isComplete ? 'Payment Completed' : 'Partially Paid';
     const instructionStatus = isComplete ? 'Completed' : 'Partially Paid';
     await connection.execute(
@@ -1047,7 +1077,7 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     );
     await activity(connection, row.paymentRequestId, instructionId, paymentId, req.user,
       isComplete ? 'Payment confirmed' : 'Partial payment confirmed',
-      remarks, row.instructionStatus, instructionStatus, 'Petty Cash');
+      [`Paid via ${paymentMethod}`, remarks].filter(Boolean).join('. '), row.instructionStatus, instructionStatus, 'Petty Cash');
     await writeAudit(connection, req.user.id, isComplete ? 'petty_cash_payment_completed' : 'petty_cash_partial_payment',
       'payment_request', row.paymentRequestId, {
         instructionReference: row.instructionReference,
@@ -1057,7 +1087,7 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         remaining: amountFromCents(totalCents - newPaid)
       }, { previousStatus: row.paymentStatus, newStatus: status });
     const title = isComplete ? 'Petty Cash payment confirmed' : 'Partial Petty Cash payment recorded';
-    const paidText = `${amountFromCents(amountCents)} ${row.currency}`;
+    const paidText = `${amountFromCents(amountCents)} ${row.currency} via ${paymentMethod}`;
     const body = isComplete
       ? `${req.user.name} confirmed the payment of ${paidText} for ${row.paymentReference} (${row.originalDocumentRef || row.paymentReference}) to ${recipientName || row.recipientName || 'the recipient'}. The request is now closed.`
       : `${req.user.name} recorded a partial payment of ${paidText} for ${row.paymentReference}. ${amountFromCents(totalCents - newPaid)} ${row.currency} remains.`;
@@ -1068,6 +1098,7 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         `#/requester/My%20Procurement%20Requests?request=${row.requisitionId}`, paymentId);
       await notifyUser(connection, row.supervisorId, title, body,
         `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, paymentId);
+      await notifyProcurementIfSent(connection, row, 'Request you sent to Finance was paid', body, paymentId);
     }
     return {
       payment: {

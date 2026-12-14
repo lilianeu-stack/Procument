@@ -213,24 +213,6 @@ export default function RequestDetail({
             </tbody>
           </table>
         </TableScroll> : <p className="text-xs text-black">No items recorded.</p>}
-        {isSupervisor && requisition.routingStock?.length > 0 && <div className="mt-4 border-t border-subtle pt-4">
-          <h3 className="mb-2 text-xs font-bold">Live stock availability</h3>
-          <TableScroll minWidth={440}>
-            <table className="w-full text-left text-xs">
-              <thead className="bg-white text-[10px] uppercase text-black">
-                <tr><th className="px-2 py-2">Item</th><th className="px-2 py-2">Requested</th><th className="px-2 py-2">Available</th><th className="px-2 py-2">Status</th></tr>
-              </thead>
-              <tbody className="divide-y">
-                {requisition.routingStock.map((line) => <tr key={line.requisitionItemId}>
-                  <td className="px-2 py-2 font-bold">{line.itemName}</td>
-                  <td className="px-2 py-2">{line.quantity} {line.unit}</td>
-                  <td className="px-2 py-2">{line.availableQuantity} {line.itemUnit || line.unit}</td>
-                  <td className="px-2 py-2">{line.status}</td>
-                </tr>)}
-              </tbody>
-            </table>
-          </TableScroll>
-        </div>}
       </DetailSection>
     </div>
 

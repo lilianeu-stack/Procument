@@ -7,8 +7,12 @@ import { dateLabel } from '../../utils/format.js';
 
 export default function SendForApprovalModal({ order, loadApprovers, onSend, onClose, onSent }) {
   const [users, setUsers] = useState([]);
+  const [others, setOthers] = useState([]);
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [recipientId, setRecipientId] = useState('');
+  const [otherId, setOtherId] = useState('');
+  const [otherSearch, setOtherSearch] = useState('');
+  const [otherOpen, setOtherOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [stage, setStage] = useState('compose');
   const [busy, setBusy] = useState(false);
@@ -23,6 +27,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         if (!active) return;
         const list = response.users || response.approvers || [];
         setUsers(Array.isArray(list) ? list : []);
+        setOthers(Array.isArray(response.others) ? response.others : []);
       })
       .catch((exception) => { if (active) setError(exception.message || 'Could not load eligible approvers.'); })
       .finally(() => { if (active) setLoadingUsers(false); });
@@ -30,20 +35,25 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   }, [loadApprovers]);
 
   const recipient = useMemo(
-    () => users.find((user) => String(user.id) === String(recipientId)) || null,
-    [users, recipientId]
+    () => (recipientId === 'other'
+      ? others.find((user) => String(user.id) === String(otherId))
+      : users.find((user) => String(user.id) === String(recipientId))) || null,
+    [users, others, recipientId, otherId]
   );
   const emailDelivery = result?.emailDelivery;
+  const otherMode = recipientId === 'other';
+  const visibleOthers = otherId ? others : others.filter((user) =>
+    `${user.name} ${user.email}`.toLowerCase().includes(otherSearch.trim().toLowerCase())
+  );
 
   async function confirmSend() {
     if (!recipient) { setError('Choose an authorized recipient.'); return; }
     setBusy(true);
     setError('');
     try {
-      const response = await onSend(order, {
-        recipientId: Number(recipient.id),
-        message: message.trim()
-      });
+      const response = await onSend(order, recipient.kind === 'committee'
+        ? { committeeMemberId: Number(recipient.committeeMemberId), message: message.trim() }
+        : { recipientId: Number(recipient.id), message: message.trim() });
       setResult(response);
       setStage('sent');
       onSent?.(response);
@@ -54,8 +64,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
     }
   }
 
-  return <Modal title={`Send ${order.reference || 'purchase order'} for approval`} size="lg" onClose={onClose}>
-    <div className="space-y-5">
+  const resending = order?.approval?.status === 'Pending';
+  return <Modal title={`${resending ? 'Resend' : 'Send'} ${order.reference || 'purchase order'} for approval`} size="lg" onClose={onClose}>
+    <div className="space-y-5" onClick={() => { if (otherOpen) setOtherOpen(false); }}>
       <section className="rounded-lg border border-brand bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -101,13 +112,39 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
           <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide text-black">Authorized recipient</h3>
           {loadingUsers ? <div className="flex items-center gap-2 py-6 text-xs text-black"><Loader2 size={14} className="animate-spin" />Loading registered reviewers…</div> : <>
             <label className="block text-xs font-bold">Select a registered user
-              <select value={recipientId} onChange={(event) => { setRecipientId(event.target.value); setError(''); }} className="field mt-1">
-                <option value="">Choose an authorized reviewer…</option>
+              <select value={recipientId} className="field mt-1"
+                onChange={(event) => { setRecipientId(event.target.value); setOtherId(''); setOtherSearch(''); setError(''); }}>
+                <option value="">Choose the Head of Department…</option>
                 {users.map((user) => <option key={user.id} value={user.id}>
-                  {user.name} · {user.roleLabel || roleLabel(user.role)}
+                  {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
                 </option>)}
+                <option value="other">Other (Procurement Committee member)…</option>
               </select>
             </label>
+            {otherMode && <div className="relative mt-3" onClick={(event) => event.stopPropagation()}>
+              <label className="block text-xs font-bold">Choose the Committee member
+                <input value={otherSearch} className="field mt-1"
+                  placeholder="Type to search, then pick a Committee member…"
+                  onFocus={() => setOtherOpen(true)}
+                  onChange={(event) => { setOtherSearch(event.target.value); setOtherId(''); setOtherOpen(true); setError(''); }}
+                  onKeyDown={(event) => { if (event.key === 'Escape') setOtherOpen(false); }}
+                  aria-label="Choose the Committee member" aria-expanded={otherOpen} role="combobox" />
+              </label>
+              {otherOpen && <ul role="listbox" className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-brand bg-white shadow-lg">
+                {visibleOthers.map((user) => <li key={user.id} role="option" aria-selected={String(user.id) === String(otherId)}>
+                  <button type="button" onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => { setOtherId(String(user.id)); setOtherSearch(`${user.name} · ${user.email}`); setOtherOpen(false); setError(''); }}
+                    className={`block w-full px-3 py-2 text-left text-xs hover:bg-hover ${String(user.id) === String(otherId) ? 'bg-hover font-bold' : ''}`}>
+                    <span className="block font-bold text-black">{user.name}</span>
+                    <span className="block text-black">{user.email}</span>
+                  </button>
+                </li>)}
+                {!visibleOthers.length && <li className="px-3 py-3 text-xs text-black">
+                  {others.length ? 'No Committee member matches your search.' : 'No member is registered on the Procurement Committee page yet.'}
+                </li>}
+              </ul>}
+            </div>}
+
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">
               <div className="flex items-center gap-2 font-bold text-black"><ShieldCheck size={14} />Authorized Purchase Order reviewer</div>
               <dl className="mt-3 grid gap-2 sm:grid-cols-3">
@@ -138,6 +175,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         <section className="rounded-lg border border-brand bg-white p-4 text-xs">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-black"><CheckCircle2 size={16} />Confirm before sending</h3>
           <p className="mt-2 leading-5 text-black">A secure, single-purpose approval link will be sent to the registered email address below. Sending does not approve the purchase order.</p>
+          {resending && <p className="mt-2 leading-5 font-bold text-black">This order was already sent to {order.approval.recipientName || 'an approver'}. Resending replaces that earlier link, which will stop working.</p>}
           <dl className="mt-4 grid gap-2 sm:grid-cols-2">
             <div><dt className="text-[10px] text-black">Recipient</dt><dd className="font-bold">{recipient?.name}</dd></div>
             <div><dt className="text-[10px] text-black">Role</dt><dd className="font-bold">{recipient?.roleLabel || roleLabel(recipient?.role)}</dd></div>
@@ -158,7 +196,9 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
         </div>
       </>}
 
-      <p className="flex items-center gap-2 text-[10px] text-black"><Mail size={12} />Only active Administrators and Approvers registered in the system can receive this request.</p>
+      <p className="flex items-center gap-2 text-[10px] text-black"><Mail size={12} />Choose the Head of Department (Approver) or, under Other user, a Procurement Committee member. The supplier is contacted only after approval.</p>
+
+
     </div>
   </Modal>;
 }

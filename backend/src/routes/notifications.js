@@ -39,6 +39,12 @@ router.get('/', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   try {
     const payload = req.body && typeof req.body === 'object' ? req.body : {};
+    // Transient client errors (connection problems, failed requests) are toast-only.
+    // Storing them would replay stale notices to the user long after the outage.
+    const transientTitles = new Set(['Connection problem', 'Operation failed']);
+    if (String(payload.type || '').toLowerCase() === 'error' || transientTitles.has(String(payload.title || ''))) {
+      return res.status(200).json({ notification: null, duplicate: true });
+    }
     const notice = await createNotificationRecord(pool, {
       ...payload,
       userId: req.user.id,

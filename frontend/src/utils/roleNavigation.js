@@ -31,7 +31,6 @@ const procurementIcons = {
   [PROFILE_PAGE]: UserRound,
   'Purchase orders': ShoppingCart,
   'Goods receipts': ArrowDownToLine,
-  Invoices: FileText,
   Suppliers: Truck,
   'Stock overview': Boxes,
   'Stock movements': Activity,
@@ -55,10 +54,12 @@ const ROLE_NAVIGATION = {
       [HOD_PAGES[0], LayoutDashboard],
       [HOD_PAGES[1], ClipboardList],
       [HOD_PAGES[2], Wallet],
-      [HOD_PAGES[3], MessageSquare],
-      [HOD_PAGES[4], Bell],
-      [HOD_PAGES[5], Archive],
-      [HOD_PAGES[6], UserRound]
+      [HOD_PAGES[3], ClipboardCheck],
+      [HOD_PAGES[4], MessageSquare],
+      [HOD_PAGES[5], Bell],
+      [HOD_PAGES[6], Archive],
+      [HOD_PAGES[7], UserRound]
+
     ) }
   ],
   storekeeper: [
@@ -78,15 +79,20 @@ const ROLE_NAVIGATION = {
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
       [FINANCE_PAGES[1], Wallet],
-      [FINANCE_PAGES[2], Archive],
-      [FINANCE_PAGES[3], FileText]
+      [FINANCE_PAGES[3], MessageSquare],
+      [FINANCE_PAGES[4], Bell],
+      [FINANCE_PAGES[5], Archive],
+      [FINANCE_PAGES[6], UserRound],
+      [FINANCE_PAGES[2], FileText]
     ) }
   ],
   petty_cash: [
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
       [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
-      [PETTY_CASH_PAGES[2], FileText]
+      ['Notifications', Bell],
+      [PROFILE_PAGE, UserRound],
+      ['Reports', FileText]
     ) }
   ],
   admin: [
@@ -100,9 +106,9 @@ const ROLE_NAVIGATION = {
       ['Purchase orders', ShoppingCart],
       ['Goods receipts', ArrowDownToLine],
       ['Suppliers', Truck],
-      [PROCUREMENT_PROCESSING_PAGE, ClipboardCheck],
-      ['Invoices', FileText]
+      [PROCUREMENT_PROCESSING_PAGE, ClipboardCheck]
     ) },
+
     { section: 'INVENTORY', links: links(
       ['Stock overview', Boxes],
       ['Stock movements', Activity],

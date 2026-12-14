@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Check, Info, Plus, Save, Send, Trash2
+  AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, Info, Plus, Save, Send, Trash2
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import {
@@ -28,6 +28,7 @@ import { isDraft } from '../../utils/status.js';
 const UNITS = ['unit', 'box', 'kg', 'litre', 'hour', 'day', 'set', 'piece'];
 
 const emptyItem = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit', remarks: '' });
+const itemFilled = (item) => Boolean(item.itemName.trim() || item.description.trim() || item.remarks.trim());
 
 export default function CreatePurchaseRequest({ portalApi, navigate, query = {}, user = {}, inModal = false }) {
   const [step, setStep] = useState(1);
@@ -40,6 +41,9 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   const [items, setItems] = useState([emptyItem()]);
   const [destination, setDestination] = useState('');
   const [requestType, setRequestType] = useState('');
+  // Items are optional for a Service request: the table stays folded away
+  // until the requester chooses to add items.
+  const [showItems, setShowItems] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [department, setDepartment] = useState(user.department || user.departmentName || '');
@@ -107,6 +111,30 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [portalApi, hasDraftId, draftId]);
 
+  const isService = requestType === 'SERVICE';
+  const itemsOptional = isService;
+  const itemsVisible = !itemsOptional || showItems;
+  // Blank rows are ignored on a Service request; a Goods request needs at
+  // least one named item.
+  const activeItems = itemsOptional ? (itemsVisible ? items.filter(itemFilled) : []) : items;
+
+  useEffect(() => {
+    // Switching to Service folds an untouched table away; switching back to
+    // Goods always shows it.
+    if (requestType === 'SERVICE') setShowItems(items.some(itemFilled));
+    else setShowItems(true);
+    // Only the type change should fold or unfold the table.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestType]);
+
+  function toggleItems() {
+    setShowItems((current) => {
+      if (current) return false;
+      if (!items.length) setItems([emptyItem()]);
+      return true;
+    });
+  }
+
   const locationMissing = !form.location.trim();
   const needsAdministrator = /no active supervisor|contact an administrator/i.test(error);
   const hasUnsavedChanges = Boolean(
@@ -134,8 +162,8 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     }
     if (!destination) return 'Choose where to send this request: Stock Keeper or Head of Department.';
     if (form.requiredBy && form.requiredBy < today) return 'Requested date cannot be in the past.';
-    if (!items.length) return 'Add at least one item.';
-    for (const [index, item] of items.entries()) {
+    if (!activeItems.length && !itemsOptional) return 'Add at least one item.';
+    for (const [index, item] of activeItems.entries()) {
       if (!item.itemName.trim()) return `Item ${index + 1} needs a name.`;
       if (!Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1) return `Item ${index + 1} needs a whole quantity of at least 1.`;
     }
@@ -157,7 +185,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       destination: destination || undefined,
       requestType: requestType || undefined,
       requiredBy: form.requiredBy || undefined,
-      items: items.filter((item) => item.itemName.trim()).map((item) => ({
+      items: activeItems.filter((item) => item.itemName.trim()).map((item) => ({
         ...(item.id ? { id: Number(item.id) } : {}),
         itemName: item.itemName.trim(),
         description: item.description.trim(),
@@ -174,7 +202,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     if (action === 'submit') {
       const problem = validate();
       if (problem) { setError(problem); setStep(1); return; }
-    } else if (!items.some((item) => item.itemName.trim())) {
+    } else if (!itemsOptional && !items.some((item) => item.itemName.trim())) {
       setError('Add at least one item before saving a draft.');
       setStep(1);
       return;
@@ -290,12 +318,20 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       </PageCard>
 
       <PageCard
-        title="Requested Items Table"
-        description="Item numbers follow row order. Add or remove lines; suppliers will provide prices after Procurement sends an RFQ."
-        action={<button type="button" onClick={() => setItems((current) => [...current, emptyItem()])} className={secondaryButtonClass()}>
-          <Plus size={14} />Add
-        </button>}>
-        {items.length === 0 ? <EmptyState title="No items added" description="Add at least one item to continue." /> :
+        title={itemsOptional ? 'Requested Items Table (optional)' : 'Requested Items Table'}
+        description={itemsOptional
+          ? 'A Service request can be described above without items. Open the table only if you want to list items.'
+          : 'Item numbers follow row order. Add or remove lines; suppliers will provide prices after Procurement sends an RFQ.'}
+        action={<div className="flex flex-wrap gap-2">
+          {itemsOptional && <button type="button" onClick={toggleItems} aria-expanded={itemsVisible} className={secondaryButtonClass()}>
+            {itemsVisible ? <><ChevronUp size={14} />Hide items</> : <><ChevronDown size={14} />Add items</>}
+          </button>}
+          {itemsVisible && <button type="button" onClick={() => setItems((current) => [...current, emptyItem()])} className={secondaryButtonClass()}>
+            <Plus size={14} />Add
+          </button>}
+        </div>}>
+        {!itemsVisible ? <p className="px-5 py-4 text-xs text-black">No items will be listed on this Service request. Click <strong>Add items</strong> to add some.</p> :
+        items.length === 0 ? <EmptyState title="No items added" description={itemsOptional ? 'Click Add to list an item, or hide the table.' : 'Add at least one item to continue.'} /> :
           <TableScroll minWidth={960}>
             <table className="w-full text-left text-xs">
               <thead className="bg-white text-[10px] uppercase text-black">
@@ -308,8 +344,8 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
                 {items.map((item, index) => <tr key={item.id || index} className="align-top">
                   <td className="px-3 py-4 font-bold text-black">{index + 1}</td>
                   <td className="min-w-[240px] px-3 py-3">
-                    <input required value={item.itemName} onChange={(event) => updateItem(index, 'itemName', event.target.value)}
-                      placeholder="Item description *" className="field mt-0" />
+                    <input required={!itemsOptional} value={item.itemName} onChange={(event) => updateItem(index, 'itemName', event.target.value)}
+                      placeholder={itemsOptional ? 'Item description' : 'Item description *'} className="field mt-0" />
                     <input value={item.description} onChange={(event) => updateItem(index, 'description', event.target.value)}
                       placeholder="Specification / detail" className="field mt-1.5" />
                   </td>
@@ -327,7 +363,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
                       placeholder="Remarks" className="field mt-0" />
                   </td>
                   <td className="px-3 py-3">
-                    <button type="button" disabled={items.length === 1} onClick={() => setItems((current) => current.filter((_, position) => position !== index))}
+                    <button type="button" disabled={!itemsOptional && items.length === 1} onClick={() => setItems((current) => current.filter((_, position) => position !== index))}
                       aria-label={`Remove item ${index + 1}`} className="inline-flex items-center gap-1 rounded-lg p-2 text-black hover:bg-white hover:text-black disabled:opacity-30">
                       <Trash2 size={15} /><span className="text-[10px] font-bold">Remove</span>
                     </button>
@@ -360,13 +396,14 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           <KeyValue label="Requested date">{dateLabel(form.requiredBy)}</KeyValue>
           <KeyValue label="Justification" className="sm:col-span-2">{form.justification}</KeyValue>
         </dl>
+        {activeItems.length === 0 ? <p className="px-5 pb-5 text-xs text-black">No items listed. This Service request is described by its title and justification.</p> :
         <TableScroll minWidth={640}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
               <tr>{['Item', 'Description', 'Quantity', 'Remarks'].map((heading) => <th key={heading} className="px-4 py-3 font-bold">{heading}</th>)}</tr>
             </thead>
             <tbody className="divide-y">
-              {items.map((item, index) => <tr key={item.id || index}>
+              {activeItems.map((item, index) => <tr key={item.id || index}>
                 <td className="px-4 py-3 font-bold">{item.itemName}</td>
                 <td className="px-4 py-3 text-black">{item.description || '—'}</td>
                 <td className="px-4 py-3">{item.quantity} {item.unit}</td>
@@ -374,7 +411,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
               </tr>)}
             </tbody>
           </table>
-        </TableScroll>
+        </TableScroll>}
       </PageCard>
       <ErrorState message={error} />
       <div className="flex flex-wrap justify-between gap-2">
@@ -396,7 +433,9 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     </div>}
 
     {step === 1 && <p className="mt-4 flex items-center gap-2 text-[11px] text-black">
-      <Check size={13} className="text-black" />You can save a draft with just one item; full details are required to submit.
+      <Check size={13} className="text-black" />{itemsOptional
+        ? 'Items are optional for a Service request; full details are required to submit.'
+        : 'You can save a draft with just one item; full details are required to submit.'}
     </p>}
   </>;
 }
