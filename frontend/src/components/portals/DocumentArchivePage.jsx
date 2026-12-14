@@ -10,7 +10,7 @@ import { downloadBinary, previewBinary } from '../../utils/attachments.js';
 import { dateTimeLabel } from '../../utils/format.js';
 import { rolesForUser } from '../../utils/access.js';
 import RecordDocument from '../documents/RecordDocument.jsx';
-import ArchiveDocumentForm from './ArchiveDocumentForm.jsx';
+import ArchiveDocumentForm, { archiveFormTypeForSource } from './ArchiveDocumentForm.jsx';
 import DocumentShareModal from './DocumentShareModal.jsx';
 import DocumentSharesModal from './DocumentSharesModal.jsx';
 import { EmptyState, ErrorState, LoadingState, TableScroll, secondaryButtonClass } from './PortalUi.jsx';
@@ -215,6 +215,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [sharesBox, setSharesBox] = useState(null);
   const [initialShareId, setInitialShareId] = useState(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveSeed, setArchiveSeed] = useState(null);
   const [yearDialog, setYearDialog] = useState(null);
   const [yearInput, setYearInput] = useState('');
   const [yearError, setYearError] = useState('');
@@ -342,6 +343,16 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     setSelectedDay(day);
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
+  }
+
+  function openArchiveForm(seed = null) {
+    setArchiveSeed(seed);
+    setArchiveOpen(true);
+  }
+
+  function canArchiveRow(row) {
+    return row.sourceKey !== 'archivedDocument'
+      && Boolean(archiveFormTypeForSource(row.sourceKey, row.documentType));
   }
 
   function setFilter(key, value) {
@@ -525,7 +536,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     else selectDocuments(documentRows);
   }
 
-  const archiveAction = <button type="button" onClick={() => setArchiveOpen(true)}
+  const archiveAction = <button type="button" onClick={() => openArchiveForm()}
     className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover">
     <Plus size={13} />Archive Document
   </button>;
@@ -604,7 +615,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 </button>)}
             </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => { setDetail(null); setDetailError(''); setArchiveOpen(true); }}
+              <button type="button" onClick={() => { setDetail(null); setDetailError(''); openArchiveForm(detail.document); }}
                 className={secondaryButtonClass()}>
                 <Plus size={14} />Archive Document
               </button>
@@ -685,8 +696,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     onClose={() => setShareOpen(false)} onShared={handleShared}
     onError={(message) => showFeedback('error', message)} /> : null;
 
-  const archiveNode = archiveOpen ? <ArchiveDocumentForm user={user}
-    onClose={() => setArchiveOpen(false)}
+  const archiveNode = archiveOpen ? <ArchiveDocumentForm user={user} initialDocument={archiveSeed}
+    onClose={() => { setArchiveOpen(false); setArchiveSeed(null); }}
     onSaved={(result) => {
       showFeedback('success', `Document ${result.reference || ''} was archived under ${result.documentDate || 'its document date'}.`);
       void loadYears();
@@ -921,6 +932,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                           className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
                           <Printer size={12} />Print
                         </button>
+                        {canArchiveRow(row) && <button type="button" onClick={() => openArchiveForm(row)} title="Archive this document"
+                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
+                          <FolderArchive size={12} />Archive
+                        </button>}
                       </div>
                     </td>
                   </tr>)}

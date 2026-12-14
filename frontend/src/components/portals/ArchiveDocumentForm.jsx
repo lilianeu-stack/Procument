@@ -160,18 +160,57 @@ function linkedReferenceField(type) {
   }[type] || 'relatedReference';
 }
 
-export default function ArchiveDocumentForm({ user, onClose, onSaved, onError }) {
-  const [form, setForm] = useState({
-    documentType: '',
-    title: '',
-    reference: '',
+const TYPE_BY_SOURCE = {
+  rfq: 'RFQ',
+  purchaseOrder: 'Purchase Order (PO)',
+  quotation: 'Supplier Response / Quotation',
+  pricingResponse: 'Supplier Response / Quotation',
+  committeeReview: 'Recommendation',
+  goodsReceipt: 'Goods / Supplies Delivery Document',
+  stockMovement: 'Goods / Supplies Delivery Document',
+  paymentRequest: 'Service Document',
+  pettyInstruction: 'Service Document'
+};
+
+export function archiveFormTypeForSource(sourceKey, fallbackType = '') {
+  if (sourceKey === 'archivedDocument') {
+    return DOCUMENT_TYPES.includes(fallbackType) ? fallbackType : '';
+  }
+  return TYPE_BY_SOURCE[sourceKey] || '';
+}
+
+function initialLinkedRecord(document) {
+  if (!document || document.sourceKey === 'archivedDocument') return null;
+  const recordId = Number(document.recordId);
+  if (!Number.isSafeInteger(recordId) || recordId <= 0) return null;
+  return {
+    sourceKey: document.sourceKey,
+    recordId,
+    reference: document.reference,
+    title: document.title,
+    documentType: document.documentType,
+    department: document.department,
+    createdAt: document.createdAt
+  };
+}
+
+export default function ArchiveDocumentForm({ user, initialDocument = null, onClose, onSaved, onError }) {
+  const seedType = archiveFormTypeForSource(initialDocument?.sourceKey, initialDocument?.documentType);
+  const seedLinked = initialLinkedRecord(initialDocument);
+  const seedMetadata = seedType && initialDocument?.reference
+    ? { [linkedReferenceField(seedType)]: initialDocument.reference } : {};
+  const [form, setForm] = useState(() => ({
+    documentType: seedType,
+    title: initialDocument?.title || '',
+    reference: initialDocument?.reference || '',
     description: '',
-    documentDate: TODAY,
+    documentDate: initialDocument?.createdAt
+      ? String(initialDocument.createdAt).slice(0, 10) : TODAY,
     remarks: '',
-    relatedReference: '',
-    metadata: {}
-  });
-  const [linked, setLinked] = useState(null);
+    relatedReference: initialDocument?.reference || '',
+    metadata: seedMetadata
+  }));
+  const [linked, setLinked] = useState(seedLinked);
   const [linkSearch, setLinkSearch] = useState('');
   const [linkResults, setLinkResults] = useState([]);
   const [linkLoading, setLinkLoading] = useState(false);
