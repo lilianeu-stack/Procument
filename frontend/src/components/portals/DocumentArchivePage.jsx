@@ -114,33 +114,6 @@ function MonthCard({ entry, onOpen, onSelectAll, selectBusy }) {
   </div>;
 }
 
-function DayCard({ entry, onOpen, onSelectAll, selectBusy }) {
-  return <div className="flex min-h-28 flex-col justify-between rounded-xl border border-brand bg-white transition-colors hover:bg-hover">
-    <button type="button" onClick={() => onOpen(entry.day)}
-      className="flex flex-1 flex-col justify-between p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
-      <span className="flex items-start justify-between gap-2">
-        <span>
-          <span className="block text-sm font-extrabold text-black">{dayLabel(entry)}</span>
-          <span className="mt-1 block text-[11px] text-black">
-            {entry.total} document{entry.total === 1 ? '' : 's'}
-          </span>
-        </span>
-        <CalendarDays size={18} className="shrink-0 text-black" aria-hidden="true" />
-      </span>
-      <span className="mt-4 inline-flex items-center gap-1 text-[10px] font-bold text-black">
-        Open day <ChevronRight size={12} />
-      </span>
-    </button>
-    {onSelectAll && <div className="flex items-center justify-between gap-2 border-t border-subtle px-4 py-2">
-      <button type="button" disabled={selectBusy || !entry.total} onClick={() => onSelectAll(entry)}
-        className="text-[10px] font-bold text-black hover:underline disabled:opacity-40">
-        Select All in Day
-      </button>
-      <span className="text-[10px] text-black">{entry.total}</span>
-    </div>}
-  </div>;
-}
-
 function SelectionBar({
   selected, onClear, onShare, onRemoveMonth, onRemoveYear
 }) {
@@ -191,9 +164,6 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [monthsLoading, setMonthsLoading] = useState(false);
   const [monthsError, setMonthsError] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(null);
-  const [days, setDays] = useState([]);
-  const [daysLoading, setDaysLoading] = useState(false);
-  const [daysError, setDaysError] = useState('');
   const [selectedDay, setSelectedDay] = useState(null);
   const [listing, setListing] = useState(null);
   const [listingLoading, setListingLoading] = useState(false);
@@ -274,19 +244,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   }, [selectedYear]);
 
   useEffect(() => {
-    if (!selectedYear || !selectedMonth) { setDays([]); return undefined; }
-    let active = true;
-    setDaysLoading(true);
-    setDaysError('');
-    api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days`)
-      .then((response) => { if (active) setDays(response.days || []); })
-      .catch((exception) => { if (active) setDaysError(exception.message || 'The daily archive could not be loaded.'); })
-      .finally(() => { if (active) setDaysLoading(false); });
-    return () => { active = false; };
-  }, [selectedYear, selectedMonth]);
-
-  useEffect(() => {
-    if (!selectedYear || !selectedMonth || !selectedDay) { setListing(null); return undefined; }
+    if (!selectedYear || !selectedMonth) { setListing(null); return undefined; }
     let active = true;
     const timer = window.setTimeout(() => {
       setListingLoading(true);
@@ -295,7 +253,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       for (const [key, value] of Object.entries(filters)) {
         if (value !== '' && value !== null && value !== undefined) params.set(key, String(value));
       }
-      api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents?${params}`)
+      const path = selectedDay
+        ? `/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents`
+        : `/documents/archive/years/${selectedYear}/months/${selectedMonth}/documents`;
+      api(`${path}?${params}`)
         .then((response) => { if (active) setListing(response); })
         .catch((exception) => { if (active) setListingError(exception.message || 'The documents for this day could not be loaded.'); })
         .finally(() => { if (active) setListingLoading(false); });
@@ -314,11 +275,9 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     () => months.find((entry) => entry.month === selectedMonth)?.name || MONTH_FALLBACK[selectedMonth - 1] || '',
     [months, selectedMonth]
   );
-  const selectedDayEntry = useMemo(
-    () => days.find((entry) => entry.day === selectedDay)
-      || { day: selectedDay, month: selectedMonth, year: selectedYear },
-    [days, selectedDay, selectedMonth, selectedYear]
-  );
+  const selectedDayEntry = selectedDay
+    ? { day: selectedDay, month: selectedMonth, year: selectedYear }
+    : null;
 
   function showFeedback(type, message) {
     setFeedback({ type, message });
@@ -328,6 +287,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     setSelectedYear(year);
     setSelectedMonth(null);
     setSelectedDay(null);
+    setListing(null);
+    setListingError('');
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
   }
@@ -335,12 +296,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   function openMonth(month) {
     setSelectedMonth(month);
     setSelectedDay(null);
-    setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
-    setNotice('');
-  }
-
-  function openDay(day) {
-    setSelectedDay(day);
+    setListing(null);
+    setListingError('');
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
   }
@@ -777,7 +734,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
           </div> : <EmptyState title="No months available"
             description={`No documents have been filed under ${selectedYear} yet. Months appear only when documents exist.`} />}
     </>;
-  } else if (!selectedDay) {
+  } else {
+    const archivePeriod = selectedDay ? dayLabel(selectedDayEntry) : periodLabel(selectedYear, monthName);
     content = <>
       <button type="button" onClick={() => { setSelectedMonth(null); setSelectedDay(null); }}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
@@ -785,48 +743,18 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Daily archive</p>
-          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{periodLabel(selectedYear, monthName)}</h1>
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">
+            {selectedDay ? 'Day archive' : 'Monthly archive'}
+          </p>
+          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">
+            Documents in {archivePeriod}
+          </h1>
           <p className="mt-2 text-xs leading-5 text-black">
-            Days of {periodLabel(selectedYear, monthName)} that contain documents. Empty days are not generated.
+            {listing?.total ?? 0} document{listing?.total === 1 ? '' : 's'} found for {archivePeriod}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canShare && <button type="button" disabled={bulkBusy === `month-${selectedYear}-${selectedMonth}`}
-            onClick={() => selectAllInMonth({ year: selectedYear, month: selectedMonth, name: monthName })}
-            className={secondaryButtonClass('disabled:opacity-40')}>
-            Select All in Month
-          </button>}
-          {sharedActions}
-        </div>
-      </header>
-      {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</p>}
-      {selectionNode}
-      {daysLoading ? <LoadingState label="Loading daily archive…" />
-        : daysError ? <ErrorState message={daysError} onRetry={() => setSelectedMonth(selectedMonth)} />
-          : days.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-            {days.map((entry) => <DayCard key={entry.day} entry={entry} onOpen={openDay}
-              onSelectAll={canShare ? selectAllInDay : undefined}
-              selectBusy={bulkBusy === `day-${entry.year}-${entry.month}-${entry.day}`} />)}
-          </div> : <EmptyState title="No days available"
-            description={`No documents have been filed under ${periodLabel(selectedYear, monthName)}. Days appear only when documents exist.`} />}
-    </>;
-  } else {
-    content = <>
-      <button type="button" onClick={() => setSelectedDay(null)}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-        <ArrowLeft size={14} />All days of {periodLabel(selectedYear, monthName)}
-      </button>
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Day archive</p>
-          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{dayLabel(selectedDayEntry)}</h1>
-          <p className="mt-2 text-xs leading-5 text-black">
-            {listing?.total ?? 0} document{listing?.total === 1 ? '' : 's'} created on {dayLabel(selectedDayEntry)}.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {canShare && <button type="button" disabled={bulkBusy === `day-${selectedYear}-${selectedMonth}-${selectedDay}`}
+          {canShare && selectedDay && <button type="button" disabled={bulkBusy === `day-${selectedYear}-${selectedMonth}-${selectedDay}`}
             onClick={() => selectAllInDay(selectedDayEntry)}
             className={secondaryButtonClass('disabled:opacity-40')}>
             Select All in Day
@@ -877,11 +805,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
         </label>
       </div>
 
-      {listingLoading && !documentRows.length ? <LoadingState label="Loading documents for this day…" />
+      {listingLoading && !documentRows.length ? <LoadingState label={`Loading documents for ${archivePeriod}…`} />
         : listingError ? <ErrorState message={listingError} onRetry={() => setFilters((current) => ({ ...current }))} />
           : <section className="overflow-hidden border border-brand bg-white">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle px-4 py-3">
-              <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">Documents created on {dayLabel(selectedDayEntry)}</h2>
+              <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">Documents in {archivePeriod}</h2>
               <span className="text-[10px] font-bold text-black">{listing?.total ?? 0} result{listing?.total === 1 ? '' : 's'}</span>
             </div>
             {documentRows.length ? <TableScroll minWidth={canShare ? 1180 : 1120}>
@@ -920,8 +848,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                     <td className="px-3 py-3">{row.createdBy || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-3">{dateTimeLabel(row.createdAt)}</td>
                     <td className="px-3 py-3">{row.status || '—'}</td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap gap-1.5">
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <div className="flex flex-nowrap gap-1.5">
                         <button type="button" onClick={() => openDetail(row, 'document')} title="View Document"
                           className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
                           <Eye size={12} />View
@@ -949,7 +877,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 </tbody>
               </table>
             </TableScroll> : <EmptyState title="No documents available"
-              description={`No documents were created on ${dayLabel(selectedDayEntry)}${filters.search || filters.category || filters.department || filters.createdBy || filters.status ? ' matching these filters' : ''}.`} />}
+              description={`No documents were found for ${archivePeriod}${filters.search || filters.category || filters.department || filters.createdBy || filters.status ? ' matching these filters' : ''}.`} />}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-4 py-3">
               <span className="text-[10px] text-black">
                 Page {listing?.page || 1} of {totalPages}

@@ -140,6 +140,20 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-audit-log-permission-v2')"
       );
     }
+    const [[auditorNotificationPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-auditor-notification-permission-v1'"
+    );
+    if (!auditorNotificationPermissionSeed) {
+      await connection.execute(
+        `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+         SELECT r.id, p.id FROM roles r
+         JOIN permissions p ON p.action_slug = 'read_notifications'
+         WHERE r.slug = 'auditor'`
+      );
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-auditor-notification-permission-v1')"
+      );
+    }
     const [[pettyCashPermissionSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-petty-cash-permissions-v1'"
     );

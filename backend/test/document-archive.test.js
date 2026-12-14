@@ -6,7 +6,8 @@ import {
   ARCHIVE_REQUIRED_METADATA, prepareArchivedDocument,
   archiveDays, archiveSelection, archivedDocumentAttachment, createArchiveYear,
   createArchivedDocument, createDocumentShare, deleteArchiveYear, documentShareDetail,
-  listDocumentShares, resolveArchiveDocuments, searchLinkableDocuments, shareRecipients
+  listDocumentShares, resolveArchiveDocuments, searchLinkableDocuments, shareRecipients,
+  visibleArchiveSources
 } from '../src/services/document-archive.js';
 import { permissionsForApiRequest } from '../src/lib/route-permissions.js';
 import { permissions } from '../src/seeds/permissions.js';
@@ -50,6 +51,20 @@ test('Document Archive is an independent permission, not an automatic Finance gr
   assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
   assert.ok(permissionsForApiRequest('POST', '/documents/archive/shares'));
   assert.equal(permissionsForApiRequest('GET', '/unrelated'), null);
+});
+
+test('Auditors with the archive permission can see all archive sources', () => {
+  const auditor = {
+    role: 'auditor',
+    roles: ['auditor'],
+    permissions: [{ action: 'read', subject: 'DocumentArchive', ownUserOnly: false }]
+  };
+  assert.equal(visibleArchiveSources(auditor).length, SOURCES.length);
+  assert.deepEqual(visibleArchiveSources({ ...auditor, permissions: [] }), []);
+  assert.deepEqual(visibleArchiveSources({
+    ...auditor,
+    permissions: [{ action: 'read', subject: 'DocumentArchive', ownUserOnly: true }]
+  }), []);
 });
 
 test('archive year registry stores only years; months and days stay document-derived', () => {
