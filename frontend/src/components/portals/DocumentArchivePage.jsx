@@ -903,7 +903,14 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                         onChange={() => toggleDocument(row)}
                         aria-label={`Select Document ${row.reference || row.recordId}`} />
                     </td>}
-                    <td className="px-3 py-3 font-bold text-black">{row.reference || '—'}</td>
+                    <td className="px-3 py-3 font-bold text-black">
+                      {canArchiveRow(row)
+                        ? <button type="button" onClick={() => openArchiveForm(row)} className="text-left hover:underline"
+                            title="Open the Archive Document form for this record">
+                            {row.reference || '—'}
+                          </button>
+                        : row.reference || '—'}
+                    </td>
                     <td className="max-w-[280px] px-3 py-3">
                       <span className="font-semibold text-black">{row.title || '—'}</span>
                       {row.summary && <span className="mt-1 block truncate text-[10px] text-black" title={row.summary}>{row.summary}</span>}
