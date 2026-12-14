@@ -42,6 +42,11 @@ test('Purchase orders lists every order in one table with status tabs instead of
   // feed the Create PO form.
   assert.doesNotMatch(purchaseOrders, /Recommended suppliers<\/h3>|RecommendedSupplierDetail|recommendationDetail/);
   assert.match(purchaseOrders, /optgroup label="Procurement recommendations"/);
+  // Only recommendations accepted by at least half of the committee (the
+  // backend flags them ready) are offered, with the tally in the label.
+  assert.match(purchaseOrders, /\.filter\(\(entry\) => entry\.readyForPurchaseOrder !== false\)/);
+  assert.match(purchaseOrders, /Recommended: \{rfq\.selectedSupplier\}\{committeeTallyLabel\(rfq\.__recommendation\)\}/);
+  assert.match(purchaseOrders, /Committee: \$\{Number\(recommendation\.committeeAccepted \|\| 0\)\} of \$\{total\} accepted/);
   assert.match(purchaseOrders, /\['Pending approval', \['Pending approval'\]\],\s*\['Approved', \['Approved', 'Partially received'\]\],\s*\['Completed', \['Received'\]\],\s*\['Rejected', \['Rejected'\]\]/);
   assert.match(purchaseOrders, /<select value=\{statusTab\} onChange=\{\(event\) => setStatusTab\(event\.target\.value\)\}/);
   assert.doesNotMatch(purchaseOrders, /role="tablist"/);
@@ -68,7 +73,8 @@ test('official purchase order follows the supplied template and requires image s
   assert.match(documentSource, /Sincerely Yours,/);
   assert.match(documentSource, /SignatureLine/);
   assert.match(documentSource, /order\.preparedSignature/);
-  assert.doesNotMatch(documentSource, /Approved By:|order\.approvedSignature/);
+  // Approved by only appears once the approver has signed the order.
+  assert.match(documentSource, /\{order\.approvedSignature\s*\? <SignatureLine label="Approved By:" name=\{order\.approvedBy\}/);
   assert.doesNotMatch(purchaseOrders, /SignatureUpload|Official signatures|Approval request ·|Revoke link/);
   assert.doesNotMatch(purchaseOrders, /<Pencil size=\{1[24]\} \/>Edit|'Type', 'Items'/);
   assert.match(purchaseOrders, /signature saved on your Profile page/);
@@ -485,7 +491,8 @@ test('Supervisor details provide stock visibility without approval or rejection 
   const itemsStart = detail.indexOf('<DetailSection title={`Items');
   const itemsEnd = detail.indexOf('</DetailSection>', itemsStart);
   const itemsSection = detail.slice(itemsStart, itemsEnd);
-  assert.match(itemsSection, /Live stock availability/);
+  // The items card lists the requested items only; no live stock table is shown.
+  assert.doesNotMatch(itemsSection, /Live stock availability/);
   assert.doesNotMatch(itemsSection, /Approved by|SignatureUpload/);
   assert.match(detail, /Supervisor routing only/);
   assert.doesNotMatch(detail, /Approve request|Reject request|approvalSignature/);
@@ -501,7 +508,7 @@ test('Supervisor routing allows only Stock Keeper or HOD, while Procurement requ
   assert.match(detail, /Supervisor routing/);
   assert.match(detail, /Send to Head of Department/);
   assert.match(detail, /Send to Stock Keeper/);
-  assert.match(detail, /Live stock availability/);
+  assert.doesNotMatch(detail, /Live stock availability/);
   assert.doesNotMatch(detail, /Send to Procurement/);
   assert.match(detail, /Selected Destination/);
   assert.match(detail, /portalApi\.routeRequest\(requisition\.id, \{ destination, comments: routingComments\.trim\(\) \}\)/);
@@ -681,18 +688,9 @@ test('public response forms show a single submitted response instead of an edita
   assert.match(requestPage, /request\.senderSignature/);
 });
 
-test('Procurement can resend a working response link for an already-sent form', () => {
+test('the Procurement document view no longer offers response links', () => {
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
-  const app = source('../src/App.jsx');
-
-  assert.match(documentView, /<Link2 size=\{14\} \/>Response links/);
-  assert.match(documentView, /<Modal title="Response links"/);
-  assert.match(documentView, /portalApi\.resendRequisitionForm\(id, threadId\)/);
-  assert.match(documentView, /const forms = await portalApi\.getRequisitionForms\(id\)/);
-  assert.match(documentView, /form\.responseUrl/);
-  assert.match(documentView, /opens the requested items and response form on any phone, tablet or computer/);
-  assert.match(app, /getRequisitionForms: \(id\) => api\(`\/email\/requisitions\/\$\{id\}\/forms`\)/);
-  assert.match(app, /resendRequisitionForm: \(id, threadId\) => mutate\(`\/email\/requisitions\/\$\{id\}\/forms\/\$\{threadId\}\/resend`, \{\}\)/);
+  assert.doesNotMatch(documentView, /Response links|openLinksModal|resendRequisitionForm|getRequisitionForms/);
 });
 
 test('forwarded request can send requested items to another user', () => {
@@ -708,7 +706,8 @@ test('forwarded request can send requested items to another user', () => {
   assert.match(documentView, /<Send size=\{14\} \/>Send to Finance/);
   assert.match(documentView, /<Modal title="Send request to Finance"/);
   assert.match(documentView, /portalApi\.sendReceivedRequestToFinance\(id, \{/);
-  assert.match(documentView, /amount: financeAmount\.trim\(\)/);
+  // Procurement no longer enters an amount; Finance fixes it with the payment method.
+  assert.doesNotMatch(documentView, /financeAmount|Amount to pay/);
   assert.match(documentView, /comments: financeComment\.trim\(\)/);
   assert.match(documentView, /\{busy \? 'Sending…' : 'Send to Finance'\}/);
   assert.doesNotMatch(documentView, /Peticash|sendRequisitionEmail|SignatureUpload/);
@@ -716,12 +715,11 @@ test('forwarded request can send requested items to another user', () => {
   const modalStart = documentView.indexOf('<Modal title="Send request to Finance"');
   const modal = documentView.slice(modalStart, documentView.indexOf('</Modal>', modalStart));
   const itemsAt = modal.indexOf('<Section title={`Requested items');
-  const amountAt = modal.indexOf('Amount to pay (RWF)');
   const commentAt = modal.indexOf('Comment to Finance (optional)');
-  assert.ok(itemsAt > -1 && amountAt > itemsAt && commentAt > amountAt,
-    'amount and comment must appear below the requested items table');
+  assert.ok(itemsAt > -1 && commentAt > itemsAt,
+    'the comment must appear below the requested items table');
 
-  assert.match(documentView, /<Link2 size=\{14\} \/>Response links/);
+  assert.doesNotMatch(documentView, /Response links/);
   assert.match(app, /sendReceivedRequestToFinance: \(id, payload\) => post\(`\/procurement\/received-requests\/\$\{id\}\/send-to-finance`, payload\)/);
   assert.match(api, /router\.post\('\/procurement\/received-requests\/:id\/send-to-finance', allowRoles\(\.\.\.procurementRoles\)/);
   assert.match(api, /'Procurement sent a request to Finance'/);
@@ -734,7 +732,7 @@ test('completed requests disable procurement processing and sending to Finance',
   const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
 
   assert.match(documentView, /import \{ normalizeStatus \} from '\.\.\/\.\.\/utils\/status\.js'/);
-  assert.match(documentView, /const requestCompleted = normalizeStatus\(request\?\.status\) === 'Completed'/);
+  assert.match(documentView, /const requestCompleted = \['Completed', 'Payment Completed'\]\.includes\(normalizeStatus\(request\?\.status\)\)/);
   assert.match(documentView, /function continueProcessing\(\) \{\s*if \(requestCompleted\) return;/);
   assert.match(documentView, /function openSendModal\(\) \{\s*if \(requestCompleted\) return;/);
   assert.match(documentView, /async function sendToFinance\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);

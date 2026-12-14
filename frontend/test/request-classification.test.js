@@ -14,6 +14,19 @@ test('the Supervisor request form requires an intentional Goods or Service selec
   assert.match(form, /Service requests must be sent to the Head of Department/);
 });
 
+test('a Service request keeps its items table optional behind a fold-away toggle', () => {
+  const form = source('../src/components/portals/CreatePurchaseRequest.jsx');
+  const portal = source('../../backend/src/routes/portal.js');
+  assert.match(form, /const itemsOptional = isService;/);
+  assert.match(form, /<ChevronUp size=\{14\} \/>Hide items/);
+  assert.match(form, /<ChevronDown size=\{14\} \/>Add items/);
+  assert.match(form, /if \(!activeItems\.length && !itemsOptional\) return 'Add at least one item\.';/);
+  assert.match(form, /items: activeItems\.filter/);
+  // The backend accepts an empty item list only for Service requests.
+  assert.match(portal, /parseItems\(req\.body\.items, \{ allowEmpty: requestType === 'SERVICE' \}\)/);
+  assert.match(portal, /if \(!items\.length && normalizeRequestType\(requisition\.requestType\) !== 'SERVICE'\)/);
+});
+
 test('request type labels map to the mandatory approval destinations', () => {
   const util = source('../src/utils/requestType.js');
   assert.match(util, /value: 'GOODS'/);

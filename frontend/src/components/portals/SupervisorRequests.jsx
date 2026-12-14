@@ -1,5 +1,6 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, MessageSquare } from 'lucide-react';
+import { MessageSquare } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
@@ -167,7 +168,7 @@ export default function SupervisorRequests({ portalApi, query = {}, navigate, in
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <div className="flex items-center gap-3">
-                      <TextLink onClick={() => openRequest(request.id)}><span className="inline-flex items-center gap-1"><Eye size={13} />View</span></TextLink>
+                      <ViewButton onClick={() => openRequest(request.id)} />
                       <button type="button" title="Message Requester"
                         onClick={() => navigate('Department Messages', { userId: request.requesterId, request: request.id })}
                         className="text-black hover:text-black"><MessageSquare size={14} /></button>

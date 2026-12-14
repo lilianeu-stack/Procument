@@ -263,6 +263,22 @@ function tableHead({ priced = true } = {}) {
 }
 
 // "Supplier name (Company)" when the recommended supplier belongs to a company.
+// Counts, per RFQ, how many committee members received the review and how many
+// of them accepted Procurement's recommendation (latest decision per link).
+export async function committeeTally(executor, rfqId) {
+  const [[tally]] = await executor.execute(
+    `SELECT COUNT(*) AS total,
+        COALESCE(SUM((SELECT d.decision FROM rfq_committee_decisions d
+          WHERE d.review_id = r.id ORDER BY d.id DESC LIMIT 1) = 'Accepted'), 0) AS accepted
+       FROM rfq_committee_reviews r
+      WHERE r.rfq_id = ?`,
+    [rfqId]
+  );
+  const total = Number(tally?.total || 0);
+  const accepted = Number(tally?.accepted || 0);
+  return { total, accepted, approved: total > 0 && accepted >= Math.ceil(total / 2) };
+}
+
 export function recommendationLabel(recommendation) {
   if (!recommendation) return '';
   const name = recommendation.supplierName || 'Supplier';

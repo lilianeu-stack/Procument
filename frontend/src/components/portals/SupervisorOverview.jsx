@@ -13,13 +13,15 @@ import { dateLabel } from '../../utils/format.js';
 import { canAccessPage } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
-function useDepartmentExtras(portalApi, includeRequests = true) {
+function useDepartmentExtras(portalApi, includeRequests = true, includeStock = true) {
   const [state, setState] = useState({ requests: [], stock: [], requesters: [], loading: true, error: '' });
   useEffect(() => {
     let active = true;
     Promise.all([
       includeRequests ? portalApi.getSupervisorRequests({ page: 1, limit: 6, status: '' }) : Promise.resolve({ requisitions: [] }),
-      portalApi.getStock({}),
+      // Stock needs the Inventory permission; without it skip the request rather
+      // than surface a 403 on every dashboard load.
+      includeStock ? portalApi.getStock({}) : Promise.resolve({ items: [] }),
       portalApi.getRequesters()
     ]).then(([requests, stock, requesters]) => {
       if (!active) return;
@@ -34,17 +36,17 @@ function useDepartmentExtras(portalApi, includeRequests = true) {
       setState({ requests: [], stock: [], requesters: [], loading: false, error: exception.message || 'Department data could not be loaded.' });
     });
     return () => { active = false; };
-  }, [portalApi, includeRequests]);
+  }, [portalApi, includeRequests, includeStock]);
   return state;
 }
 
 export default function SupervisorOverview({ mode = 'overview', summary, portalApi, navigate, user = null }) {
   const department = summary?.department || {};
   const stats = summary?.stats || {};
-  const extras = useDepartmentExtras(portalApi, mode === 'overview');
   // Links are offered only when the user's effective permissions open the
   // destination page. Without a session user every link is shown.
   const mayOpen = (page) => !user || canAccessPage(user, page);
+  const extras = useDepartmentExtras(portalApi, mode === 'overview', mayOpen('Stock Overview'));
 
   const cards = [
     { label: 'Department users', value: stats.requesters ?? department.requesterCount ?? '—', note: 'Active in your Department', icon: UsersRound, tone: 'emerald', page: 'Department Users' },

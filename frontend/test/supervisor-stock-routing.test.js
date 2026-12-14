@@ -23,8 +23,8 @@ test('Send to Stock Keeper is never blocked by stock availability or catalogue m
   assert.doesNotMatch(detail, /disabled=\{busy \|\| !canSendToStockKeeper\}/);
   assert.match(detail, /disabled=\{busy\}\s*\n\s*onClick=\{\(\) => setConfirmForwardDestination\('Stock Keeper'\)\}/);
   assert.match(detail, /Send every request to the Stock Keeper for physical stock verification/);
-  assert.match(detail, /Live stock availability/);
-  assert.match(detail, /line\.availableQuantity\} \{line\.itemUnit \|\| line\.unit\}/);
+  // Supervisors rely on the Stock Keeper's verification; no live stock table is shown.
+  assert.doesNotMatch(detail, /Live stock availability/);
 });
 
 test('the routing confirmation waits for the committed API result and relies on global feedback', () => {

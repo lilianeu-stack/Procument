@@ -1,3 +1,4 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, Eye, FileText, PackagePlus, Plus, RefreshCw, Search, Trash2, Truck } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
@@ -224,7 +225,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
                 <td className="px-3 py-3">{(delivery.items || []).map((line) => `${line.itemName}: ${number(line.outstandingQuantity)} ${line.unit} outstanding`).join(' · ') || '—'}</td>
                 <td className="px-3 py-3"><PortalBadge tone={delivery.status === 'Approved' ? 'blue' : 'amber'}>{delivery.status}</PortalBadge></td>
                 <td className="px-3 py-3"><div className="flex flex-wrap gap-1.5">
-                  <button type="button" className={secondaryButtonClass()} onClick={() => openDetail(delivery.id)}><FileText size={13} />View</button>
+                  <ViewButton onClick={() => openDetail(delivery.id)} />
                   <button type="button" className={primaryButtonClass()} onClick={() => openReceipt(delivery, true)}><CheckCircle2 size={13} />Receive All Items</button>
                   <button type="button" className={secondaryButtonClass()} onClick={() => openReceipt(delivery, false)}><PackagePlus size={13} />Receive Individual</button>
                 </div></td>

@@ -1,6 +1,7 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, CalendarDays, ChevronRight, Download, Eye, FileSearch,
+  ArrowLeft, CalendarDays, ChevronRight, Download, FileSearch,
   FolderArchive, Inbox, Plus, Printer, Search, Send, Share2, Trash2, X
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
@@ -904,10 +905,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                     <td className="px-3 py-3">{row.status || '—'}</td>
                     <td className="px-3 py-3">
                       <div className="flex flex-wrap gap-1.5">
-                        <button type="button" onClick={() => openDetail(row, 'document')} title="View Document"
-                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-                          <Eye size={12} />View
-                        </button>
+                        <ViewButton onClick={() => openDetail(row, 'document')} title="View Document" />
                         <button type="button" onClick={() => openDetail(row, 'details')} title="View Details"
                           className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
                           <FileSearch size={12} />Details

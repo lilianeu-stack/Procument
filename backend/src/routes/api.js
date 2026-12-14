@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pool from '../config/db.js';
 import { allowRoles, apiError, authenticate, enforceApiPermission } from '../middleware/auth.js';
-import { createNotification, writeAudit } from '../lib/events.js';
+import { createNotification, notifyRoles, writeAudit } from '../lib/events.js';
 import {
   UNREAD_NOTIFICATION_SQL, VALID_NOTIFICATION_SQL, countUnreadEmails,
   markNotificationRead, markNotificationsRead
@@ -761,7 +761,7 @@ router.post('/requisitions', allowRoles('requestor', 'supervisor'), async (req, 
       );
     }
     await writeAudit(connection, req.user.id, 'submitted', 'requisition', result.insertId, { reference });
-    await createNotification(connection, null, 'Purchase requisition submitted', `${reference} is waiting for approval.`, '/approvals');
+    await notifyRoles(connection, ['admin', 'approver'], 'Purchase requisition submitted', `${reference} is waiting for approval.`, '/approvals');
     await connection.commit();
     return res.status(201).json({ message: 'Requisition submitted for approval.', reference, id: result.insertId });
   } catch (error) {

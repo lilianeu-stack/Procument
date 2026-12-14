@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
-import { createNotification, writeAudit } from '../lib/events.js';
+import { createNotification, notifyRoles, writeAudit } from '../lib/events.js';
 import { READ_NOTIFICATION_SQL, VALID_NOTIFICATION_SQL, markNotificationRead } from '../lib/notification-reads.js';
 import { allowRoles } from '../middleware/auth.js';
 import {
@@ -9,6 +9,8 @@ import {
 } from '../utils/dates.js';
 import { PROCUREMENT_READY_STATUSES, REQUISITION_STATUS } from '../utils/requisition-status.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
+import { committeeTally } from '../services/committee-review.js';
+import { buildPurchaseOrder, loadAwardedRfq } from '../services/purchase-order-builder.js';
 import { createRfqEmailDeliveries, listRfqDeliveries, sendRfqDeliveries } from '../services/rfq-email.js';
 import {
   buildGoodReceivedNoteEmail, buildPurchaseOrderDecisionEmail,
@@ -181,7 +183,9 @@ export async function loadPurchaseOrder(executor, id) {
       s.name AS supplier, r.reference AS requisition, r.id AS requisitionId,
       ${REQUISITION_DISPLAY_SQL},
       f.reference AS rfq, f.id AS rfqId,
-      creator.name AS preparedBy, reviewer.name AS approvedBy
+      creator.name AS preparedBy,
+      COALESCE(reviewer.name, (SELECT ar.recipient_name FROM purchase_order_approval_requests ar
+          WHERE ar.purchase_order_id = p.id AND ar.status = 'Approved' ORDER BY ar.id DESC LIMIT 1)) AS approvedBy
      FROM purchase_orders p
      JOIN suppliers s ON s.id = p.supplier_id
      JOIN rfqs f ON f.id = p.rfq_id
@@ -830,7 +834,7 @@ router.post('/rfqs', allowRoles(...procurement), async (req, res, next) => {
         supplierIds
       });
       nextStatus = await markRequisitionInProcurement(connection, requisition, req.user.id, rfqReference);
-      await createNotification(connection, null, 'New request for quotation',
+      await notifyRoles(connection, ['admin', 'procurement'], 'New request for quotation',
         `${rfqReference} was issued to ${supplierIds.length} suppliers.`, `/rfqs/${result.insertId}`);
     }
     await writeAudit(
@@ -1053,7 +1057,7 @@ router.post('/rfqs/:id/send', allowRoles(...procurement), async (req, res, next)
       [senderName || null, senderSignature, rfq.id]
     );
     const nextStatus = await markRequisitionInProcurement(connection, requisition, req.user.id, rfq.reference);
-    await createNotification(connection, null, 'New request for quotation',
+    await notifyRoles(connection, ['admin', 'procurement'], 'New request for quotation',
       `${rfq.reference} was issued to ${suppliers.length} suppliers.`, `/rfqs/${rfq.id}`);
     await writeAudit(connection, req.user.id, 'sent', 'rfq', rfq.id,
       { reference: rfq.reference, supplierCount: suppliers.length },
@@ -1175,7 +1179,7 @@ router.post('/rfqs/:id/award', allowRoles(...committee), async (req, res, next) 
       connection, req.user.id, 'awarded', 'rfq', req.params.id,
       { quotationId }, { previousStatus: 'Evaluating', newStatus: 'Awarded' }
     );
-    await createNotification(connection, null, 'Quotation evaluation complete', `${quote.reference} has a recommended supplier and is ready for purchase order creation.`, `/rfqs/${req.params.id}`);
+    await notifyRoles(connection, ['admin', 'procurement'], 'Quotation evaluation complete', `${quote.reference} has a recommended supplier and is ready for purchase order creation.`, `/rfqs/${req.params.id}`);
     return { body: { message: 'Supplier selected. Procurement can now prepare the purchase order.' } };
   }, res, next);
 });
@@ -1277,126 +1281,47 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
       if (!recommendation) {
         throw httpError(409, 'That supplier is not Procurement’s recommendation for this RFQ.');
       }
-    }
-    const [[rfq]] = supplierId !== null
-      ? await connection.execute(
-        `SELECT f.id, f.reference, f.requisition_id, q.id AS selected_quotation_id,
-          q.supplier_id, q.amount,
-          s.name AS supplier_name, s.contact_name AS supplier_contact_name,
-          s.phone AS supplier_phone, s.email AS supplier_email, s.address AS supplier_address
-         FROM rfqs f
-         JOIN quotations q ON q.rfq_id = f.id AND q.supplier_id = ?
-         JOIN suppliers s ON s.id = q.supplier_id
-        WHERE f.id = ?
-        ORDER BY q.id DESC LIMIT 1 FOR UPDATE`,
-        [supplierId, rfqId]
-      )
-      : await connection.execute(
-        `SELECT f.id, f.reference, f.requisition_id, f.selected_quotation_id,
-          q.supplier_id, q.amount,
-          s.name AS supplier_name, s.contact_name AS supplier_contact_name,
-          s.phone AS supplier_phone, s.email AS supplier_email, s.address AS supplier_address
-         FROM rfqs f
-         JOIN quotations q ON q.id = f.selected_quotation_id
-         JOIN suppliers s ON s.id = q.supplier_id
-        WHERE f.id = ? AND f.status = 'Awarded' FOR UPDATE`,
-        [rfqId]
+      // The recommendation only becomes a purchase order once at least half
+      // of the committee members have accepted it (or the RFQ was awarded).
+      const [[awardedToSupplier]] = await connection.execute(
+        `SELECT f.id FROM rfqs f
+           JOIN quotations q ON q.id = f.selected_quotation_id
+          WHERE f.id = ? AND f.status = 'Awarded' AND q.supplier_id = ? LIMIT 1`,
+        [rfqId, supplierId]
       );
+      if (!awardedToSupplier) {
+        const tally = await committeeTally(connection, rfqId);
+        if (!tally.approved) {
+          throw httpError(409, `The Procurement Committee has not yet accepted this recommendation (${tally.accepted} of ${tally.total} accepted).`);
+        }
+      }
+    }
+    const rfq = await loadAwardedRfq(connection, rfqId, supplierId);
     if (!rfq) {
       throw httpError(409, supplierId !== null
         ? 'The recommended supplier has no quotation for this RFQ.'
         : 'Only an awarded RFQ can be converted to a purchase order.');
     }
-    const [[existing]] = await connection.execute('SELECT id FROM purchase_orders WHERE rfq_id = ?', [rfqId]);
-    if (existing) throw httpError(409, 'A purchase order already exists for this RFQ.');
     if (supplierId !== null) {
       await connection.execute(
         "UPDATE rfqs SET selected_quotation_id = ?, status = 'Awarded' WHERE id = ?",
         [rfq.selected_quotation_id, rfqId]
       );
     }
-
-    const [requestItems] = await connection.execute(
-      'SELECT id FROM requisition_items WHERE requisition_id = ? ORDER BY id',
-      [rfq.requisition_id]
-    );
-    if (!requestItems.length) {
-      throw httpError(409, 'The requisition has no items to put on the purchase order.');
-    }
-    const [quotationLines] = await connection.execute(
-      `SELECT qi.requisition_item_id AS requisitionItemId, qi.item_name AS itemName,
-          qi.description, qi.quantity, qi.unit, qi.unit_price AS unitPrice,
-          qi.line_total AS lineTotal
-       FROM quotation_items qi
-       JOIN requisition_items ri ON ri.id = qi.requisition_item_id
-       WHERE qi.quotation_id = ? AND ri.requisition_id = ?
-       ORDER BY ri.id`,
-      [rfq.selected_quotation_id, rfq.requisition_id]
-    );
-    if (quotationLines.length !== requestItems.length ||
-        quotationLines.some((line, index) => Number(line.requisitionItemId) !== Number(requestItems[index].id))) {
-      throw httpError(409, 'The selected supplier quotation must include itemized prices for every requested item.');
-    }
-    const lines = quotationLines.map((line) => ({
-      itemName: line.itemName,
-      description: line.description,
-      quantity: Number(line.quantity),
-      unit: line.unit || 'unit',
-      unitPrice: Number(line.unitPrice),
-      lineTotal: roundMoney(line.lineTotal)
-    }));
-    const subtotal = roundMoney(lines.reduce((sum, line) => sum + line.lineTotal, 0));
-    if (subtotal <= 0 || subtotal !== roundMoney(rfq.amount)) {
-      throw httpError(409, 'The selected supplier quotation total does not match its itemized prices.');
-    }
-    const settings = await getSettings();
-    const totals = calculatePurchaseTotals(lines, configuredVatRate(settings));
-    const supplierContact = text([
-      rfq.supplier_contact_name, rfq.supplier_phone, rfq.supplier_email
-    ].filter(Boolean).join(' / '), 150) || null;
-    const supplierAddress = text(rfq.supplier_address, 255) || null;
-    const poReference = reference(settings.purchase_order_prefix || 'PO');
-
-    const [result] = await connection.execute(
-      `INSERT INTO purchase_orders
-       (reference, rfq_id, quotation_id, supplier_id, type, supplier_contact, supplier_address,
-        prepared_signature, approved_signature, subtotal, vat_rate, vat_amount, amount_in_words,
-        total, delivery_date, supplier_pricing_status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Required', ?)`,
-      [poReference, rfqId, rfq.selected_quotation_id, rfq.supplier_id, type,
-        supplierContact, supplierAddress, preparedSignature, approvedSignature, totals.subtotal, totals.vatRate,
-        totals.vatAmount, totals.amountInWords, totals.total, deliveryDate, req.user.id]
-    );
-    for (const line of lines) {
-      await connection.execute(
-        `INSERT INTO purchase_order_items
-          (purchase_order_id, item_name, description, quantity, unit, unit_price, line_total)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [result.insertId, line.itemName, line.description || null, line.quantity,
-          line.unit, line.unitPrice, line.lineTotal]
-      );
-    }
-    await writeAudit(
-      connection, req.user.id, 'created', 'purchase_order', result.insertId,
-      { reference: poReference, type, supplier: rfq.supplier_name, subtotal: totals.subtotal, vatAmount: totals.vatAmount, total: totals.total },
-      { newStatus: 'Pending approval' }
-    );
-    await createNotification(
-      connection, null, 'Purchase order prepared',
-      `${poReference} is saved and ready for Supplier pricing requests.`,
-      `/purchase-orders/${result.insertId}`
-    );
+    const created = await buildPurchaseOrder(connection, {
+      rfq, type, deliveryDate, preparedSignature, approvedSignature, userId: req.user.id
+    });
     return {
       status: 201,
       body: {
-        id: result.insertId,
-        reference: poReference,
+        id: created.id,
+        reference: created.reference,
         type,
-        subtotal: totals.subtotal,
-        vatRate: totals.vatRate,
-        vatAmount: totals.vatAmount,
-        total: totals.total,
-        amountInWords: totals.amountInWords,
+        subtotal: created.totals.subtotal,
+        vatRate: created.totals.vatRate,
+        vatAmount: created.totals.vatAmount,
+        total: created.totals.total,
+        amountInWords: created.totals.amountInWords,
         supplierPricingStatus: 'Required',
         message: 'Purchase order saved. Select Suppliers to request pricing before internal approval.'
       }
@@ -1919,7 +1844,7 @@ router.post('/goods-receipts', allowRoles(...stores), async (req, res, next) => 
       connection, req.user.id, 'received', 'goods_receipt', receipt.insertId,
       { reference: grnReference, itemId, quantity }, { newStatus: 'Received' }
     );
-    await createNotification(connection, null, 'Goods received', `${grnReference}: ${quantity} units were added to stock.`, `/inventory/movements`);
+    await notifyRoles(connection, ['admin', 'procurement'], 'Goods received', `${grnReference}: ${quantity} units were added to stock.`, `/inventory/movements`);
     const [stockkeepers] = await connection.execute(
       "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
     );
@@ -1987,8 +1912,8 @@ router.post('/goods-receipts/supplier-decision', allowRoles(...stores), async (r
       },
       { newStatus: decision }
     );
-    await createNotification(
-      connection, null, `Supplier ${decision.toLowerCase()} for a Good Received Note`,
+    await notifyRoles(
+      connection, ['admin', 'procurement', 'storekeeper'], `Supplier ${decision.toLowerCase()} for a Good Received Note`,
       `${order.reference} (${order.supplierName || 'supplier'}) was ${decision.toLowerCase()} for GRN creation.`,
       '/goods-receipts', 'grn_supplier_decision'
     );
@@ -2275,8 +2200,8 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
       },
       { newStatus: fullyReceived ? 'Received' : 'Partially received' }
     );
-    await createNotification(
-      connection, null, 'Good Received Note recorded',
+    await notifyRoles(
+      connection, ['admin', 'procurement'], 'Good Received Note recorded',
       `${grnReference}: ${preparedLines.length} line${preparedLines.length === 1 ? '' : 's'} recorded for ${order.supplierName || 'the supplier'}.`,
       '/goods-receipts'
     );

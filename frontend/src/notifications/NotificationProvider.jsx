@@ -43,6 +43,11 @@ function writeQueue(items) {
   } catch { /* private browser storage can be unavailable */ }
 }
 
+export function isTransientNotice(item) {
+  const title = String(item?.title || '');
+  return item?.type === 'error' || title === 'Connection problem' || title === 'Operation failed';
+}
+
 function shouldRetryPersistence(error) {
   return !error?.status || error.status === 408 || error.status >= 500;
 }
@@ -139,8 +144,9 @@ export function NotificationProvider({ children }) {
 
   const flushQueue = useCallback(async () => {
     if (flushingRef.current || !localStorage.getItem('pims-token')) return;
-    const queue = readQueue();
-    if (!queue.length) return;
+    // Drop any transient error notices an older build queued before upload.
+    const queue = readQueue().filter((item) => !isTransientNotice(item));
+    if (!queue.length) { writeQueue([]); return; }
     flushingRef.current = true;
     const remaining = [];
     try {
@@ -261,7 +267,9 @@ export function NotificationProvider({ children }) {
         module: moduleFromPath(path),
         recommendedAction,
         dedupeKey: `api:${error?.method || 'GET'}:${path}:${status}:${message}`,
-        persist: offline,
+        // Connection and request errors are transient: show them as toasts only.
+        // Saving them would replay stale 'Connection problem' notices forever.
+        persist: false,
         persistent: true
       });
     });

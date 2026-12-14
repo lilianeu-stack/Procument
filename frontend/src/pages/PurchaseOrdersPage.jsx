@@ -1,5 +1,6 @@
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Mail, Plus, Send } from 'lucide-react';
+import { Mail, Plus, Send } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
@@ -220,6 +221,14 @@ function ItemTable({ lines }) {
   </div>;
 }
 
+export // "· Committee: 2 of 3 accepted" for a recommendation that went through the
+// Procurement Committee.
+function committeeTallyLabel(recommendation) {
+  const total = Number(recommendation?.committeeTotal || 0);
+  if (!total) return '';
+  return ` · Committee: ${Number(recommendation.committeeAccepted || 0)} of ${total} accepted`;
+}
+
 export function OrderForm({
   rfqs, recommendations = [], initialRfqId, initialSupplierId,
   initialItems = [], onLoadQuotes, onClose, onSubmit, onSendIntent
@@ -235,9 +244,10 @@ export function OrderForm({
       __recommendation: recommendation || null
     };
   });
-  // Procurement's recommended supplier can be used even before the RFQ has been
-  // formally awarded. The backend awards that quotation when the PO is saved.
+  // Procurement's recommended supplier becomes selectable once at least half
+  // of the committee members have accepted it; the RFQ is awarded by then.
   const recommendedRfqs = recommendations
+    .filter((entry) => entry.readyForPurchaseOrder !== false)
     .filter((entry) => !awardedRfqs.some((rfq) =>
       Number(rfq.id) === Number(entry.rfqId) && Number(rfq.__supplierId) === Number(entry.supplierId)))
     .map((entry) => ({
@@ -375,10 +385,10 @@ export function OrderForm({
             <select required value={form.selection} onChange={(event) => setForm({ ...form, selection: event.target.value })} className="field">
               <option value="">Choose an RFQ or recommendation…</option>
               {awardedRfqs.length > 0 && <optgroup label="Awarded RFQs">
-                {awardedRfqs.map((rfq) => <option key={rfq.__key} value={rfq.__key}>{rfq.reference} · {rfq.selectedSupplier}</option>)}
+                {awardedRfqs.map((rfq) => <option key={rfq.__key} value={rfq.__key}>{rfq.reference} · {rfq.selectedSupplier}{committeeTallyLabel(rfq.__recommendation)}</option>)}
               </optgroup>}
               {recommendedRfqs.length > 0 && <optgroup label="Procurement recommendations">
-                {recommendedRfqs.map((rfq) => <option key={rfq.__key} value={rfq.__key}>{rfq.reference} · Recommended: {rfq.recommendedSupplier}</option>)}
+                {recommendedRfqs.map((rfq) => <option key={rfq.__key} value={rfq.__key}>{rfq.reference} · Recommended: {rfq.selectedSupplier}{committeeTallyLabel(rfq.__recommendation)}</option>)}
               </optgroup>}
             </select>
           </label>
@@ -857,10 +867,8 @@ export default function PurchaseOrdersPage({
               </td>
               <td className="px-3 py-4">
                 <div className="flex flex-col gap-1.5">
-                  <button type="button" onClick={() => openDetail(order, 'view')}
-                    aria-label={`View purchase order ${order.reference}`} className={rowActionClass}>
-                    <Eye size={12} />View
-                  </button>
+                  <ViewButton onClick={() => openDetail(order, 'view')}
+                    aria-label={`View purchase order ${order.reference}`} className="w-full" />
                   {canCreate && order.status === 'Pending approval' && canSendForApproval(order) && <button type="button"
                     onClick={() => { setNotice(''); setSendOrder(order); }} className={rowPrimaryActionClass}>
                     <Mail size={12} />{approvalSendLabel(order)}

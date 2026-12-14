@@ -90,13 +90,17 @@ function normalizeStatuses(value) {
   return [raw];
 }
 
-function parseItems(value) {
-  let items = value;
+// Goods requests always carry items. A Service request (maintenance,
+// consultancy, training…) can be described in its title and justification
+// alone, so its item list may be empty.
+function parseItems(value, { allowEmpty = false } = {}) {
+  let items = value === undefined || value === null ? [] : value;
   if (typeof items === 'string') {
     try { items = JSON.parse(items); }
     catch { throw httpError(400, 'Request items are not valid JSON.'); }
   }
-  if (!Array.isArray(items) || !items.length) throw httpError(400, 'Add at least one item to the request.');
+  if (!Array.isArray(items)) throw httpError(400, 'Add at least one item to the request.');
+  if (!items.length && !allowEmpty) throw httpError(400, 'Add at least one item to the request.');
   if (items.length > 100) throw httpError(400, 'A request can contain at most 100 items.');
   const seenIds = new Set();
   return items.map((item) => {
@@ -739,7 +743,10 @@ async function submitRequisition(connection, requisition, req, response = '', at
     throw httpError(409, 'Your Department has no active Supervisor. Contact an Administrator before submitting this request.');
   }
   const [items] = await connection.execute('SELECT id FROM requisition_items WHERE requisition_id = ? LIMIT 1', [requisition.id]);
-  if (!items.length) throw httpError(400, 'Add at least one item before submitting.');
+  // Service requests may be submitted without an item list.
+  if (!items.length && normalizeRequestType(requisition.requestType) !== 'SERVICE') {
+    throw httpError(400, 'Add at least one item before submitting.');
+  }
   if (!text(requisition.title) || !text(requisition.location) || !text(requisition.justification)) {
     throw httpError(400, 'Complete the title, location, and description or purpose before submitting.');
   }
@@ -1261,7 +1268,8 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
     const department = await assignedDepartment(req, res);
     if (!department) return;
     const action = req.body.action === 'submit' ? 'submit' : 'draft';
-    const items = parseItems(req.body.items);
+    const requestType = normalizeRequestType(req.body.requestType);
+    const items = parseItems(req.body.items, { allowEmpty: requestType === 'SERVICE' });
     const attachments = parseAttachments(req.body.attachments);
     const title = text(req.body.title, 180);
     const location = text(req.body.location, 255);
@@ -1270,7 +1278,6 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
     const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
     const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
     const requestedDestination = normalizeRouteDestination(req.body.destination);
-    const requestType = normalizeRequestType(req.body.requestType);
     if (action === 'submit' && (!title || !location || !justification)) {
       return res.status(400).json({ message: 'Complete the title, location, and description or purpose before submitting.' });
     }
@@ -1333,7 +1340,9 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
       if (existing.status !== REQUISITION_STATUS.DRAFT) {
         throw httpError(409, 'Only draft requests can be edited.');
       }
-      const items = parseItems(req.body.items);
+      const requestType = normalizeRequestType(req.body.requestType);
+      const effectiveType = requestType || normalizeRequestType(existing.requestType);
+      const items = parseItems(req.body.items, { allowEmpty: effectiveType === 'SERVICE' });
       const title = text(req.body.title, 180);
       const location = text(req.body.location, 255);
       const justification = text(req.body.justification, 5000);
@@ -1341,7 +1350,6 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
       const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
       const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
       const requestedDestination = normalizeRouteDestination(req.body.destination);
-      const requestType = normalizeRequestType(req.body.requestType);
 
       const [currentRows] = await connection.execute(
         'SELECT id FROM requisition_items WHERE requisition_id = ?',

@@ -91,7 +91,6 @@ export const REQUESTER_PAGES = [
 export const FINANCE_PAGES = [
   'Finance Dashboard',
   'Payment Requests',
-  'All Documents',
   'Reports',
   'Messages',
   'Notifications',

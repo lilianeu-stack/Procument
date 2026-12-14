@@ -79,15 +79,20 @@ const ROLE_NAVIGATION = {
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
       [FINANCE_PAGES[1], Wallet],
-      [FINANCE_PAGES[2], Archive],
-      [FINANCE_PAGES[3], FileText]
+      [FINANCE_PAGES[3], MessageSquare],
+      [FINANCE_PAGES[4], Bell],
+      [FINANCE_PAGES[5], Archive],
+      [FINANCE_PAGES[6], UserRound],
+      [FINANCE_PAGES[2], FileText]
     ) }
   ],
   petty_cash: [
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
       [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
-      [PETTY_CASH_PAGES[2], FileText]
+      ['Notifications', Bell],
+      [PROFILE_PAGE, UserRound],
+      ['Reports', FileText]
     ) }
   ],
   admin: [

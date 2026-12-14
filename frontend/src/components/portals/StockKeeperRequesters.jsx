@@ -1,7 +1,8 @@
+import ViewButton from '../ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Building2, CalendarDays, Check,
-  ChevronLeft, ChevronRight, Clock3, Eye, History, IdCard, Mail, PackageSearch,
+  ChevronLeft, ChevronRight, Clock3, History, IdCard, Mail, PackageSearch,
   Phone, RefreshCw, Search, UsersRound, UserCheck, UserRound, X
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
@@ -439,10 +440,7 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
                 <td className="px-4 py-3">{movement.department || '—'}</td>
                 <td className="px-4 py-3">{movement.issuedBy || '—'}</td>
                 <td className="px-4 py-3">
-                  <button type="button" onClick={() => setSelectedMovement(movement)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-1.5 text-[11px] font-bold hover:bg-white">
-                    <Eye size={12} />View
-                  </button>
+                  <ViewButton onClick={() => setSelectedMovement(movement)} />
                 </td>
               </tr>)}
             </tbody>
@@ -585,10 +583,7 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
               </td>
               <td className="px-4 py-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => openDetails(requester)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-2 text-[11px] font-bold text-black hover:border-brand hover:text-black">
-                    <Eye size={13} />View details
-                  </button>
+                  <ViewButton onClick={() => openDetails(requester)}>View details</ViewButton>
                   <button type="button" onClick={() => openHistory(requester)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-2 text-[11px] font-bold text-black hover:border-brand hover:text-black">
                     <History size={13} />Issue history

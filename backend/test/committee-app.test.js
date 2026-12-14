@@ -2526,12 +2526,13 @@ test('a Procurement-recommended supplier appears in purchase orders and opens a 
       }]
     }]
   };
+  const recommendationToken = randomBytes(32).toString('hex');
   await pool.execute(
     `INSERT INTO rfq_committee_reviews
       (rfq_id, token, committee_member_id, created_by, recipient_name, recipient_email,
        recommended_supplier_id, reason, report_snapshot, status, sent_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Sent', UTC_TIMESTAMP())`,
-    [rfq.data.id, randomBytes(32).toString('hex'), committeeMember.data.id, users.procurement.id,
+    [rfq.data.id, recommendationToken, committeeMember.data.id, users.procurement.id,
       'QA Recommendation Member', `qa.rec.member.${stamp}@example.test`, supplierId,
       'Lowest quoted price with the shortest delivery time', JSON.stringify(snapshot)]
   );
@@ -2546,21 +2547,52 @@ test('a Procurement-recommended supplier appears in purchase orders and opens a 
   assert.equal(Number(recommendation.quotationAmount), 250);
   assert.ok(recommendation.items.some((item) => item.itemName === 'QA item PORECOMMEND'));
   assert.equal(recommendation.purchaseOrderId, null);
+  assert.equal(recommendation.committeeTotal, 1);
+  assert.equal(recommendation.committeeAccepted, 0);
+  assert.equal(recommendation.committeeApproved, false);
+  assert.equal(recommendation.readyForPurchaseOrder, false);
   assert.equal((await request('/committee-recommendations', { user: requester })).response.status, 403);
 
-  const missingSignature = await request('/purchase-orders', {
+  // Until at least half of the committee members accept the recommendation,
+  // the supplier cannot be turned into a purchase order.
+  const notYetAccepted = await request('/purchase-orders', {
     method: 'POST', user: users.procurement,
-    body: { rfqId: rfq.data.id, deliveryDate: futureBusinessDate() }
+    body: { rfqId: rfq.data.id, supplierId, deliveryDate: futureBusinessDate(), type: 'Standard' }
   });
-  assert.equal(missingSignature.response.status, 400);
-  assert.match(missingSignature.data.message, /prepared by signature image/i);
+  assert.equal(notYetAccepted.response.status, 409, notYetAccepted.data.message);
+  assert.match(notYetAccepted.data.message, /not yet accepted this recommendation \(0 of 1 accepted\)/);
 
-  const missingApprovedSignature = await request('/purchase-orders', {
-    method: 'POST', user: users.procurement,
-    body: { rfqId: rfq.data.id, deliveryDate: futureBusinessDate(), preparedBySignature: await imageSignature() }
+  const acceptance = await fetch(`${baseUrl}/committee-review/${recommendationToken}/decisions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ responderName: 'QA Recommendation Member', decision: 'Accept', reason: 'Best value for the school' })
   });
-  assert.equal(missingApprovedSignature.response.status, 400);
-  assert.match(missingApprovedSignature.data.message, /approved by signature image/i);
+  assert.equal(acceptance.status, 201, JSON.stringify(await acceptance.clone().json()));
+  const [[autoAwarded]] = await pool.execute('SELECT status, selected_quotation_id FROM rfqs WHERE id = ?', [rfq.data.id]);
+  assert.equal(autoAwarded.status, 'Awarded', 'a committee majority must award the RFQ to the recommended supplier');
+  assert.equal(Number(autoAwarded.selected_quotation_id), quotationId);
+  const majorityNotice = await request('/notifications', { user: users.procurement });
+  assert.ok(majorityNotice.data.notifications.some((notice) =>
+    notice.title === 'Committee approved the recommendation' &&
+    notice.body.includes('1 of 1 committee members accepted') &&
+    notice.body.includes('is pending and ready to be sent for approval') &&
+    notice.link === '#/admin/Purchase orders'),
+  'Procurement must be pointed to the Purchase orders page once the committee accepts');
+
+  // The majority prepares the purchase order itself: it is already listed as
+  // Pending approval, so Procurement only has to send it for approval.
+  const autoOrders = await request('/purchase-orders', { user: users.procurement });
+  const autoOrder = autoOrders.data.purchaseOrders.find((order) => Number(order.rfqId) === Number(rfq.data.id));
+  assert.ok(autoOrder, 'the committee majority must create the purchase order automatically');
+  assert.equal(autoOrder.status, 'Pending approval');
+  assert.equal(Number(autoOrder.supplierId), supplierId);
+  createdPurchaseOrderIds.push(Number(autoOrder.id));
+  const purchaseOrder = { data: { id: Number(autoOrder.id), reference: autoOrder.reference } };
+  const acceptedList = await request('/committee-recommendations', { user: users.procurement });
+  const acceptedRecommendation = acceptedList.data.recommendations.find((entry) => Number(entry.rfqId) === Number(rfq.data.id));
+  assert.equal(acceptedRecommendation.committeeAccepted, 1);
+  assert.equal(acceptedRecommendation.committeeApproved, true);
+  assert.equal(acceptedRecommendation.awarded, true);
+  assert.equal(acceptedRecommendation.readyForPurchaseOrder, true);
 
   const invalidSupplier = await request('/purchase-orders', {
     method: 'POST', user: users.procurement,
@@ -2572,15 +2604,12 @@ test('a Procurement-recommended supplier appears in purchase orders and opens a 
   assert.equal(invalidSupplier.response.status, 409);
   assert.match(invalidSupplier.data.message, /not Procurement/i);
 
-  const purchaseOrder = await request('/purchase-orders', {
+  const duplicateOrder = await request('/purchase-orders', {
     method: 'POST', user: users.procurement,
-    body: {
-      rfqId: rfq.data.id, supplierId, deliveryDate: futureBusinessDate(), type: 'Standard',
-      preparedBySignature: await imageSignature(), approvedBySignature: await imageSignature()
-    }
+    body: { rfqId: rfq.data.id, supplierId, deliveryDate: futureBusinessDate(), type: 'Standard' }
   });
-  assert.equal(purchaseOrder.response.status, 201, purchaseOrder.data.message);
-  createdPurchaseOrderIds.push(purchaseOrder.data.id);
+  assert.equal(duplicateOrder.response.status, 409, duplicateOrder.data.message);
+  assert.match(duplicateOrder.data.message, /already exists/i);
 
   const [[awarded]] = await pool.execute('SELECT status, selected_quotation_id FROM rfqs WHERE id = ?', [rfq.data.id]);
   assert.equal(awarded.status, 'Awarded');
@@ -2604,8 +2633,9 @@ test('a Procurement-recommended supplier appears in purchase orders and opens a 
   assert.equal(detail.data.purchaseOrder.reference, purchaseOrder.data.reference);
   assert.equal(detail.data.purchaseOrder.supplier, `QA Recommended Supplier ${stamp}`);
   assert.ok(detail.data.purchaseOrder.items.length > 0, 'the recommended supplier PO must open with item details');
-  assert.match(detail.data.purchaseOrder.preparedSignature, /^data:image\/webp;base64,/);
-  assert.match(detail.data.purchaseOrder.approvedSignature, /^data:image\/webp;base64,/);
+  // Prepared by carries the Procurement officer's profile signature when one is saved.
+  assert.ok(detail.data.purchaseOrder.preparedSignature === null
+    || /^data:image\//.test(detail.data.purchaseOrder.preparedSignature));
 
   const signature = await imageSignature();
   const signaturePath = `/purchase-orders/${purchaseOrder.data.id}/signatures`;

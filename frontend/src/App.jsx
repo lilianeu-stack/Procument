@@ -115,14 +115,13 @@ function toQuery(params = {}) {
 }
 
 // Portal pages need more than the summary; load the data each page starts with.
-async function loadPortalExtras(portal, page) {
+async function loadPortalExtras(portal, page, user = null) {
   // Every authenticated portal uses the same role-scoped messaging endpoint.
   if (page === 'Messages' || page === 'Department Messages') {
     return { conversations: await api('/messages/conversations') };
   }
   if (portal === 'finance') {
     if (page === 'Payment Requests' || page === 'Reports') return { paymentRequests: (await api('/payments/finance/requests')).requests || [] };
-    if (page === 'All Documents') return await api('/payments/finance/documents');
     return null;
   }
   if (portal === 'hod') {
@@ -162,9 +161,12 @@ async function loadPortalExtras(portal, page) {
   }
   if (portal === 'supervisor') {
     if (page === 'Supervisor Dashboard' || page === 'Department Overview') {
+      // Department stock needs the Inventory permission; skip the call instead of
+      // triggering a 403 for supervisors whose role does not include it.
+      const canSeeStock = canAccessPermission(user, 'read', 'Inventory');
       const [supervisorRequests, stock, users] = await Promise.all([
         api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10 })}`),
-        api('/portal/supervisor/stock'),
+        canSeeStock ? api('/portal/supervisor/stock') : Promise.resolve(null),
         api('/portal/supervisor/department-users')
       ]);
       return { supervisorRequests, stock, requesters: users };
@@ -191,6 +193,7 @@ async function loadPortalExtras(portal, page) {
       return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
     }
     if (page === 'Stock Overview') {
+      if (!canAccessPermission(user, 'read', 'Inventory')) return { stock: null };
       return { stock: await api('/portal/supervisor/stock') };
     }
   }
@@ -524,7 +527,7 @@ export default function App() {
           canAccessPermission(user, 'read', 'Notification', 'own')
             ? api('/notifications')
             : Promise.resolve({ notifications: [] }),
-          loadPortalExtras(portal, activePage).catch(() => null)
+          loadPortalExtras(portal, activePage, user).catch(() => null)
         ]);
         setData({ ...initialData, portalSummary: summary, notifications: notifications.notifications, portalExtras });
       }

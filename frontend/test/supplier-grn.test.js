@@ -15,8 +15,15 @@ test('Goods receipts page lists sent suppliers and opens a scoped Create GRN act
 
   assert.match(page, /sentSuppliers = \[\]/);
   assert.match(page, /title="Sent suppliers"/);
+  // Sent suppliers are listed in a table with their details and the Allow / Reject decision per purchase order.
+  assert.match(page, /\['Supplier', 'Contact person', 'Telephone', 'Email', 'Address', 'Purchase order', 'Decision', 'Actions'\]/);
+  assert.match(page, /supplierRows\(sentSuppliers\)\.map/);
+  assert.match(page, /<X size=\{12\} aria-hidden="true" \/>Reject/);
+  assert.doesNotMatch(page, /supplierButtonClass|xl:grid-cols-3/);
   assert.match(page, /onClick=\{\(\) => setSelectedSupplier\(supplier\)\}/);
-  assert.match(page, /title=\{selectedSupplier\.supplierName\}/);
+  // The sheet is titled by its purpose; the supplier is named in the Supplier field only.
+  assert.match(page, /title="Goods receiving"/);
+  assert.match(page, /<DocumentTitle>GOODS RECEIVING<\/DocumentTitle>/);
   assert.match(page, /onClick=\{\(\) => openSupplierGRN\(order\)\}/);
   assert.match(page, /onClick=\{\(\) => decide\(order, 'Allowed'\)\}/);
   assert.match(page, /onClick=\{\(\) => decide\(order, 'Denied'\)\}/);

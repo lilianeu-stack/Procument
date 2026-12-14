@@ -64,7 +64,9 @@ test('toasts deduplicate and offline failures are queued without claiming succes
   assert.ok(provider.includes("const QUEUE_KEY = 'pims-pending-notifications'"));
   assert.ok(provider.includes('const DEDUPE_WINDOW_MS = 90000'));
   assert.ok(provider.includes('if (recent && now - recent < DEDUPE_WINDOW_MS) return null;'));
-  assert.ok(provider.includes('persist: offline'));
+  assert.ok(provider.includes('persist: false,'));
+  assert.doesNotMatch(provider, /persist: offline/);
+  assert.ok(provider.includes('readQueue().filter((item) => !isTransientNotice(item))'));
   assert.ok(provider.includes('suppressGlobalError: true'));
   assert.ok(provider.includes('void flushQueue();'));
   assert.ok(provider.includes("window.addEventListener('online', onOnline)"));
@@ -104,7 +106,9 @@ test('Petty Cash instructions expose source-document preview, print, full metada
 });
 
 test('Petty Cash payment submission pays the full remaining amount to the instruction recipient', () => {
-  assert.match(paymentWorkspace, /recordPettyCashPayment\(detail\.id,\s*\{\s*amount: remaining\.toFixed\(2\),\s*paymentDate,\s*paymentReference,\s*recipientName:\s*recipient,/);
+  // An instruction forwarded without an amount takes the amount the officer enters.
+  assert.match(paymentWorkspace, /recordPettyCashPayment\(detail\.id,\s*\{\s*amount: openAmount \? Number\(amount\)\.toFixed\(2\) : remaining\.toFixed\(2\),\s*paymentDate,\s*paymentMethod: pettyMethod,\s*paymentReference,\s*recipientName:\s*recipient,/);
+  assert.match(paymentWorkspace, /<option value="MoMo">MoMo<\/option>\s*<option value="In hand">In hand<\/option>/);
 });
 
 test('HOD requisition decisions route automatically from the saved request type', () => {
@@ -114,8 +118,9 @@ test('HOD requisition decisions route automatically from the saved request type'
   assert.ok(paymentWorkspace.includes("decision: 'Approve', reason"));
   assert.doesNotMatch(paymentWorkspace, /destination: 'Procurement'|destination: 'Finance'/);
   assert.doesNotMatch(paymentWorkspace, /Payment amount \(required for Finance\)|financeCurrency/);
-  assert.ok(paymentWorkspace.includes('Payment amount (required for Finance review)'));
-  assert.ok(paymentWorkspace.includes("decision: 'Approved', reason, amount"));
+  assert.ok(!paymentWorkspace.includes('Payment amount (required for Finance review)'), 'approval still asks for the amount');
+  assert.ok(paymentWorkspace.includes("decision: 'Approved', reason }"));
+  assert.ok(paymentWorkspace.includes("setPaymentMethod(detail.id, { method: paymentMethod })"));
   assert.doesNotMatch(paymentWorkspace, /hasFinanceEstimate/);
   assert.ok(paymentWorkspace.includes('Send to Petty Cash'));
   assert.doesNotMatch(paymentWorkspace, /Forward to Petty Cash/);
@@ -176,16 +181,15 @@ test('both authenticated shells expose the shared notification bell and actions'
   assert.ok(center.includes('onDelete?.(notice.id)'));
   assert.ok(center.includes('View all notifications'));
   assert.ok(center.includes('disabled={busy || !unread}'));
-  for (const label of [
-    "['all', 'All']", "['unread', 'Unread']", "['error', 'Errors']",
-    "['warning', 'Warnings']", "['success', 'Success']", "['information', 'Information']"
-  ]) {
-    assert.ok(center.includes(label), `missing dropdown filter ${label}`);
-  }
+  // The bell card has no filter buttons; unread notices are marked in green.
+  assert.ok(!center.includes("role=\"tablist\""), 'dropdown still shows filter buttons');
+  assert.ok(!center.includes("['error', 'Errors']"), 'dropdown still defines per-type filters');
+  assert.ok(center.includes('pims-notification-unread-title'), 'unread titles are not green');
+  assert.ok(center.includes('pims-notification-unread-label text-[9px] font-extrabold uppercase">Unread'), 'unread label is not green');
 });
 
-test('dropdown and full page filters render authoritative backend counts', () => {
-  for (const [name, source] of [['dropdown', center], ['page', page]]) {
+test('full page filters render authoritative backend counts', () => {
+  for (const [name, source] of [['page', page]]) {
     assert.ok(source.includes('counts?.notificationCounts'), `${name} ignores backend counts`);
     assert.ok(source.includes("value === 'all' ? backendCounts.total"), `${name} has no total count`);
     assert.ok(source.includes("value === 'unread' ? unread : backendCounts[value]"), `${name} has no typed counts`);
@@ -194,9 +198,8 @@ test('dropdown and full page filters render authoritative backend counts', () =>
 });
 
 test('stock issuance notifications have a distinct filter, transaction details and authorized request links', () => {
-  // The header dropdown keeps the per-type filters; the full page filters by
-  // read state only (All / Unread / Read) but still renders the issuance card.
-  assert.ok(center.includes("['stock_issuance', 'Stock Issuance Notifications']"), 'dropdown lacks the dedicated filter');
+  // The header dropdown has no filters; the full page filters by read state
+  // only (All / Unread / Read). Both still render the issuance card.
   assert.ok(page.includes("['read', 'Read']"), 'page lacks the Read filter option');
   assert.ok(page.includes("['unread', 'Unread']"), 'page lacks the Unread filter option');
   assert.ok(!page.includes("['error', 'Errors']"), 'page still shows the per-type filter buttons');

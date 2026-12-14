@@ -1529,6 +1529,7 @@ export async function applySchemaMigrations() {
   const paymentColumns = [
     { table: 'payment_documents', column: 'source_requisition_attachment_id', ddl: 'ALTER TABLE payment_documents ADD COLUMN source_requisition_attachment_id BIGINT UNSIGNED NULL AFTER payment_id' },
     { table: 'petty_cash_payments', column: 'idempotency_key', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN idempotency_key VARCHAR(64) NULL AFTER payment_request_id' },
+    { table: 'petty_cash_payments', column: 'payment_method', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN payment_method VARCHAR(40) NULL AFTER amount' },
     { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' },
     { table: 'payment_requests', column: 'bank_name', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_name VARCHAR(150) NULL AFTER payment_method' },
     { table: 'payment_requests', column: 'bank_transfer_number', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_transfer_number VARCHAR(100) NULL AFTER bank_name' }

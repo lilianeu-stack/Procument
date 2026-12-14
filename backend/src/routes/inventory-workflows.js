@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
-import { createNotification, writeAudit } from '../lib/events.js';
+import { createNotification, notifyRoles, writeAudit } from '../lib/events.js';
 import { allowRoles } from '../middleware/auth.js';
 import { businessDate, dateFilterClause, parseDateFilter } from '../utils/dates.js';
 
@@ -71,7 +71,7 @@ router.post('/store-requests', async (req, res, next) => {
       [result.insertId, itemId, quantity]
     );
     await writeAudit(connection, req.user.id, 'submitted', 'store_request', result.insertId, { reference });
-    await createNotification(connection, null, 'Store request submitted', `${reference} is waiting for supervisor approval.`, '/store-requests');
+    await notifyRoles(connection, ['admin', 'supervisor'], 'Store request submitted', `${reference} is waiting for supervisor approval.`, '/store-requests');
     await connection.commit();
     return res.status(201).json({ id: result.insertId, reference, message: 'Store request submitted for approval.' });
   } catch (error) {
