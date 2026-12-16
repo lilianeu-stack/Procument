@@ -8,6 +8,7 @@ import {
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { statusTone } from '../../utils/status.js';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
 import {
@@ -223,7 +224,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
                 <td className="px-3 py-3">{dateLabel(delivery.expectedDate) || 'To be confirmed'}</td>
                 <td className="px-3 py-3">{delivery.procurementOfficer || '—'}</td>
                 <td className="px-3 py-3">{(delivery.items || []).map((line) => `${line.itemName}: ${number(line.outstandingQuantity)} ${line.unit} outstanding`).join(' · ') || '—'}</td>
-                <td className="px-3 py-3"><PortalBadge tone={delivery.status === 'Approved' ? 'blue' : 'amber'}>{delivery.status}</PortalBadge></td>
+                <td className="px-3 py-3"><PortalBadge tone={statusTone(delivery.status)}>{delivery.status}</PortalBadge></td>
                 <td className="px-3 py-3"><div className="flex flex-wrap gap-1.5">
                   <ViewButton onClick={() => openDetail(delivery.id)} />
                   <button type="button" className={primaryButtonClass()} onClick={() => openReceipt(delivery, true)}><CheckCircle2 size={13} />Receive All Items</button>

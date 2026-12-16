@@ -250,7 +250,14 @@ const EXPORT_DEFINITIONS = {
         COALESCE((SELECT SUM(p.amount) FROM petty_cash_payments p WHERE p.instruction_id = i.id), 0) AS 'Amount paid',
         COALESCE((SELECT MAX(p.payment_date) FROM petty_cash_payments p WHERE p.instruction_id = i.id), '—') AS 'Paid on',
         COALESCE((SELECT GROUP_CONCAT(p.payment_reference ORDER BY p.id SEPARATOR ', ')
-          FROM petty_cash_payments p WHERE p.instruction_id = i.id), '—') AS 'Payment references'
+          FROM petty_cash_payments p WHERE p.instruction_id = i.id), '—') AS 'Payment references',
+        COALESCE((SELECT GROUP_CONCAT(
+          CONCAT(COALESCE(p.payment_method, '—'),
+            CASE WHEN p.momo_identification_type IS NOT NULL
+              THEN CONCAT(' (', p.momo_identification_type, ': ', p.momo_identification_value, ')')
+              ELSE '' END)
+          ORDER BY p.id SEPARATOR '; ')
+          FROM petty_cash_payments p WHERE p.instruction_id = i.id), '—') AS 'Payment details'
       FROM petty_cash_instructions i
       JOIN payment_requests pr ON pr.id = i.payment_request_id
       LEFT JOIN departments d ON d.id = i.department_id
@@ -963,7 +970,15 @@ const RECORD_QUERIES = {
       FROM requisition_items ri
       JOIN payment_requests pr ON pr.requisition_id = ri.requisition_id
       JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
-      WHERE i.id = ? ORDER BY ri.id`
+      WHERE i.id = ? ORDER BY ri.id`,
+    paymentsSql: `
+      SELECT p.payment_date AS 'Payment date', p.payment_reference AS Reference,
+        p.payment_method AS 'Payment method',
+        COALESCE(p.momo_identification_type, '') AS 'MoMo identification type',
+        COALESCE(p.momo_identification_value, '') AS 'MoMo identification value',
+        p.amount AS Amount, COALESCE(p.recipient_name, '') AS Recipient
+      FROM petty_cash_payments p
+      WHERE p.instruction_id = ? ORDER BY p.payment_date, p.id`
   },
   storeRequest: {
     roles: ['admin', 'storekeeper'],
@@ -1278,8 +1293,10 @@ export async function fetchRecord(type, id, user) {
     row = { reference: rest.reference, originalRequest, ...rest, confirmedAt: localDateTime(row.confirmedAt) };
   }
   const itemsQuery = definition.itemsSql ? definition.itemsSql : null;
+  const paymentsQuery = definition.paymentsSql || null;
   const historyQuery = definition.activitySql || definition.auditSql;
   const [items] = itemsQuery ? await pool.query(itemsQuery, [id]) : [[]];
+  const [payments] = paymentsQuery ? await pool.query(paymentsQuery, [id]) : [[]];
   const [activity] = historyQuery ? await pool.query(historyQuery, [id]) : [[]];
   return {
     type,
@@ -1291,6 +1308,7 @@ export async function fetchRecord(type, id, user) {
     row,
     meta: recordMeta(row, definition),
     items,
+    payments,
     activity,
     notes: row.supervisorNotes || row.justification || row.purpose || ''
   };
@@ -1799,6 +1817,7 @@ async function drawGenericRecordDocument(doc, record) {
   }
 
   table('Items and details', record.items);
+  table('Payments', record.payments);
   table('Activity and approval history', record.activity);
 }
 
@@ -1818,6 +1837,75 @@ export async function renderRecordPdf(record) {
   else if (record.type === 'purchaseOrder') await drawPurchaseOrderDocument(doc, record);
   else if (record.type === 'goodsReceipt') await drawGoodsReceiptDocument(doc, record);
   else await drawGenericRecordDocument(doc, record);
+  recordFooter(doc);
+  doc.end();
+  return done;
+}
+
+// Complete procurement review: every workflow document is rendered in order in
+// one PDF, matching the on-screen and printed sequence. Missing stages are
+// printed as explicit notices instead of being silently skipped.
+export async function renderProcurementReviewPdf(review) {
+  const doc = new PDFDocument({
+    size: 'A4', margin: 40, compress: false, bufferPages: true,
+    info: { Title: `Procurement review ${review?.root?.requestReference || ''}`.trim(), Author: BRAND.organization }
+  });
+  const chunks = [];
+  doc.on('data', (chunk) => chunks.push(chunk));
+  const done = new Promise((resolve, reject) => {
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
+
+  let first = true;
+  for (const stage of review?.stages || []) {
+    for (const entry of stage.documents || []) {
+      if (!first) doc.addPage();
+      first = false;
+      const official = entry.official;
+      if (!entry.available || !official) {
+        const missingRecord = {
+          label: entry.title || 'WORKFLOW DOCUMENT',
+          reference: review?.root?.requestReference || '',
+          row: { status: entry.status || 'Not available' }
+        };
+        const pageStart = officialPageStart(missingRecord, 'WORKFLOW DOCUMENT NOT AVAILABLE');
+        const margin = 40;
+        let y = pageStart(doc);
+        doc.font('Helvetica-Bold').fontSize(10).fillColor(THEME.navy)
+          .text((entry.title || 'Workflow document').toUpperCase(), margin, y, { width: doc.page.width - 80 });
+        y += 20;
+        doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
+          .text(`Stage: ${stage.title}`, margin, y, { width: doc.page.width - 80 });
+        y += 18;
+        doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
+          .text(entry.message || 'This workflow document has not been generated or uploaded yet.',
+            margin, y, { width: doc.page.width - 80 });
+        continue;
+      }
+      await drawGenericRecordDocument(doc, {
+        type: 'review',
+        label: official.title,
+        reference: official.reference,
+        displayReference: official.reference,
+        row: { status: official.status, createdAt: official.date, submittedAt: official.date },
+        meta: [
+          { label: 'Workflow stage', value: stage.title },
+          { label: 'Document status', value: entry.status || official.status || '' },
+          ...(official.meta || [])
+        ],
+        notes: official.notes,
+        items: official.rows,
+        activity: []
+      });
+    }
+  }
+  if (first) {
+    const pageStart = officialPageStart({ reference: review?.root?.requestReference || '', row: {} }, 'PROCUREMENT REVIEW');
+    let y = pageStart(doc);
+    doc.font('Helvetica').fontSize(10).fillColor(THEME.navy)
+      .text('No procurement workflow documents are available for this record.', 40, y, { width: doc.page.width - 80 });
+  }
   recordFooter(doc);
   doc.end();
   return done;
@@ -1856,6 +1944,7 @@ export async function renderRecordXlsx(record) {
     sheet.headerFooter.oddFooter = '&CPage &P of &N';
   }
   addSheet('Items', record.items);
+  addSheet('Payments', record.payments);
   addSheet('Activity', record.activity);
   summary.headerFooter.oddFooter = '&CPage &P of &N';
   return workbook.xlsx.writeBuffer();
@@ -1873,6 +1962,13 @@ export function renderRecordCsv(record) {
     const columns = Object.keys(record.items[0]);
     lines.push('', columns.map((column) => `"${column}"`).join(','));
     for (const item of record.items) lines.push(columns.map((column) => `"${String(displayValue(item[column])).replace(/"/g, '""')}"`).join(','));
+  }
+  if (record.payments.length) {
+    const columns = Object.keys(record.payments[0]);
+    lines.push('', columns.map((column) => `"${column}"`).join(','));
+    for (const payment of record.payments) {
+      lines.push(columns.map((column) => `"${String(displayValue(payment[column])).replace(/"/g, '""')}"`).join(','));
+    }
   }
   return Buffer.from(`\uFEFF${lines.join('\r\n')}\r\n`, 'utf8');
 }

@@ -71,6 +71,14 @@ function supervisorActionLabel(request) {
   return 'Awaiting review';
 }
 
+function requesterStatusClass(status) {
+  const label = statusLabel(status).toLowerCase();
+  if (label.includes('reject')) return 'border-red-300 bg-red-50 text-black';
+  if (label.includes('complet') || label === 'paid') return 'border-emerald-300 bg-emerald-50 text-black';
+  if (label.includes('cancel')) return 'border-brand bg-white text-black';
+  return 'border-amber-300 bg-amber-50 text-black';
+}
+
 function filterSummary(filters, rangeError = '') {
   const summary = [];
   if (filters.search) summary.push(`Search: ${filters.search}`);
@@ -380,10 +388,9 @@ export default function RequesterRequests({
                       </td>
                       <td className={CELL_CLASS}>
                         <span className="inline-flex max-w-full flex-col items-start gap-0.5">
-                          <span className="inline-flex max-w-full items-start gap-1.5 rounded-lg border border-brand bg-white px-2 py-1.5 text-left text-[10px] font-bold leading-4">
+                          <span className={`inline-flex max-w-full items-start gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[10px] font-bold leading-4 ${requesterStatusClass(request.status)}`}>
                             <span className="min-w-0 break-words">{statusLabel(request.status)}</span>
                           </span>
-                          {request.hodDestination && <span className="block max-w-full break-words text-[9px] font-semibold leading-3 text-black">HOD destination: {request.hodDestination}</span>}
                         </span>
                       </td>
                       <td className={CELL_CLASS}>

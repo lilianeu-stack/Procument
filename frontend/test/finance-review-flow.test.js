@@ -17,11 +17,11 @@ test('Finance opens request details before the review actions', () => {
 
 test('every Finance decision requires a comment and presents the requested actions', () => {
   const reject = workspace.indexOf('>Reject</button>', workspace.indexOf('>Finance review</h3>'));
-  const approve = workspace.indexOf('>Approve</button>', reject);
-  const requestInformation = workspace.indexOf('>Request more information</button>', approve);
+  const accept = workspace.indexOf('>Accept</button>', reject);
+  const requestInformation = workspace.indexOf('>Request more information</button>', accept);
 
   assert.ok(workspace.includes('Finance comment (required for every decision)'));
-  assert.ok(reject >= 0 && approve > reject && requestInformation > approve);
+  assert.ok(reject >= 0 && accept > reject && requestInformation > accept);
   assert.ok(workspace.includes('disabled={busy || !reason.trim()}'));
   // Approval needs only the comment; the amount is entered with the payment method.
   assert.doesNotMatch(workspace, /Payment amount \(required for Finance review\)/);

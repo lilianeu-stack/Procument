@@ -67,6 +67,19 @@ test('Auditors with the archive permission can see all archive sources', () => {
   }), []);
 });
 
+test('Finance can access archive stages only when their request was forwarded to Finance', () => {
+  const financeSources = new Map(visibleArchiveSources({
+    role: 'finance',
+    roles: ['finance']
+  }).map((source) => [source.key, source]));
+
+  for (const key of ['requisition', 'rfq', 'quotation', 'goodsReceipt', 'purchaseOrderApproval', 'committeeReview']) {
+    const source = financeSources.get(key);
+    assert.ok(source, `Finance should be able to open the ${key} stage`);
+    assert.equal(source.scope.sql, 'r.finance_forwarded_at IS NOT NULL');
+  }
+});
+
 test('archive year registry stores only years; months and days stay document-derived', () => {
   const schema = readFileSync(new URL('../database/schema.sql', import.meta.url), 'utf8');
   assert.match(schema, /CREATE TABLE IF NOT EXISTS document_archive_years \(/);
@@ -283,4 +296,33 @@ test('linking an existing record never duplicates it and stays unique per archiv
   assert.doesNotMatch(service.slice(service.indexOf('export async function createArchivedDocument')),
     /INSERT INTO (rfqs|purchase_orders|quotations|requisitions)/,
     'archiving must never insert a second procurement record');
+});
+
+test('the review viewer assembles the procurement file from real workflow records', () => {
+  const service = readFileSync(new URL('../src/services/procurement-review.js', import.meta.url), 'utf8');
+  for (const step of [
+    'STEP 1: Original Purchase Request and Approval',
+    'STEP 2: Request for Quotation (RFQ)',
+    'STEP 3: All Supplier Responses / Quotations',
+    'STEP 4: Recommendation and Justification',
+    'STEP 5: Purchase Order (PO) and Approval',
+    'STEP 6: Goods Received Note (GRN)'
+  ]) assert.ok(service.includes(step), `missing workflow stage: ${step}`);
+  // The root is always the purchase request reached through real foreign keys.
+  assert.match(service, /rfqs WHERE id = \?[\s\S]*?requisition_id/);
+  assert.match(service, /JOIN rfqs f ON f\.id = p\.rfq_id/);
+  assert.match(service, /JOIN rfqs f ON f\.id = q\.rfq_id/);
+  assert.match(service, /FROM quotations q[\s\S]*?WHERE f\.requisition_id = \?/);
+  assert.match(service, /FROM goods_receipts gr[\s\S]*?WHERE f\.requisition_id = \?/);
+  assert.match(service, /archivedDocument/);
+  assert.match(service, /procurementReview/);
+  assert.match(service, /authorizeStages\(user, \[reqStage/);
+  assert.match(service, /visibleArchiveSources\(user\)/);
+  assert.doesNotMatch(service, /INSERT|UPDATE|DELETE/i, 'the review viewer must be read-only');
+});
+
+test('the review route is protected by the Document Archive permission', async () => {
+  const { permissionsForApiRequest } = await import('../src/lib/route-permissions.js');
+  const requirements = permissionsForApiRequest('GET', '/documents/archive/documents/requisition/1/review');
+  assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
 });

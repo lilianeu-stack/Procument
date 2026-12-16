@@ -52,9 +52,11 @@ test('Document Archive lists documents with search, filters and official actions
   for (const heading of ['Document Reference', 'Document Title', 'Document Type', 'Department', 'Created By', 'Creation Date', 'Status', 'Actions']) {
     assert.ok(page.includes(heading), `missing archive table column: ${heading}`);
   }
-  for (const action of ['View Document', 'Download PDF', 'Print', 'View Details']) {
+  for (const action of ['Download PDF', 'Print']) {
     assert.ok(page.includes(action), `missing archive action: ${action}`);
   }
+  assert.doesNotMatch(page, /title="View Document"/);
+  assert.doesNotMatch(page, /title="View Details"/);
   assert.match(page, /\/documents\/archive\/years/);
   assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/documents/);
   assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/days\/\$\{selectedDay\}\/documents/);
@@ -123,4 +125,21 @@ test('document sharing requires recipient review and backend confirmation', () =
   assert.match(inbox, /Documents shared with me/);
   assert.match(inbox, /Authorized/);
   assert.match(inbox, /Restricted/);
+});
+
+test('Review opens the complete procurement file in workflow order', () => {
+  const page = source('../src/components/portals/DocumentArchivePage.jsx');
+  const viewer = source('../src/components/portals/ProcurementReviewDocument.jsx');
+  assert.match(page, /async function openReview\(row\)/);
+  assert.match(page, /\/documents\/archive\/documents\/\$\{row\.sourceKey\}\/\$\{row\.recordId\}\/review/);
+  assert.match(page, /<ClipboardCheck size=\{12\} \/>Review/);
+  assert.match(page, /<ProcurementReviewDocument review=\{detail\.review\}/);
+  assert.match(page, /\/documents\/archive\/documents\/\$\{row\.sourceKey\}\/\$\{row\.recordId\}\/review\/pdf/);
+  assert.match(page, /Download Review PDF/);
+  assert.match(page, /\['document', 'Document'\], \['details', 'Details'\]/);
+  assert.match(viewer, /\{review\.stages\.map\(\(stage, stageIndex\)/);
+  assert.match(viewer, /\{stage\.title\}/);
+  assert.match(viewer, /stage\.applicable === false/);
+  assert.match(viewer, /<RecordDocument document=\{official\} \/>/);
+  assert.match(viewer, /entry\.message \|\| 'This workflow document has not been generated or uploaded yet\.'/);
 });

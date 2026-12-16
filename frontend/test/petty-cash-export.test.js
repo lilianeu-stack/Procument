@@ -13,6 +13,10 @@ test('Petty Cash payment records can be downloaded as PDF or Excel', () => {
 });
 
 test('the Petty Cash export shows the item details and when the payment was confirmed', () => {
+  const reportDefinition = exportsService.slice(
+    exportsService.indexOf('  pettyCashPayments: {'),
+    exportsService.indexOf('  invoices: {')
+  );
   const definition = exportsService.slice(
     exportsService.indexOf('  pettyCashInstruction: {'),
     exportsService.indexOf('  storeRequest: {')
@@ -21,7 +25,15 @@ test('the Petty Cash export shows the item details and when the payment was conf
   assert.ok(definition.includes('${REQUISITION_DISPLAY_SQL}'));
   assert.ok(definition.includes('FROM requisition_items ri'));
   assert.ok(definition.includes('AS confirmedAt'));
+  assert.ok(definition.includes('paymentsSql:'));
+  assert.ok(definition.includes("COALESCE(p.momo_identification_type, '') AS 'MoMo identification type'"));
+  assert.ok(definition.includes("COALESCE(p.momo_identification_value, '') AS 'MoMo identification value'"));
   assert.ok(!definition.includes('activitySql'));
+  assert.ok(reportDefinition.includes("AS 'Payment details'"));
+  assert.ok(reportDefinition.includes('p.momo_identification_type'));
+  assert.ok(reportDefinition.includes('p.momo_identification_value'));
+  assert.ok(exportsService.includes("table('Payments', record.payments)"));
+  assert.ok(exportsService.includes("addSheet('Payments', record.payments)"));
   assert.ok(exportsService.includes('confirmedAt: localDateTime(row.confirmedAt)'));
   assert.ok(exportsService.includes("confirmedAt: 'Payment confirmed on'"));
   assert.ok(exportsService.includes("Number(row.assignedToId) !== Number(user.id)"));

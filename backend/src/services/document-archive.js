@@ -230,7 +230,7 @@ const SOURCES = [
     key: 'requisition',
     idColumn: 'r.id',
     dateColumn: 'r.created_at',
-    roles: ['admin', 'procurement', 'approver', 'supervisor', 'requestor'],
+    roles: ['admin', 'procurement', 'approver', 'supervisor', 'requestor', 'finance'],
     scope: requisitionScope,
     select: `
       SELECT 'requisition' AS sourceKey, r.id AS recordId,
@@ -278,7 +278,7 @@ const SOURCES = [
     key: 'rfq',
     idColumn: 'f.id',
     dateColumn: 'f.created_at',
-    roles: ['admin', 'procurement', 'committee'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     scope: all,
     select: `
       SELECT 'rfq' AS sourceKey, f.id AS recordId,
@@ -302,7 +302,7 @@ const SOURCES = [
     key: 'quotation',
     idColumn: 'q.id',
     dateColumn: 'q.created_at',
-    roles: ['admin', 'procurement', 'committee'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     scope: all,
     select: `
       SELECT 'quotation' AS sourceKey, q.id AS recordId,
@@ -401,7 +401,7 @@ const SOURCES = [
     key: 'goodsReceipt',
     idColumn: 'g.id',
     dateColumn: 'g.received_at',
-    roles: ['admin', 'procurement', 'storekeeper'],
+    roles: ['admin', 'procurement', 'storekeeper', 'finance'],
     scope: all,
     select: `
       SELECT 'goodsReceipt' AS sourceKey, g.id AS recordId,
@@ -553,7 +553,7 @@ const SOURCES = [
     key: 'purchaseOrderApproval',
     idColumn: 'par.id',
     dateColumn: 'par.created_at',
-    roles: ['admin', 'procurement', 'approver'],
+    roles: ['admin', 'procurement', 'approver', 'finance'],
     scope: all,
     select: `
       SELECT 'purchaseOrderApproval' AS sourceKey, par.id AS recordId,
@@ -578,7 +578,7 @@ const SOURCES = [
     key: 'committeeReview',
     idColumn: 'rv.id',
     dateColumn: 'rv.created_at',
-    roles: ['admin', 'procurement', 'committee'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     scope: all,
     select: `
       SELECT 'committeeReview' AS sourceKey, rv.id AS recordId,
@@ -626,7 +626,12 @@ const SOURCES = [
 
 function sourceForUser(source, user) {
   if (canReadEntireArchive(user)) return { ...source, scope: all() };
-  if (!source.roles.some((role) => rolesOf(user).has(role))) return null;
+  const roles = rolesOf(user);
+  if (roles.has('finance') && !roles.has('admin') && !roles.has('procurement')
+    && ['requisition', 'rfq', 'quotation', 'goodsReceipt', 'purchaseOrderApproval', 'committeeReview'].includes(source.key)) {
+    return { ...source, scope: { sql: 'r.finance_forwarded_at IS NOT NULL', params: [] } };
+  }
+  if (!source.roles.some((role) => roles.has(role))) return null;
   const scope = source.scope(user);
   if (!scope) return null;
   return { ...source, scope };

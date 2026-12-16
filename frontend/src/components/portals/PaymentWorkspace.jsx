@@ -25,6 +25,13 @@ function idempotencyKey() {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
+function validMomoPhoneNumber(value) {
+  const digits = value.replace(/\D/g, '');
+  const minimumDigits = value.startsWith('+') ? 8 : 7;
+  return /^\+?[0-9](?:[0-9\s()-]*[0-9])?$/.test(value)
+    && digits.length >= minimumDigits && digits.length <= 15;
+}
+
 function Stat({ label, value, note, onClick }) {
   return <button type="button" onClick={onClick} className="min-h-36 rounded-2xl border border-brand bg-white p-5 text-left shadow-sm transition hover:border-accent-border hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
     <div className="text-[11px] font-extrabold uppercase tracking-wide text-black">{label}</div>
@@ -101,6 +108,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [detailKind, setDetailKind] = useState('');
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [reason, setReason] = useState('');
@@ -117,6 +125,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [paymentDate, setPaymentDate] = useState(localDate());
   const [paymentReference, setPaymentReference] = useState('');
   const [pettyMethod, setPettyMethod] = useState('MoMo');
+  const [momoIdentificationType, setMomoIdentificationType] = useState('');
+  const [momoIdentificationValue, setMomoIdentificationValue] = useState('');
   const [remarks, setRemarks] = useState('');
   const [proof, setProof] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -234,7 +244,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   }
 
   async function openInstruction(instructionId, options = {}) {
-    setLoadingDetail(true); setError('');
+    setLoadingDetail(true); setError(''); setNotice('');
     try {
       const response = await portalApi.getPettyCashInstruction(instructionId);
       setDetail(response.instruction);
@@ -243,12 +253,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const total = Number(response.instruction.amount || 0) - Number(response.instruction.paidAmount || 0);
       setAmount(total > 0 ? amountInput(total) : '');
       setRecipient(response.instruction.recipientName || '');
+      setMomoIdentificationType('');
+      setMomoIdentificationValue('');
     } catch (exception) { setError(exception.message || 'Payment instruction could not be opened.'); }
     finally { setLoadingDetail(false); }
   }
 
-  async function runAction(action, callback, financeStepAfterReload = null) {
-    setBusy(true); setError('');
+  async function runAction(action, callback, financeStepAfterReload = null, successMessage = '') {
+    setBusy(true); setError(''); setNotice('');
     try {
       await callback();
       setReason('');
@@ -258,6 +270,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       else if (detailKind === 'petty') await openInstruction(detail.id);
       if (detailKind === 'finance' && financeStepAfterReload) setFinanceStep(financeStepAfterReload);
       if (action) setRows((current) => current.map((row) => row.id === detail.id ? { ...row, status: action } : row));
+      if (successMessage) setNotice(successMessage);
     } catch (exception) {
       setError(exception.message || 'The payment workflow action failed.');
     } finally { setBusy(false); }
@@ -455,13 +468,19 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search request, requester or status" className="field mb-4 max-w-md bg-white" />
       {error && <ErrorState message={error} />}
       {!filteredRows.length ? <EmptyState title="No payments recorded" description="Confirmed payments will appear here." /> :
-        <TableScroll minWidth={800}><table className="w-full text-left text-xs">
-          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Original request', 'Requested by', 'Department', 'Payment date', 'Payment status', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
+        <TableScroll minWidth={950}><table className="w-full text-left text-xs">
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Original request', 'Requested by', 'Department', 'Payment date', 'Payment method / MoMo ID', 'Payment status', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{filteredRows.map((item) => <tr key={item.id}>
             <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || item.originalDocumentRef || item.paymentRequestReference}</td>
             <td className="px-3 py-3">{item.requesterName || '—'}</td>
             <td className="px-3 py-3">{item.department || '—'}</td>
             <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td>
+            <td className="px-3 py-3">
+              <div>{item.paymentMethod || '—'}</div>
+              {item.momoIdentificationType && <div className="mt-1 break-all text-[10px]">
+                {item.momoIdentificationType === 'PHONE_NUMBER' ? 'Phone number' : 'MoMo code'}: {item.momoIdentificationValue}
+              </div>}
+            </td>
             <td className="px-3 py-3"><StatusBadge value={item.paymentStatus} /></td>
             <td className="px-3 py-3">{item.paidByName}</td>
             <td className="px-3 py-3"><ViewButton onClick={() => openInstruction(item.instructionId, { history: true })}>View history</ViewButton></td>
@@ -568,6 +587,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   return <>
     <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
     {error && <ErrorState message={error} />}
+    {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-center text-xs font-semibold text-black">{notice}</p>}
     {detailKind === 'petty' && <div className="flex flex-wrap justify-end gap-2">
       <DownloadButton type="pettyCashInstruction" id={detail.id} format="pdf" label="Download PDF" />
       <DownloadButton type="pettyCashInstruction" id={detail.id} format="xlsx" label="Download Excel" />
@@ -659,7 +679,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         </label>
         <div className="flex flex-wrap gap-2">
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Finance Rejected', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Rejected', reason }))} className={secondaryButtonClass()}>Reject</button>
-          <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason }))} className={primaryButtonClass()}>Approve</button>
+          <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Finance Approved', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Approved', reason }))} className={primaryButtonClass()}>Accept</button>
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Returned for Clarification', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Returned for Clarification', reason }))} className={secondaryButtonClass()}>Request more information</button>
         </div>
       </> : detail.status === 'Finance Approved' && financeStep === 'next' ? <>
@@ -773,6 +793,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       </div>}
       {['Accepted', 'In Progress', 'Partially Paid'].includes(detail.instructionStatus) && (remaining > 0 || openAmount) && <form className="space-y-3 border-t border-brand pt-4" onSubmit={async (event) => {
         event.preventDefault();
+        setNotice('');
+        if (pettyMethod === 'MoMo' && momoIdentificationType === 'PHONE_NUMBER'
+          && !validMomoPhoneNumber(momoIdentificationValue.trim())) {
+          setError('Enter a valid MoMo phone number with 7 to 15 digits, including its country code when applicable.');
+          return;
+        }
         await runAction('', async () => {
           // Instructions accepted before this change may still be waiting to start.
           if (detail.instructionStatus === 'Accepted') await portalApi.actOnPettyCashInstruction(detail.id, { action: 'Start Payment' });
@@ -780,11 +806,13 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           // Confirming pays the full remaining balance so the request closes in one step.
           await portalApi.recordPettyCashPayment(detail.id, {
             amount: openAmount ? Number(amount).toFixed(2) : remaining.toFixed(2), paymentDate, paymentMethod: pettyMethod, paymentReference, recipientName: recipient, remarks,
+            momoIdentificationType: pettyMethod === 'MoMo' ? momoIdentificationType : null,
+            momoIdentificationValue: pettyMethod === 'MoMo' ? momoIdentificationValue : null,
             proof: proofData, idempotencyKey: submissionKey.current
           });
           submissionKey.current = idempotencyKey();
           setProof(null); setPaymentReference(''); setRemarks('');
-        });
+        }, null, 'Payment was recorded successfully.');
       }}>
         <h4 className="text-xs font-extrabold uppercase tracking-wide">Record actual disbursement</h4>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -792,11 +820,43 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
             <input required type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="field mt-1 w-full bg-white" />
           </label>
           <label className="text-xs font-bold">Payment method
-            <select required value={pettyMethod} onChange={(event) => setPettyMethod(event.target.value)} className="field mt-1 w-full bg-white">
+            <select required value={pettyMethod} onChange={(event) => {
+              setPettyMethod(event.target.value);
+              setMomoIdentificationType('');
+              setMomoIdentificationValue('');
+              setError('');
+            }} className="field mt-1 w-full bg-white">
               <option value="MoMo">MoMo</option>
               <option value="In hand">In hand</option>
             </select>
           </label>
+          {pettyMethod === 'MoMo' && <label className="text-xs font-bold">MoMo identification type
+            <select required value={momoIdentificationType} onChange={(event) => {
+              setMomoIdentificationType(event.target.value);
+              setMomoIdentificationValue('');
+              setError('');
+            }} className="field mt-1 w-full bg-white">
+              <option value="">Select an identification type</option>
+              <option value="PHONE_NUMBER">Phone Number</option>
+              <option value="MOMO_CODE">MoMo Code</option>
+            </select>
+          </label>}
+          {pettyMethod === 'MoMo' && momoIdentificationType === 'PHONE_NUMBER' && <label className="text-xs font-bold">MoMo phone number
+            <input required type="tel" inputMode="tel" autoComplete="tel" maxLength={50}
+              value={momoIdentificationValue} onChange={(event) => {
+                setMomoIdentificationValue(event.target.value);
+                setError('');
+              }}
+              className="field mt-1 w-full bg-white" placeholder="+250 7XX XXX XXX" />
+          </label>}
+          {pettyMethod === 'MoMo' && momoIdentificationType === 'MOMO_CODE' && <label className="text-xs font-bold">MoMo Code
+            <input required type="text" maxLength={120}
+              value={momoIdentificationValue} onChange={(event) => {
+                setMomoIdentificationValue(event.target.value);
+                setError('');
+              }}
+              className="field mt-1 w-full bg-white" />
+          </label>}
           <label className="text-xs font-bold">Amount paid ({detail.currency || 'RWF'})
             {openAmount
               ? <input required type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} className="field mt-1 w-full bg-white" placeholder="0" aria-label="Amount paid" />
@@ -825,10 +885,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     {(detail.payments || []).length > 0 && <section>
       <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Payment history</h3>
       <TableScroll minWidth={600}><table className="w-full text-left text-xs">
-        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Reference', 'Method', 'Amount', 'Recipient', 'Recorded by'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
+        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Reference', 'Method', 'MoMo identification', 'Amount', 'Recipient', 'Recorded by'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
         <tbody className="divide-y divide-subtle">{detail.payments.map((payment) => <tr key={payment.id}>
           <td className="px-3 py-2">{dateLabel(payment.paymentDate || payment.createdAt)}</td><td className="px-3 py-2">{payment.paymentReference}</td>
-          <td className="px-3 py-2">{payment.paymentMethod || '—'}</td><td className="px-3 py-2">{currency(payment.amount, detail.currency)}</td>
+          <td className="px-3 py-2">{payment.paymentMethod || '—'}</td>
+          <td className="px-3 py-2 break-all">{payment.momoIdentificationType
+            ? `${payment.momoIdentificationType === 'PHONE_NUMBER' ? 'Phone number' : 'MoMo code'}: ${payment.momoIdentificationValue}`
+            : '—'}</td>
+          <td className="px-3 py-2">{currency(payment.amount, detail.currency)}</td>
           <td className="px-3 py-2">{payment.recipientName}</td><td className="px-3 py-2">{payment.paidByName || payment.paidBy}</td>
         </tr>)}</tbody>
       </table></TableScroll>

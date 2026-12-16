@@ -1,11 +1,11 @@
-import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, CalendarDays, ChevronRight, Download, FileSearch,
+  ArrowLeft, CalendarDays, ChevronRight, ClipboardCheck, Download, FileSearch,
   FolderArchive, Inbox, Plus, Printer, Search, Send, Share2, Trash2, X
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
+import ProcurementReviewDocument from './ProcurementReviewDocument.jsx';
 import { api } from '../../services/api.js';
 import { downloadBinary, previewBinary } from '../../utils/attachments.js';
 import { dateTimeLabel } from '../../utils/format.js';
@@ -460,6 +460,22 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     }
   }
 
+  async function openReview(row) {
+    setDetail(null);
+    setDetailError('');
+    setDetailLoading(true);
+    setDetailTab('document');
+    setAutoPrint(false);
+    try {
+      const response = await api(`/documents/archive/documents/${row.sourceKey}/${row.recordId}/review`);
+      setDetail(response);
+    } catch (exception) {
+      setDetailError(exception.message || 'The procurement file could not be opened.');
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
   async function download(row) {
     setDownloadBusy(`${row.sourceKey}-${row.recordId}`);
     setNotice('');
@@ -471,6 +487,23 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       setNotice(`Downloaded ${row.reference || 'document'}.pdf`);
     } catch (exception) {
       showFeedback('error', exception.message || 'The document could not be downloaded.');
+    } finally {
+      setDownloadBusy('');
+    }
+  }
+
+  async function downloadReview(row) {
+    setDownloadBusy(`${row.sourceKey}-${row.recordId}-review`);
+    setNotice('');
+    try {
+      const fileName = `Procurement-review-${row.reference || 'document'}.pdf`;
+      await downloadBinary(
+        `/documents/archive/documents/${row.sourceKey}/${row.recordId}/review/pdf`,
+        fileName
+      );
+      setNotice(`Downloaded ${fileName}`);
+    } catch (exception) {
+      showFeedback('error', exception.message || 'The procurement review could not be downloaded.');
     } finally {
       setDownloadBusy('');
     }
@@ -559,7 +592,9 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   </Modal> : null;
 
   const detailNode = (detailLoading || detail || detailError) ? <Modal
-    title={detail?.document?.reference ? `Archived document details · ${detail.document.reference}` : 'Archived document details'} size="xl"
+    title={detail?.review
+      ? `Procurement document review · ${detail.review.root?.requestReference || detail.document?.reference || ''}`
+      : detail?.document?.reference ? `Archived document details · ${detail.document.reference}` : 'Archived document details'} size="xl"
     onClose={() => { setDetail(null); setDetailError(''); }}>
     {detailLoading ? <LoadingState label="Loading document…" />
       : detailError ? <ErrorState message={detailError} />
@@ -573,20 +608,33 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 </button>)}
             </div>
             <div className="flex flex-wrap gap-2">
+              {!detail.review && <button type="button" onClick={() => openReview(detail.document)}
+                className={secondaryButtonClass()}>
+                <ClipboardCheck size={14} />Review
+              </button>}
               <button type="button" onClick={() => { setDetail(null); setDetailError(''); openArchiveForm(detail.document); }}
                 className={secondaryButtonClass()}>
                 <Plus size={14} />Archive Document
               </button>
               <PrintButton label="Print" />
-              <button type="button" onClick={() => download(detail.document)}
-                disabled={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`}
+              <button type="button"
+                onClick={() => (detail.review ? downloadReview(detail.document) : download(detail.document))}
+                disabled={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
+                  || downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}-review`}
                 className={secondaryButtonClass('disabled:opacity-50')}>
-                <Download size={14} />{downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}` ? 'Preparing…' : 'Download PDF'}
+                <Download size={14} />{(downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
+                  || downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}-review`)
+                  ? 'Preparing…' : detail.review ? 'Download Review PDF' : 'Download PDF'}
               </button>
             </div>
           </div>
           {detailTab === 'document'
-            ? <RecordDocument document={detail.official} />
+            ? detail.review
+              ? <ProcurementReviewDocument review={detail.review}
+                  onViewDocument={(source) => openDetail(source, 'document')}
+                  onDownloadDocument={(source) => download(source)}
+                  onPrintDocument={(source) => openDetail(source, 'document', true)} />
+              : <RecordDocument document={detail.official} />
             : <div className="space-y-4">
               <section className="border border-brand bg-white">
                 <h3 className="border-b border-subtle px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">Document details</h3>
@@ -849,12 +897,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                     <td className="px-3 py-3">{row.createdBy || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-3">{dateTimeLabel(row.createdAt)}</td>
                     <td className="px-3 py-3">{row.status || '—'}</td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap gap-1.5">
-                        <ViewButton onClick={() => openDetail(row, 'document')} title="View Document" />
-                        <button type="button" onClick={() => openDetail(row, 'details')} title="View Details"
-                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-                          <FileSearch size={12} />Details
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <div className="flex flex-nowrap gap-1.5">
+                        <button type="button" onClick={() => openReview(row)} title="Review complete procurement file"
+                          className="inline-flex items-center gap-1 border border-brand bg-brand px-2 py-1 text-[10px] font-bold text-black hover:bg-accent-tint">
+                          <ClipboardCheck size={12} />Review
                         </button>
                         <button type="button" disabled={downloadBusy === `${row.sourceKey}-${row.recordId}`} onClick={() => download(row)}
                           title="Download PDF"
