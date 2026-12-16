@@ -44,6 +44,19 @@ test('existing procurement records can be linked without creating a second recor
   assert.match(form, /relatedSourceKey: linked\?\.sourceKey/);
   assert.match(form, /relatedRecordId: linked\?\.recordId/);
   assert.match(form, /Link an existing procurement record/);
+  assert.match(form, /initialDocument/);
+  assert.match(form, /archiveFormTypeForSource/);
+  assert.match(form, /rfq: 'RFQ'/);
+  assert.match(form, /purchaseOrder: 'Purchase Order \(PO\)'/);
+  assert.match(form, /pricingResponse: 'Supplier Response \/ Quotation'/);
+});
+
+test('archive links from RFQ, PO and supplier response rows open the pre-filled form', () => {
+  const page = source('../src/components/portals/DocumentArchivePage.jsx');
+  assert.match(page, /archiveFormTypeForSource\(row\.sourceKey, row\.documentType\)/);
+  assert.match(page, /onClick=\{\(\) => openArchiveForm\(row\)\}/);
+  assert.match(page, /openArchiveForm\(detail\.document\)/);
+  assert.match(page, /initialDocument=\{archiveSeed\}/);
 });
 
 test('the archive page exposes the form and renders archived attachments', () => {

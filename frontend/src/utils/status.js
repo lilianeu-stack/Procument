@@ -28,6 +28,7 @@ export const STATUS_LABELS = {
   'Procurement Rejected': 'Procurement Rejected',
   Processing: 'Processing',
   Completed: 'Completed',
+  'Payment Completed': 'Payment Completed',
   Cancelled: 'Cancelled',
   // Legacy / generic values still used outside the portals.
   Pending: 'Pending',
@@ -84,6 +85,7 @@ export const STATUS_TONES = {
   'Procurement Rejected': 'red',
   Processing: 'blue',
   Completed: 'emerald',
+  'Payment Completed': 'emerald',
   Cancelled: 'slate',
   Pending: 'amber',
   Approved: 'emerald',
@@ -112,15 +114,15 @@ export const STATUS_TONES = {
 };
 
 export const BADGE_TONES = {
-  slate: 'border border-brand bg-white text-black',
-  blue: 'border border-brand bg-white text-black',
-  indigo: 'border border-brand bg-white text-black',
-  amber: 'border border-brand bg-white text-black',
-  orange: 'border border-brand bg-white text-black',
-  emerald: 'border border-brand bg-white text-black',
-  green: 'border border-brand bg-white text-black',
-  red: 'border border-brand bg-white text-black',
-  rose: 'border border-brand bg-white text-black'
+  slate: 'border-slate-200 bg-slate-50 text-black',
+  blue: 'border-blue-200 bg-blue-50 text-black',
+  indigo: 'border-indigo-200 bg-indigo-50 text-black',
+  amber: 'border-amber-300 bg-amber-50 text-black',
+  orange: 'border-orange-300 bg-orange-50 text-black',
+  emerald: 'border-emerald-300 bg-emerald-50 text-black',
+  green: 'border-green-300 bg-green-50 text-black',
+  red: 'border-red-300 bg-red-50 text-black',
+  rose: 'border-rose-300 bg-rose-50 text-black'
 };
 
 export function statusLabel(value) {

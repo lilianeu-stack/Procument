@@ -8,6 +8,7 @@ import {
   primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { statusTone } from '../../utils/status.js';
 
 function transactionKey() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -211,7 +212,9 @@ export default function StockKeeperIssueRequests({ portalApi, query = {}, initia
                   </span>)}
                 </td>
                 <td className="px-3 py-3">{group.supervisorName || '—'}</td>
-                <td className="px-3 py-3"><PortalBadge>{group.status || 'Awaiting Stock Issue'}</PortalBadge></td>
+                <td className="px-3 py-3"><PortalBadge tone={statusTone(group.status || 'Awaiting Stock Issue')}>
+                  {group.status || 'Awaiting Stock Issue'}
+                </PortalBadge></td>
                 <td className="px-3 py-3">
                   <div className="flex flex-wrap gap-1.5">
                     <ViewButton onClick={() => loadDetail(group.requestId)} />

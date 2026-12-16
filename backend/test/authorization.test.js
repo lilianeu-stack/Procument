@@ -134,16 +134,23 @@ test('Supervisor requisition API grants support the merged Requester workflow', 
 
 test('notification self-service is scoped to the authenticated user', () => {
   const readRules = permissionsForApiRequest('GET', '/notifications');
+  const moduleReadRules = permissionsForApiRequest('PATCH', '/notifications/read-module');
   const createRules = permissionsForApiRequest('POST', '/notifications');
   assert.equal(readRules[0].action, 'read');
   assert.equal(readRules[0].scope, 'own');
+  assert.equal(moduleReadRules[0].action, 'read');
+  assert.equal(moduleReadRules[0].scope, 'own');
   assert.equal(createRules[0].action, 'create');
   assert.equal(createRules[0].scope, 'own');
   assert.ok(rolePermissions.supervisor.includes('read_notifications'));
   assert.ok(rolePermissions.supervisor.includes('create_notifications'));
+  assert.ok(rolePermissions.auditor.includes('read_notifications'));
   assert.equal(hasApiPermission([
     { action: 'read', subject: 'Notification', ownUserOnly: true }
   ], readRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'read', subject: 'Notification', ownUserOnly: true }
+  ], moduleReadRules), true);
   assert.equal(hasApiPermission([
     { action: 'create', subject: 'Notification', ownUserOnly: true }
   ], createRules), true);

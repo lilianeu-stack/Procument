@@ -106,6 +106,13 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
+  if (role === 'auditor') {
+    return [
+      SIDEBAR_PAGES.receivedRequests, SIDEBAR_PAGES.rfqs,
+      SIDEBAR_PAGES.emailInbox, SIDEBAR_PAGES.purchaseOrders,
+      SIDEBAR_PAGES.notifications
+    ];
+  }
   if (role === 'committee') return [SIDEBAR_PAGES.rfqs];
   if (role === 'finance') return [
     SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
@@ -386,8 +393,8 @@ router.get('/sidebar-counts', async (req, res, next) => {
 });
 
 // Called only after a module page has loaded its own data successfully. The
-// page name is validated against the caller's role, so a user cannot clear
-// another portal's module or a private-message badge by guessing a page name.
+// page name and module grant are validated, so a user cannot clear another
+// portal's module or a private-message badge by guessing a page name.
 router.patch('/notifications/read-module', async (req, res, next) => {
   try {
     const page = String(req.body?.page || '');

@@ -1,17 +1,17 @@
-import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, CalendarDays, ChevronRight, Download, FileSearch,
+  ArrowLeft, CalendarDays, ChevronRight, ClipboardCheck, Download, FileSearch,
   FolderArchive, Inbox, Plus, Printer, Search, Send, Share2, Trash2, X
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
+import ProcurementReviewDocument from './ProcurementReviewDocument.jsx';
 import { api } from '../../services/api.js';
 import { downloadBinary, previewBinary } from '../../utils/attachments.js';
 import { dateTimeLabel } from '../../utils/format.js';
 import { rolesForUser } from '../../utils/access.js';
 import RecordDocument from '../documents/RecordDocument.jsx';
-import ArchiveDocumentForm from './ArchiveDocumentForm.jsx';
+import ArchiveDocumentForm, { archiveFormTypeForSource } from './ArchiveDocumentForm.jsx';
 import DocumentShareModal from './DocumentShareModal.jsx';
 import DocumentSharesModal from './DocumentSharesModal.jsx';
 import { EmptyState, ErrorState, LoadingState, TableScroll, secondaryButtonClass } from './PortalUi.jsx';
@@ -115,33 +115,6 @@ function MonthCard({ entry, onOpen, onSelectAll, selectBusy }) {
   </div>;
 }
 
-function DayCard({ entry, onOpen, onSelectAll, selectBusy }) {
-  return <div className="flex min-h-28 flex-col justify-between rounded-xl border border-brand bg-white transition-colors hover:bg-hover">
-    <button type="button" onClick={() => onOpen(entry.day)}
-      className="flex flex-1 flex-col justify-between p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
-      <span className="flex items-start justify-between gap-2">
-        <span>
-          <span className="block text-sm font-extrabold text-black">{dayLabel(entry)}</span>
-          <span className="mt-1 block text-[11px] text-black">
-            {entry.total} document{entry.total === 1 ? '' : 's'}
-          </span>
-        </span>
-        <CalendarDays size={18} className="shrink-0 text-black" aria-hidden="true" />
-      </span>
-      <span className="mt-4 inline-flex items-center gap-1 text-[10px] font-bold text-black">
-        Open day <ChevronRight size={12} />
-      </span>
-    </button>
-    {onSelectAll && <div className="flex items-center justify-between gap-2 border-t border-subtle px-4 py-2">
-      <button type="button" disabled={selectBusy || !entry.total} onClick={() => onSelectAll(entry)}
-        className="text-[10px] font-bold text-black hover:underline disabled:opacity-40">
-        Select All in Day
-      </button>
-      <span className="text-[10px] text-black">{entry.total}</span>
-    </div>}
-  </div>;
-}
-
 function SelectionBar({
   selected, onClear, onShare, onRemoveMonth, onRemoveYear
 }) {
@@ -192,9 +165,6 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [monthsLoading, setMonthsLoading] = useState(false);
   const [monthsError, setMonthsError] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(null);
-  const [days, setDays] = useState([]);
-  const [daysLoading, setDaysLoading] = useState(false);
-  const [daysError, setDaysError] = useState('');
   const [selectedDay, setSelectedDay] = useState(null);
   const [listing, setListing] = useState(null);
   const [listingLoading, setListingLoading] = useState(false);
@@ -216,6 +186,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [sharesBox, setSharesBox] = useState(null);
   const [initialShareId, setInitialShareId] = useState(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveSeed, setArchiveSeed] = useState(null);
   const [yearDialog, setYearDialog] = useState(null);
   const [yearInput, setYearInput] = useState('');
   const [yearError, setYearError] = useState('');
@@ -274,19 +245,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   }, [selectedYear]);
 
   useEffect(() => {
-    if (!selectedYear || !selectedMonth) { setDays([]); return undefined; }
-    let active = true;
-    setDaysLoading(true);
-    setDaysError('');
-    api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days`)
-      .then((response) => { if (active) setDays(response.days || []); })
-      .catch((exception) => { if (active) setDaysError(exception.message || 'The daily archive could not be loaded.'); })
-      .finally(() => { if (active) setDaysLoading(false); });
-    return () => { active = false; };
-  }, [selectedYear, selectedMonth]);
-
-  useEffect(() => {
-    if (!selectedYear || !selectedMonth || !selectedDay) { setListing(null); return undefined; }
+    if (!selectedYear || !selectedMonth) { setListing(null); return undefined; }
     let active = true;
     const timer = window.setTimeout(() => {
       setListingLoading(true);
@@ -295,7 +254,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       for (const [key, value] of Object.entries(filters)) {
         if (value !== '' && value !== null && value !== undefined) params.set(key, String(value));
       }
-      api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents?${params}`)
+      const path = selectedDay
+        ? `/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents`
+        : `/documents/archive/years/${selectedYear}/months/${selectedMonth}/documents`;
+      api(`${path}?${params}`)
         .then((response) => { if (active) setListing(response); })
         .catch((exception) => { if (active) setListingError(exception.message || 'The documents for this day could not be loaded.'); })
         .finally(() => { if (active) setListingLoading(false); });
@@ -314,11 +276,9 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     () => months.find((entry) => entry.month === selectedMonth)?.name || MONTH_FALLBACK[selectedMonth - 1] || '',
     [months, selectedMonth]
   );
-  const selectedDayEntry = useMemo(
-    () => days.find((entry) => entry.day === selectedDay)
-      || { day: selectedDay, month: selectedMonth, year: selectedYear },
-    [days, selectedDay, selectedMonth, selectedYear]
-  );
+  const selectedDayEntry = selectedDay
+    ? { day: selectedDay, month: selectedMonth, year: selectedYear }
+    : null;
 
   function showFeedback(type, message) {
     setFeedback({ type, message });
@@ -328,6 +288,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     setSelectedYear(year);
     setSelectedMonth(null);
     setSelectedDay(null);
+    setListing(null);
+    setListingError('');
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
   }
@@ -335,14 +297,20 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   function openMonth(month) {
     setSelectedMonth(month);
     setSelectedDay(null);
+    setListing(null);
+    setListingError('');
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
     setNotice('');
   }
 
-  function openDay(day) {
-    setSelectedDay(day);
-    setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
-    setNotice('');
+  function openArchiveForm(seed = null) {
+    setArchiveSeed(seed);
+    setArchiveOpen(true);
+  }
+
+  function canArchiveRow(row) {
+    return row.sourceKey !== 'archivedDocument'
+      && Boolean(archiveFormTypeForSource(row.sourceKey, row.documentType));
   }
 
   function setFilter(key, value) {
@@ -492,6 +460,22 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     }
   }
 
+  async function openReview(row) {
+    setDetail(null);
+    setDetailError('');
+    setDetailLoading(true);
+    setDetailTab('document');
+    setAutoPrint(false);
+    try {
+      const response = await api(`/documents/archive/documents/${row.sourceKey}/${row.recordId}/review`);
+      setDetail(response);
+    } catch (exception) {
+      setDetailError(exception.message || 'The procurement file could not be opened.');
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
   async function download(row) {
     setDownloadBusy(`${row.sourceKey}-${row.recordId}`);
     setNotice('');
@@ -503,6 +487,23 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       setNotice(`Downloaded ${row.reference || 'document'}.pdf`);
     } catch (exception) {
       showFeedback('error', exception.message || 'The document could not be downloaded.');
+    } finally {
+      setDownloadBusy('');
+    }
+  }
+
+  async function downloadReview(row) {
+    setDownloadBusy(`${row.sourceKey}-${row.recordId}-review`);
+    setNotice('');
+    try {
+      const fileName = `Procurement-review-${row.reference || 'document'}.pdf`;
+      await downloadBinary(
+        `/documents/archive/documents/${row.sourceKey}/${row.recordId}/review/pdf`,
+        fileName
+      );
+      setNotice(`Downloaded ${fileName}`);
+    } catch (exception) {
+      showFeedback('error', exception.message || 'The procurement review could not be downloaded.');
     } finally {
       setDownloadBusy('');
     }
@@ -526,7 +527,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     else selectDocuments(documentRows);
   }
 
-  const archiveAction = <button type="button" onClick={() => setArchiveOpen(true)}
+  const archiveAction = <button type="button" onClick={() => openArchiveForm()}
     className="inline-flex items-center gap-1.5 border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-hover">
     <Plus size={13} />Archive Document
   </button>;
@@ -591,7 +592,9 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   </Modal> : null;
 
   const detailNode = (detailLoading || detail || detailError) ? <Modal
-    title={detail?.document?.reference ? `Archived document details · ${detail.document.reference}` : 'Archived document details'} size="xl"
+    title={detail?.review
+      ? `Procurement document review · ${detail.review.root?.requestReference || detail.document?.reference || ''}`
+      : detail?.document?.reference ? `Archived document details · ${detail.document.reference}` : 'Archived document details'} size="xl"
     onClose={() => { setDetail(null); setDetailError(''); }}>
     {detailLoading ? <LoadingState label="Loading document…" />
       : detailError ? <ErrorState message={detailError} />
@@ -605,20 +608,33 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 </button>)}
             </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => { setDetail(null); setDetailError(''); setArchiveOpen(true); }}
+              {!detail.review && <button type="button" onClick={() => openReview(detail.document)}
+                className={secondaryButtonClass()}>
+                <ClipboardCheck size={14} />Review
+              </button>}
+              <button type="button" onClick={() => { setDetail(null); setDetailError(''); openArchiveForm(detail.document); }}
                 className={secondaryButtonClass()}>
                 <Plus size={14} />Archive Document
               </button>
               <PrintButton label="Print" />
-              <button type="button" onClick={() => download(detail.document)}
-                disabled={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`}
+              <button type="button"
+                onClick={() => (detail.review ? downloadReview(detail.document) : download(detail.document))}
+                disabled={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
+                  || downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}-review`}
                 className={secondaryButtonClass('disabled:opacity-50')}>
-                <Download size={14} />{downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}` ? 'Preparing…' : 'Download PDF'}
+                <Download size={14} />{(downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
+                  || downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}-review`)
+                  ? 'Preparing…' : detail.review ? 'Download Review PDF' : 'Download PDF'}
               </button>
             </div>
           </div>
           {detailTab === 'document'
-            ? <RecordDocument document={detail.official} />
+            ? detail.review
+              ? <ProcurementReviewDocument review={detail.review}
+                  onViewDocument={(source) => openDetail(source, 'document')}
+                  onDownloadDocument={(source) => download(source)}
+                  onPrintDocument={(source) => openDetail(source, 'document', true)} />
+              : <RecordDocument document={detail.official} />
             : <div className="space-y-4">
               <section className="border border-brand bg-white">
                 <h3 className="border-b border-subtle px-4 py-3 text-xs font-extrabold uppercase tracking-wide text-black">Document details</h3>
@@ -686,8 +702,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     onClose={() => setShareOpen(false)} onShared={handleShared}
     onError={(message) => showFeedback('error', message)} /> : null;
 
-  const archiveNode = archiveOpen ? <ArchiveDocumentForm user={user}
-    onClose={() => setArchiveOpen(false)}
+  const archiveNode = archiveOpen ? <ArchiveDocumentForm user={user} initialDocument={archiveSeed}
+    onClose={() => { setArchiveOpen(false); setArchiveSeed(null); }}
     onSaved={(result) => {
       showFeedback('success', `Document ${result.reference || ''} was archived under ${result.documentDate || 'its document date'}.`);
       void loadYears();
@@ -767,7 +783,8 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
           </div> : <EmptyState title="No months available"
             description={`No documents have been filed under ${selectedYear} yet. Months appear only when documents exist.`} />}
     </>;
-  } else if (!selectedDay) {
+  } else {
+    const archivePeriod = selectedDay ? dayLabel(selectedDayEntry) : periodLabel(selectedYear, monthName);
     content = <>
       <button type="button" onClick={() => { setSelectedMonth(null); setSelectedDay(null); }}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
@@ -775,48 +792,18 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Daily archive</p>
-          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{periodLabel(selectedYear, monthName)}</h1>
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">
+            {selectedDay ? 'Day archive' : 'Monthly archive'}
+          </p>
+          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">
+            Documents in {archivePeriod}
+          </h1>
           <p className="mt-2 text-xs leading-5 text-black">
-            Days of {periodLabel(selectedYear, monthName)} that contain documents. Empty days are not generated.
+            {listing?.total ?? 0} document{listing?.total === 1 ? '' : 's'} found for {archivePeriod}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canShare && <button type="button" disabled={bulkBusy === `month-${selectedYear}-${selectedMonth}`}
-            onClick={() => selectAllInMonth({ year: selectedYear, month: selectedMonth, name: monthName })}
-            className={secondaryButtonClass('disabled:opacity-40')}>
-            Select All in Month
-          </button>}
-          {sharedActions}
-        </div>
-      </header>
-      {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</p>}
-      {selectionNode}
-      {daysLoading ? <LoadingState label="Loading daily archive…" />
-        : daysError ? <ErrorState message={daysError} onRetry={() => setSelectedMonth(selectedMonth)} />
-          : days.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-            {days.map((entry) => <DayCard key={entry.day} entry={entry} onOpen={openDay}
-              onSelectAll={canShare ? selectAllInDay : undefined}
-              selectBusy={bulkBusy === `day-${entry.year}-${entry.month}-${entry.day}`} />)}
-          </div> : <EmptyState title="No days available"
-            description={`No documents have been filed under ${periodLabel(selectedYear, monthName)}. Days appear only when documents exist.`} />}
-    </>;
-  } else {
-    content = <>
-      <button type="button" onClick={() => setSelectedDay(null)}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-        <ArrowLeft size={14} />All days of {periodLabel(selectedYear, monthName)}
-      </button>
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Day archive</p>
-          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{dayLabel(selectedDayEntry)}</h1>
-          <p className="mt-2 text-xs leading-5 text-black">
-            {listing?.total ?? 0} document{listing?.total === 1 ? '' : 's'} created on {dayLabel(selectedDayEntry)}.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {canShare && <button type="button" disabled={bulkBusy === `day-${selectedYear}-${selectedMonth}-${selectedDay}`}
+          {canShare && selectedDay && <button type="button" disabled={bulkBusy === `day-${selectedYear}-${selectedMonth}-${selectedDay}`}
             onClick={() => selectAllInDay(selectedDayEntry)}
             className={secondaryButtonClass('disabled:opacity-40')}>
             Select All in Day
@@ -867,11 +854,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
         </label>
       </div>
 
-      {listingLoading && !documentRows.length ? <LoadingState label="Loading documents for this day…" />
+      {listingLoading && !documentRows.length ? <LoadingState label={`Loading documents for ${archivePeriod}…`} />
         : listingError ? <ErrorState message={listingError} onRetry={() => setFilters((current) => ({ ...current }))} />
           : <section className="overflow-hidden border border-brand bg-white">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle px-4 py-3">
-              <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">Documents created on {dayLabel(selectedDayEntry)}</h2>
+              <h2 className="text-xs font-extrabold uppercase tracking-wide text-black">Documents in {archivePeriod}</h2>
               <span className="text-[10px] font-bold text-black">{listing?.total ?? 0} result{listing?.total === 1 ? '' : 's'}</span>
             </div>
             {documentRows.length ? <TableScroll minWidth={canShare ? 1180 : 1120}>
@@ -893,7 +880,14 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                         onChange={() => toggleDocument(row)}
                         aria-label={`Select Document ${row.reference || row.recordId}`} />
                     </td>}
-                    <td className="px-3 py-3 font-bold text-black">{row.reference || '—'}</td>
+                    <td className="px-3 py-3 font-bold text-black">
+                      {canArchiveRow(row)
+                        ? <button type="button" onClick={() => openArchiveForm(row)} className="text-left hover:underline"
+                            title="Open the Archive Document form for this record">
+                            {row.reference || '—'}
+                          </button>
+                        : row.reference || '—'}
+                    </td>
                     <td className="max-w-[280px] px-3 py-3">
                       <span className="font-semibold text-black">{row.title || '—'}</span>
                       {row.summary && <span className="mt-1 block truncate text-[10px] text-black" title={row.summary}>{row.summary}</span>}
@@ -903,12 +897,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                     <td className="px-3 py-3">{row.createdBy || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-3">{dateTimeLabel(row.createdAt)}</td>
                     <td className="px-3 py-3">{row.status || '—'}</td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap gap-1.5">
-                        <ViewButton onClick={() => openDetail(row, 'document')} title="View Document" />
-                        <button type="button" onClick={() => openDetail(row, 'details')} title="View Details"
-                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-                          <FileSearch size={12} />Details
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <div className="flex flex-nowrap gap-1.5">
+                        <button type="button" onClick={() => openReview(row)} title="Review complete procurement file"
+                          className="inline-flex items-center gap-1 border border-brand bg-brand px-2 py-1 text-[10px] font-bold text-black hover:bg-accent-tint">
+                          <ClipboardCheck size={12} />Review
                         </button>
                         <button type="button" disabled={downloadBusy === `${row.sourceKey}-${row.recordId}`} onClick={() => download(row)}
                           title="Download PDF"
@@ -919,13 +912,17 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                           className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
                           <Printer size={12} />Print
                         </button>
+                        {canArchiveRow(row) && <button type="button" onClick={() => openArchiveForm(row)} title="Archive this document"
+                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
+                          <FolderArchive size={12} />Archive
+                        </button>}
                       </div>
                     </td>
                   </tr>)}
                 </tbody>
               </table>
             </TableScroll> : <EmptyState title="No documents available"
-              description={`No documents were created on ${dayLabel(selectedDayEntry)}${filters.search || filters.category || filters.department || filters.createdBy || filters.status ? ' matching these filters' : ''}.`} />}
+              description={`No documents were found for ${archivePeriod}${filters.search || filters.category || filters.department || filters.createdBy || filters.status ? ' matching these filters' : ''}.`} />}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle px-4 py-3">
               <span className="text-[10px] text-black">
                 Page {listing?.page || 1} of {totalPages}

@@ -128,6 +128,18 @@ function all() {
   return { sql: '1 = 1', params: [] };
 }
 
+// An explicit archive grant lets Auditors review every source; other roles
+// remain constrained by each source's role and record scope.
+function canReadEntireArchive(user) {
+  return rolesOf(user).has('auditor')
+    && Array.isArray(user?.permissions)
+    && user.permissions.some((permission) =>
+      permission.subject === 'DocumentArchive'
+      && ['read', 'review', 'manage'].includes(permission.action)
+      && !permission.ownUserOnly
+    );
+}
+
 function hodDepartmentScope(user, departmentColumn) {
   const clauses = [];
   const params = [];
@@ -218,7 +230,7 @@ const SOURCES = [
     key: 'requisition',
     idColumn: 'r.id',
     dateColumn: 'r.created_at',
-    roles: ['admin', 'procurement', 'approver', 'supervisor', 'requestor'],
+    roles: ['admin', 'procurement', 'approver', 'supervisor', 'requestor', 'finance'],
     scope: requisitionScope,
     select: `
       SELECT 'requisition' AS sourceKey, r.id AS recordId,
@@ -266,7 +278,7 @@ const SOURCES = [
     key: 'rfq',
     idColumn: 'f.id',
     dateColumn: 'f.created_at',
-    roles: ['admin', 'procurement', 'committee'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     scope: all,
     select: `
       SELECT 'rfq' AS sourceKey, f.id AS recordId,
@@ -290,7 +302,7 @@ const SOURCES = [
     key: 'quotation',
     idColumn: 'q.id',
     dateColumn: 'q.created_at',
-    roles: ['admin', 'procurement', 'committee'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     scope: all,
     select: `
       SELECT 'quotation' AS sourceKey, q.id AS recordId,
@@ -389,7 +401,7 @@ const SOURCES = [
     key: 'goodsReceipt',
     idColumn: 'g.id',
     dateColumn: 'g.received_at',
-    roles: ['admin', 'procurement', 'storekeeper'],
+    roles: ['admin', 'procurement', 'storekeeper', 'finance'],
     scope: all,
     select: `
       SELECT 'goodsReceipt' AS sourceKey, g.id AS recordId,
@@ -541,7 +553,7 @@ const SOURCES = [
     key: 'purchaseOrderApproval',
     idColumn: 'par.id',
     dateColumn: 'par.created_at',
-    roles: ['admin', 'procurement', 'approver'],
+    roles: ['admin', 'procurement', 'approver', 'finance'],
     scope: all,
     select: `
       SELECT 'purchaseOrderApproval' AS sourceKey, par.id AS recordId,
@@ -566,7 +578,7 @@ const SOURCES = [
     key: 'committeeReview',
     idColumn: 'rv.id',
     dateColumn: 'rv.created_at',
-    roles: ['admin', 'procurement', 'committee'],
+    roles: ['admin', 'procurement', 'committee', 'finance'],
     scope: all,
     select: `
       SELECT 'committeeReview' AS sourceKey, rv.id AS recordId,
@@ -613,13 +625,19 @@ const SOURCES = [
 ];
 
 function sourceForUser(source, user) {
-  if (!source.roles.some((role) => rolesOf(user).has(role))) return null;
+  if (canReadEntireArchive(user)) return { ...source, scope: all() };
+  const roles = rolesOf(user);
+  if (roles.has('finance') && !roles.has('admin') && !roles.has('procurement')
+    && ['requisition', 'rfq', 'quotation', 'goodsReceipt', 'purchaseOrderApproval', 'committeeReview'].includes(source.key)) {
+    return { ...source, scope: { sql: 'r.finance_forwarded_at IS NOT NULL', params: [] } };
+  }
+  if (!source.roles.some((role) => roles.has(role))) return null;
   const scope = source.scope(user);
   if (!scope) return null;
   return { ...source, scope };
 }
 
-function visibleSources(user) {
+export function visibleArchiveSources(user) {
   return SOURCES.map((source) => sourceForUser(source, user)).filter(Boolean);
 }
 
@@ -684,7 +702,7 @@ function dayValue(value, year, month) {
 }
 
 export async function archiveYears(user) {
-  const sources = visibleSources(user);
+  const sources = visibleArchiveSources(user);
   const currentYear = new Date().getUTCFullYear();
   const [registryRows] = await pool.query(
     'SELECT year, created_at AS createdAt, created_by AS createdBy FROM document_archive_years ORDER BY year DESC'
@@ -723,7 +741,7 @@ export async function archiveYears(user) {
 export async function archiveMonths(user, yearInput) {
   const year = yearValue(yearInput);
   if (!year) return null;
-  const sources = visibleSources(user);
+  const sources = visibleArchiveSources(user);
   const counts = new Map();
   if (sources.length) {
     const union = unionSql(sources, yearRange(year));
@@ -749,7 +767,7 @@ export async function archiveDays(user, yearInput, monthInput) {
   const year = yearValue(yearInput);
   const month = monthValue(monthInput);
   if (!year || !month) return null;
-  const sources = visibleSources(user);
+  const sources = visibleArchiveSources(user);
   const counts = new Map();
   if (sources.length) {
     const union = unionSql(sources, monthRange(year, month));
@@ -783,7 +801,7 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   const requestedDay = filters.day === undefined || filters.day === null || filters.day === '' ? null : filters.day;
   const day = requestedDay === null ? null : dayValue(requestedDay, year, month);
   if (requestedDay !== null && !day) return null;
-  const sources = visibleSources(user);
+  const sources = visibleArchiveSources(user);
   if (!sources.length) {
     return {
       year, month, day, monthName: MONTH_NAMES[month - 1], documents: [], total: 0,
@@ -1162,7 +1180,7 @@ export async function archiveSelection(user, yearInput, monthInput = null, dayIn
   const requestedDay = dayInput === null || dayInput === undefined || dayInput === '' ? null : dayInput;
   const day = requestedDay === null ? null : (month ? dayValue(requestedDay, year, month) : null);
   if (requestedDay !== null && !day) return null;
-  const sources = visibleSources(user);
+  const sources = visibleArchiveSources(user);
   if (!sources.length) return { year, month, day, documents: [], total: 0 };
   const union = unionSql(sources,
     day ? dayRange(year, month, day) : month ? monthRange(year, month) : yearRange(year));
@@ -1447,7 +1465,7 @@ export async function createArchiveYear(user, yearInput) {
 export async function deleteArchiveYear(user, yearInput) {
   const year = yearValue(yearInput);
   if (!year) throw archiveError(400, 'Enter a valid four-digit archive year.');
-  const sources = visibleSources(user);
+  const sources = visibleArchiveSources(user);
   if (sources.length) {
     const union = unionSql(sources, yearRange(year));
     const [[countRow]] = await pool.query(
@@ -1524,7 +1542,7 @@ export async function resolveArchiveDocuments(user, documents = []) {
 
 const SHARE_RECIPIENT_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'approver',
-  'storekeeper', 'finance', 'petty_cash', 'committee'
+  'storekeeper', 'finance', 'petty_cash', 'committee', 'auditor'
 ]);
 
 const RECIPIENT_SQL = `

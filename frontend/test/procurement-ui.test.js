@@ -523,6 +523,11 @@ test('Requester register shows current status separately from supervisor routing
   assert.doesNotMatch(requests, /procurementStatus/);
   assert.match(requests, /'Supervisor action'/);
   assert.match(requests, /\{statusLabel\(request\.status\)\}/);
+  assert.match(requests, /label\.includes\('reject'\).*border-red-300 bg-red-50/s);
+  assert.match(requests, /label\.includes\('complet'\).*border-emerald-300 bg-emerald-50/s);
+  assert.match(requests, /border-amber-300 bg-amber-50/);
+  assert.match(requests, /requesterStatusClass\(request\.status\)/);
+  assert.doesNotMatch(requests, /HOD destination:/);
   assert.match(requests, /\{supervisorActionLabel\(request\)\}/);
 });
 

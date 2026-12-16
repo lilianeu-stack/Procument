@@ -57,6 +57,13 @@ function text(value, limit = 1000) {
   return String(value ?? '').trim().slice(0, limit);
 }
 
+function validMomoPhoneNumber(value) {
+  const digits = value.replace(/\D/g, '');
+  const minimumDigits = value.startsWith('+') ? 8 : 7;
+  return /^\+?[0-9](?:[0-9\s()-]*[0-9])?$/.test(value)
+    && digits.length >= minimumDigits && digits.length <= 15;
+}
+
 function moneyCents(value, label = 'Amount') {
   const raw = String(value ?? '').trim();
   if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) throw httpError(400, `${label} must be a positive amount with up to two decimal places.`);
@@ -188,7 +195,7 @@ async function requestById(connection, requestId, lock = false) {
   return withRequisitionDisplay(row) || null;
 }
 
-async function paymentDetail(connection, row) {
+async function paymentDetail(connection, row, { includeMomoIdentification = false } = {}) {
   const [items] = row.requisitionId
     ? await connection.execute(
       `SELECT item_name AS itemName, description, quantity, unit, estimated_unit_cost AS estimatedUnitCost
@@ -214,7 +221,11 @@ async function paymentDetail(connection, row) {
     : [[]];
   const [payments] = row.instructionId
     ? await connection.execute(
-      `SELECT p.id, p.amount, p.payment_method AS paymentMethod, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+      `SELECT p.id, p.amount, p.payment_method AS paymentMethod,
+          ${includeMomoIdentification
+    ? 'p.momo_identification_type AS momoIdentificationType, p.momo_identification_value AS momoIdentificationValue'
+    : 'NULL AS momoIdentificationType, NULL AS momoIdentificationValue'},
+          p.payment_date AS paymentDate, p.recipient_name AS recipientName,
           p.payment_reference AS paymentReference, p.remarks, p.paid_by AS paidBy, payer.name AS paidByName,
           p.created_at AS createdAt
          FROM petty_cash_payments p LEFT JOIN users payer ON payer.id = p.paid_by
@@ -393,7 +404,7 @@ router.get('/finance/requests/:id', allowRoles(...FINANCE_ROLES), async (req, re
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   try {
     const row = await assertFinanceRequest(pool, requestId);
-    return res.json({ request: await paymentDetail(pool, row) });
+    return res.json({ request: await paymentDetail(pool, row, { includeMomoIdentification: true }) });
   } catch (error) { return next(error); }
 });
 
@@ -726,7 +737,10 @@ async function pettyDetail(connection, row) {
     )
     : [[]];
   const [payments] = await connection.execute(
-    `SELECT p.id, p.amount, p.payment_method AS paymentMethod, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+    `SELECT p.id, p.amount, p.payment_method AS paymentMethod,
+        p.momo_identification_type AS momoIdentificationType,
+        p.momo_identification_value AS momoIdentificationValue,
+        p.payment_date AS paymentDate, p.recipient_name AS recipientName,
         p.payment_reference AS paymentReference, p.remarks, u.name AS paidByName,
         p.created_at AS createdAt
        FROM petty_cash_payments p JOIN users u ON u.id = p.paid_by
@@ -812,7 +826,10 @@ router.get('/petty-cash/instructions/:id', allowRoles(...PETTY_CASH_ROLES), asyn
 router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
   try {
     const [payments] = await pool.execute(
-      `SELECT p.id, p.amount, p.payment_method AS paymentMethod, p.payment_date AS paymentDate, p.recipient_name AS recipientName,
+      `SELECT p.id, p.amount, p.payment_method AS paymentMethod,
+          p.momo_identification_type AS momoIdentificationType,
+          p.momo_identification_value AS momoIdentificationValue,
+          p.payment_date AS paymentDate, p.recipient_name AS recipientName,
           p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
           i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
           pr.original_document_ref AS originalDocumentRef, pr.currency, d.name AS department,
@@ -999,6 +1016,33 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
   if (!PETTY_CASH_METHODS.includes(paymentMethod)) {
     return res.status(400).json({ message: 'Choose how the payment was made: MoMo or In hand.' });
   }
+  const momoIdentificationType = text(req.body.momoIdentificationType, 20);
+  const rawMomoIdentificationValue = req.body.momoIdentificationValue;
+  const hasMomoIdentificationValue = rawMomoIdentificationValue !== undefined
+    && rawMomoIdentificationValue !== null
+    && !(typeof rawMomoIdentificationValue === 'string' && !rawMomoIdentificationValue.trim());
+  let momoIdentificationValue = null;
+  if (paymentMethod === 'MoMo') {
+    if (!['PHONE_NUMBER', 'MOMO_CODE'].includes(momoIdentificationType)) {
+      return res.status(400).json({ message: 'Choose a MoMo identification type.' });
+    }
+    if (typeof rawMomoIdentificationValue !== 'string' || !rawMomoIdentificationValue.trim()) {
+      return res.status(400).json({ message: 'Enter the selected MoMo identification value.' });
+    }
+    if (momoIdentificationType === 'PHONE_NUMBER') {
+      momoIdentificationValue = rawMomoIdentificationValue.trim();
+      if (momoIdentificationValue.length > 50 || !validMomoPhoneNumber(momoIdentificationValue)) {
+        return res.status(400).json({ message: 'Enter a valid MoMo phone number with 7 to 15 digits, including its country code when applicable.' });
+      }
+    } else {
+      if (rawMomoIdentificationValue.length > 120) {
+        return res.status(400).json({ message: 'MoMo Code must be 120 characters or fewer.' });
+      }
+      momoIdentificationValue = rawMomoIdentificationValue;
+    }
+  } else if (momoIdentificationType || hasMomoIdentificationValue) {
+    return res.status(400).json({ message: 'MoMo identification details are only valid for MoMo payments.' });
+  }
   const recipientName = text(req.body.recipientName, 190);
   const remarks = text(req.body.remarks, 3000);
   return transaction(res, next, async (connection) => {
@@ -1006,7 +1050,9 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     if (!row) throw httpError(404, 'Petty Cash instruction not found.');
     const [existingRows] = await connection.execute(
       `SELECT p.id, p.instruction_id AS instructionId, p.amount, p.payment_date AS paymentDate,
-          p.payment_reference AS paymentReference, pr.status AS paymentStatus
+          p.payment_reference AS paymentReference, p.payment_method AS paymentMethod,
+          p.momo_identification_type AS momoIdentificationType,
+          p.momo_identification_value AS momoIdentificationValue, pr.status AS paymentStatus
          FROM petty_cash_payments p JOIN payment_requests pr ON pr.id = p.payment_request_id
         WHERE p.idempotency_key = ? LIMIT 1`,
       [key]
@@ -1028,11 +1074,13 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     const paymentReference = reference || `PC-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
     const [result] = await connection.execute(
       `INSERT INTO petty_cash_payments
-        (instruction_id, payment_request_id, idempotency_key, amount, payment_method, payment_date, recipient_name,
+        (instruction_id, payment_request_id, idempotency_key, amount, payment_method,
+         momo_identification_type, momo_identification_value, payment_date, recipient_name,
          purpose, payment_reference, remarks, paid_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentMethod, paymentDate,
-        recipientName || row.recipientName, row.purpose, paymentReference, remarks || null, req.user.id]
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentMethod,
+        momoIdentificationType || null, momoIdentificationValue, paymentDate,
+         recipientName || row.recipientName, row.purpose, paymentReference, remarks || null, req.user.id]
     );
     const paymentId = Number(result.insertId);
     // Proof of payment is optional; store it only when Petty Cash attached one.
@@ -1103,7 +1151,8 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     return {
       payment: {
         id: paymentId, instructionId, amount: amountFromCents(amountCents), paymentDate,
-        paymentReference, amountPaid: amountFromCents(newPaid),
+        paymentMethod, momoIdentificationType: momoIdentificationType || null,
+        momoIdentificationValue, paymentReference, amountPaid: amountFromCents(newPaid),
         remaining: amountFromCents(totalCents - newPaid), status
       },
       duplicate: false

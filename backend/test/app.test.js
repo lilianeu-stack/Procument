@@ -542,7 +542,7 @@ test('Stock Keeper accounts require a department and can be created', async () =
   assert.ok(created.data.roleSlugs.includes('storekeeper'));
 });
 
-test('Auditor accounts require a department and can only read audit logs', async () => {
+test('Auditor accounts require a department and can read assigned audit and notification modules', async () => {
   const listed = await request('/admin/departments', { user: admin });
   assert.equal(listed.response.status, 200, listed.data.message);
   const finance = listed.data.departments.find((department) => department.name === 'Finance');
@@ -562,6 +562,14 @@ test('Auditor accounts require a department and can only read audit logs', async
   assert.equal(created.data.departmentId, finance.id);
 
   const auditor = { id: created.data.id };
+  const notificationModule = await request('/notifications/read-module', {
+    method: 'PATCH', user: auditor, body: { page: 'Notifications' }
+  });
+  assert.equal(notificationModule.response.status, 200, notificationModule.data.message);
+  const unauthorizedModule = await request('/notifications/read-module', {
+    method: 'PATCH', user: auditor, body: { page: 'Users' }
+  });
+  assert.equal(unauthorizedModule.response.status, 403);
   const identity = await request('/auth/me', { user: auditor });
   assert.equal(identity.response.status, 200, identity.data.message);
   assert.ok(identity.data.user.permissions.some((permission) =>

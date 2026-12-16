@@ -140,7 +140,7 @@ after(async () => {
 
 test('HOD, Finance and assigned Petty Cash officers complete an auditable partial-payment workflow', async () => {
   const supervisor = await createUser('QA Payment Supervisor', 'supervisor');
-  const requester = await createUser('QA Payment Requester', 'requestor');
+  const requester = await createUser('QA Payment Requester', 'supervisor');
   const hod = await createUser('QA Payment Approver', 'approver');
   const finance = await createUser('QA Finance One', 'finance');
   const otherFinance = await createUser('QA Finance Two', 'finance');
@@ -335,13 +335,14 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(reforwarded.status, 200, JSON.stringify(reforwarded.data));
 
   const accepted = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
-    method: 'POST', user: pettyCash, body: { action: 'Accept' }
+    method: 'POST', user: pettyCash, body: { action: 'Accept', reason: 'Payment instruction accepted.' }
   });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   const paymentBeforeStart = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: pettyCash,
     body: {
       amount: '40.00', paymentDate: '2026-03-10',
+      paymentMethod: 'MoMo', momoIdentificationType: 'MOMO_CODE', momoIdentificationValue: '*182*8#',
       proof: { fileName: 'payment-proof.pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-proof').toString('base64') },
       idempotencyKey: 'qa-payment-before-start-001'
     }
@@ -353,13 +354,47 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(started.status, 200, JSON.stringify(started.data));
 
   const proof = { fileName: 'payment-proof.pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-proof').toString('base64') };
+  const invalidPhone = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10', paymentMethod: 'MoMo',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: 'not a phone',
+      idempotencyKey: 'qa-payment-invalid-phone-001'
+    }
+  });
+  assert.equal(invalidPhone.status, 400);
+  assert.match(invalidPhone.data.message, /valid momo phone number/i);
+  const emptyCode = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10', paymentMethod: 'MoMo',
+      momoIdentificationType: 'MOMO_CODE', momoIdentificationValue: '   ',
+      idempotencyKey: 'qa-payment-empty-code-001'
+    }
+  });
+  assert.equal(emptyCode.status, 400);
+  const staleIdentification = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10', paymentMethod: 'In hand',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: '+250 788 123 456',
+      idempotencyKey: 'qa-payment-stale-momo-001'
+    }
+  });
+  assert.equal(staleIdentification.status, 400);
   const partial = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: pettyCash,
-    body: { amount: '40.00', paymentDate: '2026-03-10', proof, idempotencyKey: 'qa-payment-unique-key-001' }
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10', paymentMethod: 'MoMo',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: '+250 788 123 456',
+      proof, idempotencyKey: 'qa-payment-unique-key-001'
+    }
   });
   assert.equal(partial.status, 200, JSON.stringify(partial.data));
   assert.equal(partial.data.payment.status, 'Partially Paid');
   assert.equal(partial.data.payment.remaining, '60.00');
+  assert.equal(partial.data.payment.momoIdentificationType, 'PHONE_NUMBER');
+  assert.equal(partial.data.payment.momoIdentificationValue, '+250 788 123 456');
   const [[partialNoticesBeforeFailure]] = await pool.execute(
     `SELECT COUNT(*) AS count FROM notifications
       WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment recorded'`,
@@ -369,26 +404,42 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
 
   const duplicate = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: pettyCash,
-    body: { amount: '40.00', paymentDate: '2026-03-10', proof, idempotencyKey: 'qa-payment-unique-key-001' }
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10', paymentMethod: 'MoMo',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: '+250 788 123 456',
+      proof, idempotencyKey: 'qa-payment-unique-key-001'
+    }
   });
   assert.equal(duplicate.status, 200, JSON.stringify(duplicate.data));
   assert.equal(duplicate.data.duplicate, true);
   const duplicateFromUnassignedOfficer = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: otherPettyCash,
-    body: { amount: '40.00', paymentDate: '2026-03-10', proof, idempotencyKey: 'qa-payment-unique-key-001' }
+    body: {
+      amount: '40.00', paymentDate: '2026-03-10', paymentMethod: 'MoMo',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: '+250 788 123 456',
+      proof, idempotencyKey: 'qa-payment-unique-key-001'
+    }
   });
   assert.equal(duplicateFromUnassignedOfficer.status, 404);
 
   const overpayment = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: pettyCash,
-    body: { amount: '61.00', paymentDate: '2026-03-11', proof, idempotencyKey: 'qa-payment-unique-key-002' }
+    body: {
+      amount: '61.00', paymentDate: '2026-03-11', paymentMethod: 'MoMo',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: '+250 788 123 456',
+      proof, idempotencyKey: 'qa-payment-unique-key-002'
+    }
   });
   assert.equal(overpayment.status, 400);
-  const noProof = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+  const blankCode = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: pettyCash,
-    body: { amount: '60.00', paymentDate: '2026-03-11', idempotencyKey: 'qa-payment-unique-key-003' }
+    body: {
+      amount: '60.00', paymentDate: '2026-03-11', paymentMethod: 'MoMo',
+      momoIdentificationType: 'MOMO_CODE', momoIdentificationValue: '',
+      idempotencyKey: 'qa-payment-unique-key-003'
+    }
   });
-  assert.equal(noProof.status, 400);
+  assert.equal(blankCode.status, 400);
   const [[partialNoticesAfterFailure]] = await pool.execute(
     `SELECT COUNT(*) AS count FROM notifications
       WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment recorded'`,
@@ -398,11 +449,17 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
 
   const finalPayment = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
     method: 'POST', user: pettyCash,
-    body: { amount: '60.00', paymentDate: '2026-03-11', proof, idempotencyKey: 'qa-payment-unique-key-004' }
+    body: {
+      amount: '60.00', paymentDate: '2026-03-11', paymentMethod: 'MoMo',
+      momoIdentificationType: 'MOMO_CODE', momoIdentificationValue: '  *182*8#  ',
+      proof, idempotencyKey: 'qa-payment-unique-key-004'
+    }
   });
   assert.equal(finalPayment.status, 200, JSON.stringify(finalPayment.data));
   assert.equal(finalPayment.data.payment.status, 'Payment Completed');
   assert.equal(finalPayment.data.payment.remaining, '0.00');
+  assert.equal(finalPayment.data.payment.momoIdentificationType, 'MOMO_CODE');
+  assert.equal(finalPayment.data.payment.momoIdentificationValue, '  *182*8#  ');
 
   const [[requestState]] = await pool.execute(
     'SELECT status, amount_paid AS amountPaid FROM payment_requests WHERE id = ?',
@@ -415,10 +472,60 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     [instructionId]
   );
   assert.equal(Number(paymentCount.count), 2);
+  const [storedMomoPayments] = await pool.execute(
+    `SELECT payment_method AS paymentMethod, momo_identification_type AS momoIdentificationType,
+        momo_identification_value AS momoIdentificationValue
+       FROM petty_cash_payments WHERE instruction_id = ? ORDER BY id`,
+    [instructionId]
+  );
+  assert.deepEqual(storedMomoPayments.map((payment) => [
+    payment.paymentMethod, payment.momoIdentificationType, payment.momoIdentificationValue
+  ]), [
+    ['MoMo', 'PHONE_NUMBER', '+250 788 123 456'],
+    ['MoMo', 'MOMO_CODE', '  *182*8#  ']
+  ]);
   const completedDetail = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: pettyCash });
   assert.equal(completedDetail.status, 200);
   assert.equal(completedDetail.data.instruction.payments.length, 2);
+  assert.equal(completedDetail.data.instruction.payments[1].momoIdentificationValue, '  *182*8#  ');
   assert.equal(completedDetail.data.instruction.instructionStatus, 'Completed');
+  const paymentRecords = await request('/payments/petty-cash/payments', { user: pettyCash });
+  assert.equal(paymentRecords.status, 200);
+  assert.ok(paymentRecords.data.payments.some((payment) =>
+    Number(payment.instructionId) === instructionId
+      && payment.momoIdentificationType === 'PHONE_NUMBER'
+      && payment.momoIdentificationValue === '+250 788 123 456'));
+  const financeDetail = await request(`/payments/finance/requests/${paymentRequestId}`, { user: finance });
+  assert.equal(financeDetail.status, 200);
+  assert.equal(financeDetail.data.request.payments[1].momoIdentificationValue, '  *182*8#  ');
+  const hodDetail = await request(`/payments/hod/requests/${paymentRequestId}`, { user: hod });
+  assert.equal(hodDetail.status, 200);
+  assert.equal(hodDetail.data.request.payments[1].momoIdentificationType, null);
+  assert.equal(hodDetail.data.request.payments[1].momoIdentificationValue, null);
+  const reportResponse = await fetch(`${baseUrl}/exports/pettyCashPayments/csv`, {
+    headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` }
+  });
+  assert.equal(reportResponse.status, 200);
+  const reportCsv = await reportResponse.text();
+  assert.ok(reportCsv.includes('PHONE_NUMBER: +250 788 123 456'));
+  assert.ok(reportCsv.includes('MOMO_CODE:   *182*8#  '));
+  const confirmationResponse = await fetch(
+    `${baseUrl}/exports/record/pettyCashInstruction/${instructionId}/csv`,
+    { headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` } }
+  );
+  assert.equal(confirmationResponse.status, 200);
+  const confirmationCsv = await confirmationResponse.text();
+  assert.ok(confirmationCsv.includes('MoMo identification type'));
+  assert.ok(confirmationCsv.includes('+250 788 123 456'));
+  assert.ok(confirmationCsv.includes('  *182*8#  '));
+  for (const format of ['pdf', 'xlsx']) {
+    const confirmationResponse = await fetch(
+      `${baseUrl}/exports/record/pettyCashInstruction/${instructionId}/${format}`,
+      { headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` } }
+    );
+    assert.equal(confirmationResponse.status, 200);
+    assert.ok((await confirmationResponse.arrayBuffer()).byteLength > 0);
+  }
   const [[proofCount]] = await pool.execute(
     `SELECT COUNT(*) AS count FROM payment_documents
       WHERE payment_request_id = ? AND document_type = 'Payment Proof'`,

@@ -4,7 +4,8 @@ import {
   archiveYears, archivedDocumentAttachment, createArchiveYear, createArchivedDocument, createDocumentShare,
   deleteArchiveYear, documentShareDetail, listDocumentShares, searchLinkableDocuments, shareRecipients
 } from '../services/document-archive.js';
-import { renderRecordPdf } from '../services/exports.js';
+import { procurementReview } from '../services/procurement-review.js';
+import { renderProcurementReviewPdf, renderRecordPdf } from '../services/exports.js';
 
 const router = Router();
 
@@ -145,6 +146,28 @@ router.get('/documents/archive/documents/:source/:recordId', async (req, res, ne
     const result = await archiveDocument(req.user, req.params.source, req.params.recordId);
     if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/documents/:source/:recordId/review', async (req, res, next) => {
+  try {
+    const result = await procurementReview(req.user, req.params.source, req.params.recordId);
+    if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
+    return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/documents/:source/:recordId/review/pdf', async (req, res, next) => {
+  try {
+    const result = await procurementReview(req.user, req.params.source, req.params.recordId);
+    if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
+    const pdf = await renderProcurementReviewPdf(result.review);
+    const fileName = `${safeFileName(`Procurement-review-${result.review?.root?.requestReference || result.document?.reference || 'document'}`)}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Length', pdf.length);
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(pdf);
   } catch (error) { return next(error); }
 });
 
