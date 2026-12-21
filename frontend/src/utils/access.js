@@ -17,13 +17,18 @@ export const PORTALS = {
   SUPPLIER_PRICING: 'supplier-pricing',
   // Token-gated Purchase Order review page. A decision requires the intended
   // registered account to sign in.
-  PURCHASE_ORDER_APPROVAL: 'po-approval'
+  PURCHASE_ORDER_APPROVAL: 'po-approval',
+  EMERGENCY_PAYMENT_APPROVAL: 'emergency-payment-approval',
+  // Signed public form where the named recipient confirms or disputes a Petty
+  // Cash disbursement and records a mandatory comment.
+  PETTY_CASH_PAYMENT_CONFIRMATION: 'petty-cash-payment-confirmation'
 };
 
 export const SUPPLIER_PAGES = ['RFQ'];
 export const RESPONSE_PAGES = ['Response'];
 export const COMMITTEE_REVIEW_PAGES = ['Review'];
 export const SUPPLIER_PRICING_PAGES = ['Quote'];
+export const PETTY_CASH_PAYMENT_CONFIRMATION_PAGES = ['Payment Confirmation'];
 // One canonical personal Profile route is shared by every authenticated portal.
 export const PROFILE_PAGE = 'Profile';
 export const ACCESS_CONTROL_PAGE = 'Access Control';
@@ -112,6 +117,7 @@ export const HOD_PAGES = [
 export const PETTY_CASH_PAGES = [
   'Petty Cash Dashboard',
   'Instructions',
+  'Emergency Requests',
   'Payment Records',
   'Ledger',
   'Reports',
@@ -272,6 +278,8 @@ export function defaultPageForPortal(portal) {
   if (portal === PORTALS.COMMITTEE_REVIEW) return 'Review';
   if (portal === PORTALS.SUPPLIER_PRICING) return 'Quote';
   if (portal === PORTALS.PURCHASE_ORDER_APPROVAL) return 'Approval';
+  if (portal === PORTALS.EMERGENCY_PAYMENT_APPROVAL) return 'Emergency Approval';
+  if (portal === PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION) return 'Payment Confirmation';
   return null;
 }
 
@@ -282,6 +290,9 @@ export function defaultPageForRole(role) {
 
 // The public pricing link is authorized by its token, never by a staff role.
 const SUPPLIER_PRICING_PAGE_NAMES = new Set(SUPPLIER_PRICING_PAGES.flatMap((page) => [page, page.toLowerCase()]));
+const PETTY_CASH_PAYMENT_CONFIRMATION_PAGE_NAMES = new Set(
+  PETTY_CASH_PAYMENT_CONFIRMATION_PAGES.flatMap((page) => [page, page.toLowerCase()])
+);
 
 // Pages below belong to another role's portal. The Administrator shell may
 // still own shared pages such as Messages and Notifications, which are also
@@ -342,6 +353,7 @@ const PAGE_PERMISSIONS = {
 
   'Petty Cash Dashboard': [['read', 'Payment']],
   Instructions: [['read', 'Payment']],
+  'Emergency Requests': [['read', 'EmergencyPayment'], ['manage', 'EmergencyPayment']],
   'Payment Records': [['read', 'Payment']],
   Ledger: [['read', 'Payment']],
   Dashboard: [['read', 'Inventory']]
@@ -508,6 +520,13 @@ export function canAccessPage(roleOrUser, page) {
   // staff shell; the signed token is the only credential for that portal.
   if (SUPPLIER_PRICING_PAGE_NAMES.has(target)) return false;
   if (role === PORTALS.PURCHASE_ORDER_APPROVAL) return ['Approval'].includes(target);
+  if (role === PORTALS.EMERGENCY_PAYMENT_APPROVAL) return ['Emergency Approval'].includes(target);
+  if (role === PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION) {
+    return PETTY_CASH_PAYMENT_CONFIRMATION_PAGE_NAMES.has(target);
+  }
+  // The confirmation form is authorized by its signed token, never by a staff
+  // session. No back-office role may open it through the dashboard shell.
+  if (PETTY_CASH_PAYMENT_CONFIRMATION_PAGE_NAMES.has(target)) return false;
 
   const portal = portalForRole(role);
   // Every authenticated staff account owns the same personal Profile page,

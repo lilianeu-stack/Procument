@@ -93,6 +93,9 @@ export function permissionsForApiRequest(method, requestPath) {
   if (/^\/payments\/finance\/requests\/\d+\/(payment-method|forward)$/.test(path)) {
     return [permission('approve', 'Payment'), manage('Payment')];
   }
+  if (isPath(path, '/payments/petty-cash/emergency-requests')) {
+    return [actionForMethod(verb, has('EmergencyPayment'), manage('EmergencyPayment'))];
+  }
   if (isPath(path, '/payments')) {
     return [actionForMethod(verb, has('Payment'), manage('Payment')), review('Requisition')];
   }

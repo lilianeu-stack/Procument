@@ -75,6 +75,14 @@ export function purchaseOrderReviewLink(token) {
   return appUrl(`/po-approval/${encodeURIComponent(token)}`);
 }
 
+export function emergencyPaymentApprovalLink(token) {
+  return appUrl(`/emergency-payment-approval/${encodeURIComponent(token)}`);
+}
+
+export function pettyCashPaymentConfirmationLink(token) {
+  return appUrl(`/petty-cash-payment-confirmation/${encodeURIComponent(token)}`);
+}
+
 export function supplierPricingLink(token) {
   return appUrl(`/supplier-pricing/${encodeURIComponent(token)}`);
 }
@@ -174,6 +182,45 @@ function wrapHtml(title, lines, action = null, footer = null, extraHtml = '') {
         <p style="margin-top:24px;font-size:12px;color:${EMAIL_THEME.ink}">${escapeHtml(footer || 'This message was sent only to the Supplier named above. Do not forward the link; it is unique to your organization.')}</p>
       </td></tr>
     </table></body></html>`;
+}
+
+function emergencyPaymentApprovalHtml({
+    recipientName, reference, title, amount, requestedDate,
+    paymentMethodDetails, senderName, link
+}) {
+    const detailRow = (label, value) => `<tr>
+      <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#475569;font-size:13px">${escapeHtml(label)}</td>
+      <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:13px;font-weight:bold">${escapeHtml(value)}</td>
+    </tr>`;
+    return `<!doctype html><html><body style="margin:0;background:#f1f5f9;padding:24px;font-family:Arial,sans-serif;color:#0f172a">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:14px;overflow:hidden">
+        <tr><td style="background:#0f766e;padding:22px 28px;color:#ffffff">
+          <div style="font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase">Hope Haven · Procurement</div>
+          <div style="margin-top:7px;font-size:21px;font-weight:bold">Emergency payment approval</div>
+        </td></tr>
+        <tr><td style="padding:26px 28px">
+          <div style="display:inline-block;margin-bottom:16px;padding:6px 10px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:12px;font-weight:bold">ACTION REQUIRED</div>
+          <p style="margin:0 0 12px;line-height:1.55">Dear ${escapeHtml(recipientName || 'Reviewer')},</p>
+          <p style="margin:0 0 18px;line-height:1.55;color:#334155">Please review this emergency payment request and record your decision using the secure form.</p>
+          <div style="margin-bottom:16px;padding:14px 16px;border:1px solid #99f6e4;border-radius:10px;background:#f0fdfa">
+            <div style="font-size:11px;color:#0f766e;font-weight:bold;text-transform:uppercase">Request reference</div>
+            <div style="margin-top:4px;font-size:17px;font-weight:bold;color:#134e4a">${escapeHtml(reference)}</div>
+            <div style="margin-top:8px;font-size:21px;font-weight:bold;color:#0f172a">${escapeHtml(amount)} RWF</div>
+          </div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
+            ${detailRow('Title', title)}
+            ${detailRow('Requested date', requestedDate)}
+            ${detailRow('Payment method', paymentMethodDetails)}
+            ${detailRow('Submitted by', senderName)}
+          </table>
+          <p style="margin:24px 0 10px">
+            <a href="${escapeHtml(link)}" style="display:inline-block;padding:13px 20px;border-radius:8px;background:#0f766e;color:#ffffff;text-decoration:none;font-size:14px;font-weight:bold">Review and decide</a>
+          </p>
+          <p style="margin:0;color:#64748b;font-size:12px;line-height:1.5">If the button does not work, open this secure link:<br><a href="${escapeHtml(link)}" style="color:#0f766e;word-break:break-all">${escapeHtml(link)}</a></p>
+          <div style="margin-top:24px;padding-top:16px;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px;line-height:1.5">This secure link is for the named recipient. Do not forward it.</div>
+        </td></tr>
+      </table>
+    </body></html>`;
 }
 
 // A dedicated table-based layout for supplier RFQs. The plain-text version is
@@ -316,6 +363,120 @@ export function buildPurchaseOrderReviewEmail({
     html: wrapHtml(`Purchase order ${reference} awaiting your review`, lines,
       { label: 'View Purchase Order', url: link },
       'This secure link is reserved for the named reviewer. Sign in with your registered account; do not forward the link.')
+  };
+}
+
+export function buildEmergencyPaymentApprovalEmail({
+  recipientName, recipientEmail, reference, title, amount, requestedDate,
+  paymentMethod, momoIdentificationType, momoIdentificationValue, senderName, rawToken
+}) {
+  const link = emergencyPaymentApprovalLink(rawToken);
+  const paymentMethodDetails = pettyCashPaymentMethodLabel({
+    paymentMethod, momoIdentificationType, momoIdentificationValue
+  });
+  const lines = [
+    `Dear ${recipientName || 'Reviewer'},`,
+    `You have been asked to review emergency payment request ${reference}.`,
+    `Title: ${title}.`,
+    `Amount: ${amount} RWF.`,
+    `Requested date: ${requestedDate}.`,
+    `Payment method: ${paymentMethodDetails}.`,
+    `Submitted by: ${senderName}.`,
+    'Open the secure review page to approve or reject this request.'
+  ].filter(Boolean);
+  return {
+    to: recipientEmail,
+    subject: `Emergency payment request ${reference} awaits your approval · Hope Haven`,
+    text: `${lines.join('\n\n')}\n\nReview and decide:\n${link}\n`,
+    html: emergencyPaymentApprovalHtml({
+      recipientName, reference, title, amount, requestedDate,
+      paymentMethodDetails, senderName, link
+    })
+  };
+}
+
+export function buildEmergencyPaymentDecisionEmail({
+  recipientName, recipientEmail, reference, title, decision, comment = '', reviewerName = 'the designated reviewer'
+}) {
+  const link = procurementWorkspaceLink();
+  const lines = [
+    `Dear ${recipientName || 'Sender'},`,
+    `Emergency payment request ${reference} (${title}) was ${String(decision).toLowerCase()} by ${reviewerName}.`,
+    comment ? `Decision comment: ${comment}` : '',
+    'Open the Petty Cash workspace to view the updated request.'
+  ].filter(Boolean);
+  return {
+    to: recipientEmail,
+    subject: `Emergency payment request ${reference} ${String(decision).toLowerCase()} · Hope Haven`,
+    text: `${lines.join('\n\n')}\n\nOpen workspace:\n${link}\n`,
+    html: wrapHtml(`Emergency payment request ${reference} ${String(decision).toLowerCase()}`, lines,
+      { label: 'Open Petty Cash Workspace', url: link })
+  };
+}
+
+export function pettyCashPaymentMethodLabel({
+  paymentMethod, momoIdentificationType, momoIdentificationValue, handoverDetails
+}) {
+  if (paymentMethod === 'MoMo') {
+    if (momoIdentificationType === 'PHONE_NUMBER') return `MoMo sent to phone number ${momoIdentificationValue || 'not supplied'}`;
+    if (momoIdentificationType === 'MOMO_CODE') return `MoMo code ${momoIdentificationValue || 'not supplied'}`;
+    return 'MoMo';
+  }
+  if (paymentMethod === 'In hand') {
+    return `In hand${handoverDetails ? ` — ${handoverDetails}` : ''}`;
+  }
+  return paymentMethod || 'Not recorded';
+}
+
+export function buildPettyCashPaymentConfirmationEmail({
+  recipientName, recipientEmail, reference, paymentRequestReference, instructionReference,
+  amount, currency = 'RWF', paymentDate, paymentMethod, momoIdentificationType,
+  momoIdentificationValue, handoverDetails, recipient, senderName, rawToken, message = ''
+}) {
+  const link = pettyCashPaymentConfirmationLink(rawToken);
+  const method = pettyCashPaymentMethodLabel({
+    paymentMethod, momoIdentificationType, momoIdentificationValue, handoverDetails
+  });
+  const lines = [
+    `Dear ${recipientName || 'Recipient'},`,
+    `Petty Cash has recorded a payment for request ${paymentRequestReference}${reference ? ` (payment ${reference})` : ''}.`,
+    `Amount: ${amount} ${currency}.`,
+    `Payment date: ${paymentDate}.`,
+    `Payment method: ${method}.`,
+    recipient ? `Paid to: ${recipient}.` : '',
+    instructionReference ? `Instruction: ${instructionReference}.` : '',
+    `Recorded by: ${senderName}.`,
+    message ? `Message from Petty Cash: ${message}` : '',
+    'The payment is still pending. Open the secure form below to confirm or dispute it and leave a comment. Your decision is recorded in the system.'
+  ].filter(Boolean);
+  return {
+    to: recipientEmail,
+    subject: `Confirm your ${amount} ${currency} payment for ${paymentRequestReference} · Hope Haven`,
+    text: `${lines.join('\n\n')}\n\nOpen confirmation form:\n${link}\n`,
+    html: wrapHtml(`Confirm payment for ${paymentRequestReference}`, lines,
+      { label: 'Open confirmation form', url: link },
+      'This secure link is for the named recipient. Do not forward it.')
+  };
+}
+
+export function buildPettyCashPaymentDecisionEmail({
+  recipientName, recipientEmail, reference, paymentRequestReference, decision,
+  comment = '', reviewerName = 'the recipient'
+}) {
+  const link = procurementWorkspaceLink();
+  const lines = [
+    `Dear ${recipientName || 'Petty Cash'},`,
+    `The recipient ${String(decision).toLowerCase()} payment ${reference} for request ${paymentRequestReference}.`,
+    comment ? `Comment: ${comment}` : '',
+    `Reviewed by: ${reviewerName}.`,
+    'Open the Petty Cash workspace to see the recorded decision.'
+  ].filter(Boolean);
+  return {
+    to: recipientEmail,
+    subject: `Payment ${reference} ${String(decision).toLowerCase()} by recipient · Hope Haven`,
+    text: `${lines.join('\n\n')}\n\nOpen Petty Cash workspace:\n${link}\n`,
+    html: wrapHtml(`Payment ${reference} ${String(decision).toLowerCase()}`, lines,
+      { label: 'Open Petty Cash Workspace', url: link })
   };
 }
 

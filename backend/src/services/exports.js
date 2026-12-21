@@ -267,6 +267,63 @@ const EXPORT_DEFINITIONS = {
       WHERE 1 = 1 {{dateFilter}}
       ORDER BY i.forwarded_at DESC`
   },
+  pettyCashEmergencyRequests: {
+    label: 'Petty Cash Emergency Requests',
+    role: ['petty_cash'],
+    scope: 'petty-cash-emergency-requester',
+    dateFields: { requested: 'pr.required_payment_date', created: 'pr.created_at' },
+    defaultField: 'created',
+    textFilters: [
+      {
+        key: 'search',
+        clause: `(pr.reference LIKE ? OR pr.title LIKE ? OR pr.purpose LIKE ?
+          OR approval.recipient_name LIKE ? OR approval.recipient_email LIKE ?
+          OR approval.status LIKE ? OR pr.status LIKE ? OR approval.payment_method LIKE ?
+          OR approval.momo_identification_value LIKE ?)`
+      }
+    ],
+    customFilters: {
+      approvalStatus: {
+        Approved: "approval.status = 'Approved'",
+        Rejected: "approval.status = 'Rejected'"
+      }
+    },
+    sql: `
+      SELECT pr.reference AS Reference, COALESCE(pr.title, '—') AS Title,
+        COALESCE(pr.amount, 0) AS Amount, pr.currency AS Currency,
+        COALESCE(pr.required_payment_date, '—') AS 'Date requested',
+        COALESCE(approval.recipient_name, '—') AS Approver,
+        COALESCE(approval.recipient_email, '—') AS 'Approver email',
+        COALESCE(approval.status, 'Pending') AS 'Approval status',
+        COALESCE(pr.status, '—') AS 'Payment status',
+        COALESCE(pr.finance_decision, '—') AS 'Finance decision',
+        COALESCE(pr.finance_reason, '—') AS 'Finance reason',
+        COALESCE(pr.purpose, '—') AS Description,
+        COALESCE(approval.payment_method, '—') AS 'Requested payment method',
+        COALESCE((SELECT GROUP_CONCAT(
+          CONCAT(
+            DATE_FORMAT(p.payment_date, '%Y-%m-%d'), ': ',
+            p.amount, ' ', pr.currency, ' via ',
+            CASE
+              WHEN p.payment_method = 'MoMo' AND p.momo_identification_type = 'PHONE_NUMBER'
+                THEN CONCAT('MoMo (Phone: ', p.momo_identification_value, ')')
+              WHEN p.payment_method = 'MoMo' AND p.momo_identification_type = 'MOMO_CODE'
+                THEN CONCAT('MoMo (Code: ', p.momo_identification_value, ')')
+              WHEN p.payment_method = 'In hand' AND COALESCE(p.handover_details, '') <> ''
+                THEN CONCAT('In hand (', p.handover_details, ')')
+              ELSE COALESCE(p.payment_method, 'Not recorded')
+            END
+          )
+          ORDER BY p.payment_date, p.id SEPARATOR '; ')
+          FROM petty_cash_payments p
+          JOIN petty_cash_instructions i ON i.id = p.instruction_id
+          WHERE i.payment_request_id = pr.id), '—') AS 'Payment method used'
+      FROM payment_requests pr
+      LEFT JOIN emergency_payment_approval_requests approval
+        ON approval.payment_request_id = pr.id
+      WHERE pr.is_emergency = 1 {{dateFilter}}
+      ORDER BY pr.created_at DESC, pr.id DESC`
+  },
   invoices: {
     label: 'Invoices',
     role: ['finance', 'procurement'],
@@ -2225,6 +2282,7 @@ const EXPORT_PERMISSIONS = {
   invoices: [{ action: 'read', subject: 'Invoice', scope: 'all' }],
   financePayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
   pettyCashPayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
+  pettyCashEmergencyRequests: [{ action: 'read', subject: 'EmergencyPayment', scope: 'all' }],
   storeRequests: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventory: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventoryMovements: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
@@ -2282,6 +2340,9 @@ async function reportScope(definition, query, user) {
     // Officers only report on the instructions assigned to them.
     if (assignedRoles(user).has('admin')) return { clause: '', params: [] };
     return { clause: 'AND i.assigned_to = ?', params: [user.id] };
+  }
+  if (definition.scope === 'petty-cash-emergency-requester') {
+    return { clause: 'AND pr.requester_id = ?', params: [user.id] };
   }
   if (!assignedRoles(user).has('supervisor')) return { clause: '', params: [] };
   const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);

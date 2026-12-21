@@ -2,7 +2,7 @@ import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
-  PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
+  PackageMinus, PackagePlus, PackageSearch, Siren, ShoppingCart, Truck, UserRound,
   Users, Wallet
 } from 'lucide-react';
 import {
@@ -91,9 +91,9 @@ const ROLE_NAVIGATION = {
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
       [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
+      [PETTY_CASH_PAGES[2], Siren],
       ['Notifications', Bell],
-      [PROFILE_PAGE, UserRound],
-      ['Reports', FileText]
+      [PROFILE_PAGE, UserRound]
     ) }
   ],
   admin: [

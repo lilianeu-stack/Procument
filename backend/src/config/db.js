@@ -64,6 +64,7 @@ const REQUISITION_STATUSES = [
   'Finance Approved', 'Finance Rejected',
   'Sent to Petty Cash', 'Pending Petty Cash Acceptance', 'Petty Cash Accepted',
   'Payment in Progress', 'Partially Paid', 'Payment Completed', 'Petty Cash Rejected',
+  'Awaiting Payment Confirmation', 'Payment Disputed',
   'Procurement Approved', 'Procurement Rejected',
   'Processing', 'Awaiting Stock Verification',
   'Stock Fully Available', 'Stock Partially Available', 'Stock Not Available', 'Clarification Requested',
@@ -645,9 +646,21 @@ export async function applySchemaMigrations() {
     if (!(await indexExists(index.table, index.name))) await pool.query(index.ddl);
   }
 
+  const PAYMENT_REQUEST_STATUSES = [
+    'Pending Finance Review', 'Returned for Clarification', 'Finance Approved', 'Finance Rejected',
+    'Sent to Petty Cash', 'Pending Petty Cash Acceptance', 'Petty Cash Accepted',
+    'Payment in Progress', 'Partially Paid', 'Payment Completed', 'Petty Cash Rejected',
+    'Cancelled', 'Pending', 'Payment Disputed'
+  ];
+  const PETTY_INSTRUCTION_STATUSES = [
+    'Pending', 'Accepted', 'Rejected', 'Clarification Requested', 'In Progress',
+    'Partially Paid', 'Completed', 'Cancelled', 'Awaiting Payment Confirmation', 'Payment Disputed'
+  ];
   const enumUpdates = [
     { table: 'users', column: 'role', values: USER_ROLES, required: "'storekeeper'", definition: `ENUM(${USER_ROLES.map((role) => `'${role}'`).join(', ')}) NOT NULL DEFAULT 'supervisor'` },
     { table: 'requisitions', column: 'status', values: REQUISITION_STATUSES, required: "'Awaiting Stock Issue'", definition: `ENUM(${REQUISITION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
+    { table: 'payment_requests', column: 'status', values: PAYMENT_REQUEST_STATUSES, required: "'Payment Completed'", definition: `ENUM(${PAYMENT_REQUEST_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending Finance Review'` },
+    { table: 'petty_cash_instructions', column: 'status', values: PETTY_INSTRUCTION_STATUSES, required: "'Awaiting Payment Confirmation'", definition: `ENUM(${PETTY_INSTRUCTION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
     { table: 'requisitions', column: 'request_type', values: ['GOODS', 'SERVICE'], required: "'GOODS'", definition: "ENUM('GOODS','SERVICE') NULL" },
     { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }
@@ -1326,6 +1339,33 @@ export async function applySchemaMigrations() {
       INDEX idx_payment_req_department (department_id, status),
       INDEX idx_payment_req_method (payment_method, status)
     )`,
+    `CREATE TABLE IF NOT EXISTS emergency_payment_approval_requests (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      payment_request_id BIGINT UNSIGNED NOT NULL,
+      payment_reference VARCHAR(30) NOT NULL,
+      sender_user_id INT UNSIGNED NULL,
+      sender_name VARCHAR(150) NOT NULL,
+      sender_email VARCHAR(190) NOT NULL,
+      recipient_name VARCHAR(150) NOT NULL,
+      recipient_email VARCHAR(190) NOT NULL,
+      payment_method VARCHAR(40) NULL,
+      momo_identification_type VARCHAR(20) NULL,
+      momo_identification_value VARCHAR(120) NULL,
+      token_hash CHAR(64) NULL,
+      status ENUM('Pending','Approved','Rejected','Revoked','Expired') NOT NULL DEFAULT 'Pending',
+      message VARCHAR(1000) NULL,
+      sent_at DATETIME NOT NULL,
+      expires_at DATETIME NOT NULL,
+      viewed_at DATETIME NULL,
+      decided_at DATETIME NULL,
+      decision_comment VARCHAR(2000) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_emergency_approval_request FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+      CONSTRAINT fk_emergency_approval_sender FOREIGN KEY (sender_user_id) REFERENCES users(id) ON DELETE SET NULL,
+      UNIQUE KEY uq_emergency_approval_token_hash (token_hash),
+      INDEX idx_emergency_approval_request_status (payment_request_id, status)
+    )`,
     `CREATE TABLE IF NOT EXISTS payment_activity (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       payment_request_id BIGINT UNSIGNED NULL,
@@ -1495,6 +1535,7 @@ export async function applySchemaMigrations() {
       purpose TEXT NULL,
       payment_reference VARCHAR(120) NULL,
       remarks TEXT NULL,
+      handover_details TEXT NULL,
       paid_by INT UNSIGNED NOT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT fk_petty_payment_instruction FOREIGN KEY (instruction_id) REFERENCES petty_cash_instructions(id) ON DELETE RESTRICT,
@@ -1503,6 +1544,46 @@ export async function applySchemaMigrations() {
       UNIQUE KEY uq_petty_payment_idempotency (idempotency_key),
       UNIQUE KEY uq_petty_payment_reference (instruction_id, payment_reference),
       INDEX idx_petty_payment_instruction (instruction_id, payment_date)
+    )`,
+    // A disbursement stays pending until the named recipient confirms it from
+    // the signed form. Only the hash is stored, exactly like other public links.
+    `CREATE TABLE IF NOT EXISTS petty_cash_payment_confirmations (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      payment_id BIGINT UNSIGNED NOT NULL,
+      instruction_id BIGINT UNSIGNED NOT NULL,
+      payment_request_id BIGINT UNSIGNED NOT NULL,
+      payment_reference VARCHAR(120) NOT NULL,
+      payment_request_reference VARCHAR(40) NOT NULL,
+      sender_user_id INT UNSIGNED NULL,
+      sender_name VARCHAR(150) NOT NULL,
+      sender_email VARCHAR(190) NOT NULL,
+      recipient_user_id INT UNSIGNED NULL,
+      recipient_name VARCHAR(150) NOT NULL,
+      recipient_email VARCHAR(190) NOT NULL,
+      token_hash CHAR(64) NULL,
+      status ENUM('Pending','Approved','Rejected','Expired','Revoked') NOT NULL DEFAULT 'Pending',
+      message VARCHAR(1000) NULL,
+      amount DECIMAL(14,2) NOT NULL,
+      currency VARCHAR(10) NOT NULL DEFAULT 'RWF',
+      payment_method VARCHAR(40) NOT NULL,
+      momo_identification_type VARCHAR(20) NULL,
+      momo_identification_value VARCHAR(120) NULL,
+      handover_details TEXT NULL,
+      sent_at DATETIME NOT NULL,
+      expires_at DATETIME NOT NULL,
+      viewed_at DATETIME NULL,
+      decided_at DATETIME NULL,
+      decision_comment VARCHAR(2000) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_petty_confirmation_payment FOREIGN KEY (payment_id) REFERENCES petty_cash_payments(id) ON DELETE CASCADE,
+      CONSTRAINT fk_petty_confirmation_instruction FOREIGN KEY (instruction_id) REFERENCES petty_cash_instructions(id) ON DELETE CASCADE,
+      CONSTRAINT fk_petty_confirmation_request FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+      CONSTRAINT fk_petty_confirmation_sender FOREIGN KEY (sender_user_id) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_petty_confirmation_recipient FOREIGN KEY (recipient_user_id) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_petty_confirmation_token (token_hash),
+      INDEX idx_petty_confirmation_request_status (payment_request_id, status),
+      INDEX idx_petty_confirmation_status_expiry (status, expires_at)
     )`,
     `CREATE TABLE IF NOT EXISTS petty_cash_ledger (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -1544,6 +1625,7 @@ export async function applySchemaMigrations() {
     { table: 'petty_cash_payments', column: 'payment_method', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN payment_method VARCHAR(40) NULL AFTER amount' },
     { table: 'petty_cash_payments', column: 'momo_identification_type', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN momo_identification_type VARCHAR(20) NULL AFTER payment_method' },
     { table: 'petty_cash_payments', column: 'momo_identification_value', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN momo_identification_value VARCHAR(120) NULL AFTER momo_identification_type' },
+    { table: 'petty_cash_payments', column: 'handover_details', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN handover_details TEXT NULL AFTER remarks' },
     { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' },
     { table: 'payment_requests', column: 'bank_name', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_name VARCHAR(150) NULL AFTER payment_method' },
     { table: 'payment_requests', column: 'bank_transfer_number', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_transfer_number VARCHAR(100) NULL AFTER bank_name' },
@@ -1552,6 +1634,14 @@ export async function applySchemaMigrations() {
   ];
   for (const migration of paymentColumns) {
     if (!(await columnExists(migration.table, migration.column))) await pool.query(migration.ddl);
+  }
+  const emergencyApprovalColumns = [
+    { column: 'payment_method', ddl: 'ALTER TABLE emergency_payment_approval_requests ADD COLUMN payment_method VARCHAR(40) NULL AFTER recipient_email' },
+    { column: 'momo_identification_type', ddl: 'ALTER TABLE emergency_payment_approval_requests ADD COLUMN momo_identification_type VARCHAR(20) NULL AFTER payment_method' },
+    { column: 'momo_identification_value', ddl: 'ALTER TABLE emergency_payment_approval_requests ADD COLUMN momo_identification_value VARCHAR(120) NULL AFTER momo_identification_type' }
+  ];
+  for (const migration of emergencyApprovalColumns) {
+    if (!(await columnExists('emergency_payment_approval_requests', migration.column))) await pool.query(migration.ddl);
   }
   if (!(await constraintExists('payment_requests', 'fk_payment_req_finance_reviewer'))) {
     await pool.query(

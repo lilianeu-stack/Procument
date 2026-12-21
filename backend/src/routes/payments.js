@@ -6,6 +6,14 @@ import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import { hodDepartmentIds, placeholderList } from '../utils/department-family.js';
+import {
+  sendEmail, buildEmergencyPaymentApprovalEmail, buildPettyCashPaymentConfirmationEmail,
+  pettyCashPaymentConfirmationLink, pettyCashPaymentMethodLabel
+} from '../services/email.js';
+import { createEmergencyPaymentApprovalToken, hashEmergencyPaymentApprovalToken } from './emergency-payment-approvals.js';
+import {
+  createPettyCashPaymentConfirmationToken, hashPettyCashPaymentConfirmationToken
+} from './petty-cash-payment-confirmations.js';
 
 const router = Router();
 const FINANCE_ROLES = ['finance'];
@@ -376,43 +384,47 @@ router.get('/hod/requests/:id', allowRoles('approver'), async (req, res, next) =
   } catch (error) { return next(error); }
 });
 
-router.get('/petty-cash/finance-approvers', allowRoles(...PETTY_CASH_ROLES), async (_req, res, next) => {
-  try {
-    const [users] = await pool.execute(
-      `SELECT cm.id AS committeeMemberId, u.id, u.name, u.email
-         FROM procurement_committee_members cm
-         JOIN users u ON LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE
-        WHERE u.role = 'finance'
-           OR EXISTS (
-             SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
-              WHERE ur.user_id = u.id AND role.slug = 'finance'
-           )
-           OR EXISTS (
-             SELECT 1 FROM user_roles ur
-             JOIN role_permissions rp ON rp.role_id = ur.role_id
-             JOIN permissions p ON p.id = rp.permission_id
-              WHERE ur.user_id = u.id AND p.action_slug = 'approve_payments'
-           )
-           OR EXISTS (
-             SELECT 1 FROM user_permissions up
-             JOIN permissions p ON p.id = up.permission_id
-              WHERE up.user_id = u.id AND p.action_slug = 'approve_payments'
-           )
-        ORDER BY u.name, u.id`
-    );
-    return res.json({ users });
-  } catch (error) { return next(error); }
-});
-
 router.get('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
   try {
     const [requests] = await pool.execute(
       `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.amount,
           pr.currency, pr.required_payment_date AS requestedDate, pr.status,
           pr.finance_decision AS financeDecision, pr.finance_reason AS financeReason,
-          pr.created_at AS createdAt, reviewer.name AS financeReviewerName
+          pr.created_at AS createdAt,
+          approval.recipient_name AS approverName,
+          approval.recipient_email AS approverEmail,
+          approval.status AS approvalStatus,
+          approval.decided_at AS approvedAt,
+          CASE
+            WHEN approval.payment_method = 'MoMo' AND approval.momo_identification_type = 'PHONE_NUMBER'
+              THEN CONCAT('MoMo (Phone: ', approval.momo_identification_value, ')')
+            WHEN approval.payment_method = 'MoMo' AND approval.momo_identification_type = 'MOMO_CODE'
+              THEN CONCAT('MoMo (Code: ', approval.momo_identification_value, ')')
+            WHEN approval.payment_method = 'In hand' THEN 'In hand'
+            ELSE NULL
+          END AS requestedPaymentMethod,
+          (SELECT GROUP_CONCAT(
+              CONCAT(
+                DATE_FORMAT(p.payment_date, '%Y-%m-%d'), ': ',
+                p.amount, ' ', pr.currency, ' via ',
+                CASE
+                  WHEN p.payment_method = 'MoMo' AND p.momo_identification_type = 'PHONE_NUMBER'
+                    THEN CONCAT('MoMo (Phone: ', p.momo_identification_value, ')')
+                  WHEN p.payment_method = 'MoMo' AND p.momo_identification_type = 'MOMO_CODE'
+                    THEN CONCAT('MoMo (Code: ', p.momo_identification_value, ')')
+                  WHEN p.payment_method = 'In hand' AND COALESCE(p.handover_details, '') <> ''
+                    THEN CONCAT('In hand (', p.handover_details, ')')
+                  ELSE COALESCE(p.payment_method, 'Not recorded')
+                END
+              )
+              ORDER BY p.payment_date, p.id SEPARATOR '; '
+            )
+             FROM petty_cash_payments p
+             JOIN petty_cash_instructions i ON i.id = p.instruction_id
+            WHERE i.payment_request_id = pr.id) AS paymentMethodUsed
          FROM payment_requests pr
-         LEFT JOIN users reviewer ON reviewer.id = pr.finance_reviewer_id
+         LEFT JOIN emergency_payment_approval_requests approval
+           ON approval.payment_request_id = pr.id
         WHERE pr.is_emergency = 1 AND pr.requester_id = ?
         ORDER BY pr.created_at DESC, pr.id DESC`,
       [req.user.id]
@@ -425,9 +437,34 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
   const title = text(req.body?.title, 180);
   const description = text(req.body?.description, 5000);
   const requestedDate = text(req.body?.requestedDate, 10);
+  const recipientName = text(req.body?.recipientName, 150);
+  const recipientEmail = text(req.body?.recipientEmail, 190);
+  const paymentMethod = text(req.body?.paymentMethod, 40);
+  const momoIdentificationType = text(req.body?.momoIdentificationType, 20);
+  const rawMomoIdentificationValue = req.body?.momoIdentificationValue;
+  let momoIdentificationValue = null;
+  if (!['MoMo', 'In hand'].includes(paymentMethod)) {
+    return res.status(400).json({ message: 'Choose a payment method: phone number, in hand, or MoMo code.' });
+  }
+  if (paymentMethod === 'MoMo') {
+    if (!['PHONE_NUMBER', 'MOMO_CODE'].includes(momoIdentificationType)) {
+      return res.status(400).json({ message: 'Choose a MoMo phone number or MoMo code.' });
+    }
+    if (typeof rawMomoIdentificationValue !== 'string' || !rawMomoIdentificationValue.trim()) {
+      return res.status(400).json({ message: 'Enter the selected MoMo phone number or code.' });
+    }
+    momoIdentificationValue = rawMomoIdentificationValue.trim();
+    if (momoIdentificationType === 'PHONE_NUMBER' && !validMomoPhoneNumber(momoIdentificationValue)) {
+      return res.status(400).json({ message: 'Enter a valid MoMo phone number with 7 to 15 digits, including its country code when applicable.' });
+    }
+    if (momoIdentificationType === 'MOMO_CODE' && momoIdentificationValue.length > 120) {
+      return res.status(400).json({ message: 'The MoMo code must be 120 characters or fewer.' });
+    }
+  } else if (momoIdentificationType || (typeof rawMomoIdentificationValue === 'string' && rawMomoIdentificationValue.trim())) {
+    return res.status(400).json({ message: 'Phone number and MoMo code details are only valid for MoMo payments.' });
+  }
   const parsedRequestedDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
     ? new Date(`${requestedDate}T00:00:00Z`) : null;
-  const reviewerId = id(req.body?.financeReviewerId);
   let amountCents;
   try {
     amountCents = moneyCents(req.body?.amount, 'Amount');
@@ -436,60 +473,67 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
   }
   if (!title) return res.status(400).json({ message: 'Enter a title for the emergency payment request.' });
   if (!description) return res.status(400).json({ message: 'Enter a description for the emergency payment request.' });
+  if (!recipientName) return res.status(400).json({ message: 'Enter the name of the person who will approve or reject the request.' });
+  if (!recipientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    return res.status(400).json({ message: 'Enter a valid email address for the approval recipient.' });
+  }
   if (!parsedRequestedDate || Number.isNaN(parsedRequestedDate.getTime())
       || parsedRequestedDate.toISOString().slice(0, 10) !== requestedDate) {
     return res.status(400).json({ message: 'Enter a valid requested payment date.' });
   }
-  if (!reviewerId) return res.status(400).json({ message: 'Select a Finance approver from the Procurement Committee.' });
-
   const reference = `PCER-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const [[reviewer]] = await connection.execute(
-      `SELECT u.id, u.name
-         FROM procurement_committee_members cm
-         JOIN users u ON LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE
-        WHERE u.id = ? AND (
-          u.role = 'finance' OR EXISTS (
-            SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
-             WHERE ur.user_id = u.id AND role.slug = 'finance'
-           ) OR EXISTS (
-             SELECT 1 FROM user_roles ur
-             JOIN role_permissions rp ON rp.role_id = ur.role_id
-             JOIN permissions p ON p.id = rp.permission_id
-              WHERE ur.user_id = u.id AND p.action_slug = 'approve_payments'
-           ) OR EXISTS (
-             SELECT 1 FROM user_permissions up
-             JOIN permissions p ON p.id = up.permission_id
-              WHERE up.user_id = u.id AND p.action_slug = 'approve_payments'
-          )
-        )
-        LIMIT 1 FOR UPDATE`,
-      [reviewerId]
-    );
-    if (!reviewer) {
-      await connection.rollback();
-      return res.status(400).json({ message: 'The selected approver must be an active Finance user on the Procurement Committee.' });
-    }
     const [created] = await connection.execute(
       `INSERT INTO payment_requests
         (reference, original_document_ref, requester_id, finance_reviewer_id, is_emergency,
          title, purpose, amount, currency, required_payment_date, status)
-       VALUES (?, 'Petty Cash Emergency', ?, ?, 1, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
-      [reference, req.user.id, reviewerId, title, description, amountFromCents(amountCents), requestedDate]
+       VALUES (?, 'Petty Cash Emergency', ?, NULL, 1, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
+      [reference, req.user.id, title, description, amountFromCents(amountCents), requestedDate]
     );
     const requestId = Number(created.insertId);
     await activity(connection, requestId, null, null, req.user,
-      'Emergency Petty Cash request submitted', description, 'Draft', 'Pending Finance Review', 'Finance Committee');
+      'Emergency Petty Cash request submitted', description, 'Draft', 'Pending Finance Review', recipientName);
     await writeAudit(connection, req.user.id, 'emergency_payment_requested', 'payment_request', requestId,
-      { reference, title, amount: amountFromCents(amountCents), requestedDate, financeReviewerId: reviewerId },
+      { reference, title, amount: amountFromCents(amountCents), requestedDate, recipientName, recipientEmail },
       { previousStatus: 'Draft', newStatus: 'Pending Finance Review' });
-    await notifyUser(connection, reviewerId, 'Emergency Petty Cash request needs review',
-      `${req.user.name} submitted emergency payment request ${reference} for ${amountFromCents(amountCents)} RWF.`,
-      `#/finance/Payment%20Requests?request=${requestId}`, requestId);
+    const rawToken = createEmergencyPaymentApprovalToken();
+    const sentAt = new Date();
+    const expiresAt = new Date(sentAt.getTime() + (7 * 24 * 60 * 60 * 1000));
+    await connection.execute(
+      `INSERT INTO emergency_payment_approval_requests
+        (payment_request_id, payment_reference, sender_user_id, sender_name, sender_email,
+         recipient_name, recipient_email, payment_method, momo_identification_type,
+         momo_identification_value, token_hash, status, sent_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`,
+      [requestId, reference, req.user.id, req.user.name, req.user.email,
+        recipientName, recipientEmail, paymentMethod, momoIdentificationType || null,
+        momoIdentificationValue, hashEmergencyPaymentApprovalToken(rawToken),
+        sentAt, expiresAt]
+    );
+    const delivery = await sendEmail(buildEmergencyPaymentApprovalEmail({
+      recipientName,
+      recipientEmail,
+      reference,
+      title,
+      amount: amountFromCents(amountCents),
+      requestedDate,
+      paymentMethod,
+      momoIdentificationType,
+      momoIdentificationValue,
+      senderName: req.user.name,
+      rawToken
+    }));
     await connection.commit();
-    return res.status(201).json({ requestId, reference, status: 'Pending Finance Review', message: 'Emergency payment request sent to the selected Finance Committee approver.' });
+    return res.status(201).json({
+      requestId,
+      reference,
+      status: 'Pending Finance Review',
+      message: delivery.ok ? `Emergency payment request sent for approval to ${recipientName}.`
+        : `Emergency payment request saved, but the approval email could not be delivered: ${delivery.reason || delivery.error?.message || 'email provider error'}.`,
+      emailDelivery: delivery
+    });
   } catch (error) {
     await connection.rollback();
     return next(error);
@@ -560,6 +604,73 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
       params
     );
     return res.json({ requests: rows.map(withRequisitionDisplay) });
+  } catch (error) { return next(error); }
+});
+
+router.get('/finance/emergency-payments', allowRoles(...FINANCE_ROLES), async (_req, res, next) => {
+  try {
+    const [payments] = await pool.execute(
+      `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.currency,
+          pr.amount, pr.amount_paid AS amountPaid, pr.status AS paymentStatus,
+          pr.required_payment_date AS requestedDate, pr.created_at AS createdAt,
+          approval.status AS approvalStatus, approval.decided_at AS approvedAt,
+          approval.decision_comment AS approvalComment,
+          approval.recipient_name AS approverName, approval.recipient_email AS approverEmail,
+          CASE
+            WHEN approval.payment_method = 'MoMo' AND approval.momo_identification_type = 'PHONE_NUMBER'
+              THEN CONCAT('MoMo (Phone: ', approval.momo_identification_value, ')')
+            WHEN approval.payment_method = 'MoMo' AND approval.momo_identification_type = 'MOMO_CODE'
+              THEN CONCAT('MoMo (Code: ', approval.momo_identification_value, ')')
+            WHEN approval.payment_method = 'In hand' THEN 'In hand'
+            ELSE NULL
+          END AS requestedPaymentMethod,
+          requester.name AS requesterName,
+          (SELECT instruction.reference FROM petty_cash_instructions instruction
+            WHERE instruction.payment_request_id = pr.id
+            ORDER BY instruction.id DESC LIMIT 1) AS instructionReference,
+          (SELECT GROUP_CONCAT(payment.payment_reference ORDER BY payment.id SEPARATOR ', ')
+             FROM petty_cash_payments payment
+             JOIN petty_cash_instructions instruction ON instruction.id = payment.instruction_id
+            WHERE instruction.payment_request_id = pr.id) AS paymentReferences,
+          (SELECT GROUP_CONCAT(DISTINCT officer.name ORDER BY officer.name SEPARATOR ', ')
+             FROM petty_cash_payments payment
+             JOIN petty_cash_instructions instruction ON instruction.id = payment.instruction_id
+             JOIN users officer ON officer.id = payment.paid_by
+            WHERE instruction.payment_request_id = pr.id) AS paidByName,
+          (SELECT MAX(payment.payment_date)
+             FROM petty_cash_payments payment
+             JOIN petty_cash_instructions instruction ON instruction.id = payment.instruction_id
+            WHERE instruction.payment_request_id = pr.id) AS paidAt,
+          (SELECT GROUP_CONCAT(
+              CONCAT(
+                DATE_FORMAT(payment.payment_date, '%Y-%m-%d'), ': ',
+                payment.amount, ' ', pr.currency, ' via ',
+                CASE
+                  WHEN payment.payment_method = 'MoMo' AND payment.momo_identification_type = 'PHONE_NUMBER'
+                    THEN CONCAT('MoMo (Phone: ', payment.momo_identification_value, ')')
+                  WHEN payment.payment_method = 'MoMo' AND payment.momo_identification_type = 'MOMO_CODE'
+                    THEN CONCAT('MoMo (Code: ', payment.momo_identification_value, ')')
+                  WHEN payment.payment_method = 'In hand' AND COALESCE(payment.handover_details, '') <> ''
+                    THEN CONCAT('In hand (', payment.handover_details, ')')
+                  ELSE COALESCE(payment.payment_method, 'Not recorded')
+                END
+              )
+              ORDER BY payment.payment_date, payment.id SEPARATOR '; '
+            )
+             FROM petty_cash_payments payment
+             JOIN petty_cash_instructions instruction ON instruction.id = payment.instruction_id
+            WHERE instruction.payment_request_id = pr.id) AS paymentMethodUsed,
+          (SELECT GROUP_CONCAT(DISTINCT confirmation.status ORDER BY confirmation.status SEPARATOR ', ')
+             FROM petty_cash_payment_confirmations confirmation
+            WHERE confirmation.payment_request_id = pr.id) AS confirmationStatus
+         FROM payment_requests pr
+         LEFT JOIN users requester ON requester.id = pr.requester_id
+         JOIN emergency_payment_approval_requests approval
+           ON approval.payment_request_id = pr.id AND approval.status = 'Approved'
+        WHERE pr.is_emergency = 1
+        ORDER BY pr.created_at DESC, pr.id DESC`
+    );
+    return res.json({ payments });
   } catch (error) { return next(error); }
 });
 
@@ -872,7 +983,8 @@ async function pettyInstruction(connection, instructionId, userId, lock = false)
         r.finance_review_status AS financeReviewStatus, r.finance_reviewed_at AS financeReviewedAt,
         r.finance_notes AS financeNotes,
         i.assigned_to AS assignedTo,
-        d.name AS department, requester.name AS requesterName, finance.name AS financeName,
+        d.name AS department, requester.name AS requesterName, requester.email AS requesterEmail,
+        pr.recipient_name AS requestRecipientName, finance.name AS financeName,
         finance.active AS financeActive, hod.name AS hodName, forwarder.name AS forwardedByName,
         COALESCE((SELECT SUM(p.amount) FROM petty_cash_payments p WHERE p.instruction_id = i.id), 0) AS paidAmount
        FROM petty_cash_instructions i
@@ -917,11 +1029,22 @@ async function pettyDetail(connection, row) {
     `SELECT p.id, p.amount, p.payment_method AS paymentMethod,
         p.momo_identification_type AS momoIdentificationType,
         p.momo_identification_value AS momoIdentificationValue,
+        p.handover_details AS handoverDetails,
         p.payment_date AS paymentDate, p.recipient_name AS recipientName,
         p.payment_reference AS paymentReference, p.remarks, u.name AS paidByName,
         p.created_at AS createdAt
        FROM petty_cash_payments p JOIN users u ON u.id = p.paid_by
       WHERE p.instruction_id = ? ORDER BY p.created_at, p.id`,
+    [row.id]
+  );
+  const [confirmations] = await connection.execute(
+    `SELECT c.id, c.status, c.recipient_name AS recipientName, c.recipient_email AS recipientEmail,
+        c.payment_method AS paymentMethod, c.momo_identification_type AS momoIdentificationType,
+        c.momo_identification_value AS momoIdentificationValue, c.handover_details AS handoverDetails,
+        c.sent_at AS sentAt, c.viewed_at AS viewedAt, c.decided_at AS decidedAt,
+        c.decision_comment AS decisionComment
+       FROM petty_cash_payment_confirmations c
+      WHERE c.instruction_id = ? ORDER BY c.created_at, c.id`,
     [row.id]
   );
   const [history] = await connection.execute(
@@ -931,7 +1054,7 @@ async function pettyDetail(connection, row) {
       WHERE pa.payment_request_id = ? OR pa.instruction_id = ? ORDER BY pa.created_at, pa.id`,
     [row.paymentRequestId, row.id]
   );
-  return { ...row, documents, sourceDocuments, payments, history };
+  return { ...row, documents, sourceDocuments, payments, confirmations, history };
 }
 
 router.get('/petty-cash/summary', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
@@ -1006,6 +1129,7 @@ router.get('/petty-cash/payments', allowRoles(...PETTY_CASH_ROLES), async (req, 
       `SELECT p.id, p.amount, p.payment_method AS paymentMethod,
           p.momo_identification_type AS momoIdentificationType,
           p.momo_identification_value AS momoIdentificationValue,
+          p.handover_details AS handoverDetails,
           p.payment_date AS paymentDate, p.recipient_name AS recipientName,
           p.payment_reference AS paymentReference, p.remarks, p.created_at AS createdAt,
           i.id AS instructionId, i.reference AS instructionReference, pr.reference AS paymentRequestReference,
@@ -1222,6 +1346,17 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
   }
   const recipientName = text(req.body.recipientName, 190);
   const remarks = text(req.body.remarks, 3000);
+  const confirmationEmail = text(req.body.recipientEmail, 190);
+  if (confirmationEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(confirmationEmail)) {
+    return res.status(400).json({ message: 'Enter a valid confirmation recipient email address.' });
+  }
+  const confirmationMessage = text(req.body.confirmationMessage, 1000);
+  // In-hand handovers have no phone number or code, so the officer records who
+  // received the cash and where it was handed over instead.
+  const handoverDetails = paymentMethod === 'In hand' ? text(req.body.handoverDetails, 1000) : null;
+  if (paymentMethod !== 'In hand' && text(req.body.handoverDetails, 1000)) {
+    return res.status(400).json({ message: 'Handover details are only valid for in-hand payments.' });
+  }
   return transaction(res, next, async (connection) => {
     const row = await pettyInstruction(connection, instructionId, req.user.id, true);
     if (!row) throw httpError(404, 'Petty Cash instruction not found.');
@@ -1238,7 +1373,9 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
       if (Number(existingRows[0].instructionId) !== instructionId) throw httpError(409, 'This payment submission key was already used for a different instruction.');
       return { payment: existingRows[0], duplicate: true };
     }
-    if (!['In Progress', 'Partially Paid'].includes(row.instructionStatus)) {
+    // Multiple partial disbursements may be recorded while earlier recipient
+    // forms are still pending. Each one gets its own confirmation link.
+    if (!['In Progress', 'Partially Paid', 'Awaiting Payment Confirmation'].includes(row.instructionStatus)) {
       throw httpError(409, 'Start payment before recording an actual disbursement.');
     }
     // An instruction forwarded without an amount is open: the officer's single
@@ -1253,11 +1390,12 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
       `INSERT INTO petty_cash_payments
         (instruction_id, payment_request_id, idempotency_key, amount, payment_method,
          momo_identification_type, momo_identification_value, payment_date, recipient_name,
-         purpose, payment_reference, remarks, paid_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         purpose, payment_reference, remarks, handover_details, paid_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentMethod,
         momoIdentificationType || null, momoIdentificationValue, paymentDate,
-         recipientName || row.recipientName, row.purpose, paymentReference, remarks || null, req.user.id]
+         recipientName || row.recipientName, row.purpose, paymentReference, remarks || null,
+        handoverDetails || null, req.user.id]
     );
     const paymentId = Number(result.insertId);
     // Proof of payment is optional; store it only when Petty Cash attached one.
@@ -1277,14 +1415,17 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
       await connection.execute('UPDATE petty_cash_instructions SET amount = ? WHERE id = ?', [amountFromCents(amountCents), instructionId]);
       await connection.execute('UPDATE payment_requests SET amount = ? WHERE id = ?', [amountFromCents(amountCents), row.paymentRequestId]);
     }
-    const status = isComplete ? 'Payment Completed' : 'Partially Paid';
-    const instructionStatus = isComplete ? 'Completed' : 'Partially Paid';
+    // The disbursement is recorded, but the request does not close until the
+    // recipient confirms it from the signed form. "Pending" is deliberate: the
+    // money has left Petty Cash, while the workflow awaits the recipient.
+    const status = 'Pending';
+    const instructionStatus = 'Awaiting Payment Confirmation';
     await connection.execute(
       `UPDATE petty_cash_instructions SET status = ?, notes = COALESCE(?, notes) WHERE id = ?`,
       [instructionStatus, remarks || null, instructionId]
     );
     await connection.execute(
-      `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = ${isComplete ? 'NOW()' : 'NULL'} WHERE id = ?`,
+      `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = NULL WHERE id = ?`,
       [amountFromCents(newPaid), status, row.paymentRequestId]
     );
     if (row.requisitionId) await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [status, row.requisitionId]);
@@ -1298,12 +1439,17 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         (entry_type, direction, amount, balance_after, instruction_id, payment_id, reference, description, created_by)
        VALUES ('Payment', 'Out', ?, ?, ?, ?, ?, ?, ?)`,
       [amountFromCents(amountCents), balanceAfter.toFixed(2), instructionId, paymentId,
-        paymentReference, `${isComplete ? 'Final' : 'Partial'} payment for ${row.paymentReference}`, req.user.id]
+        paymentReference, `${isComplete ? 'Final' : 'Partial'} payment for ${row.paymentReference} awaiting recipient confirmation`, req.user.id]
     );
+
+    const methodDetails = pettyCashPaymentMethodLabel({
+      paymentMethod, momoIdentificationType, momoIdentificationValue, handoverDetails
+    });
     await activity(connection, row.paymentRequestId, instructionId, paymentId, req.user,
-      isComplete ? 'Payment confirmed' : 'Partial payment confirmed',
-      [`Paid via ${paymentMethod}`, remarks].filter(Boolean).join('. '), row.instructionStatus, instructionStatus, 'Petty Cash');
-    await writeAudit(connection, req.user.id, isComplete ? 'petty_cash_payment_completed' : 'petty_cash_partial_payment',
+      isComplete ? 'Payment submitted for confirmation' : 'Partial payment submitted for confirmation',
+      [`Paid via ${methodDetails}`, remarks].filter(Boolean).join('. '), row.instructionStatus, instructionStatus, 'Petty Cash');
+    await writeAudit(connection, req.user.id,
+      isComplete ? 'petty_cash_payment_pending_confirmation' : 'petty_cash_partial_payment_pending_confirmation',
       'payment_request', row.paymentRequestId, {
         instructionReference: row.instructionReference,
         paymentReference,
@@ -1311,26 +1457,84 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         amountPaid: amountFromCents(newPaid),
         remaining: amountFromCents(totalCents - newPaid)
       }, { previousStatus: row.paymentStatus, newStatus: status });
-    const title = isComplete ? 'Petty Cash payment confirmed' : 'Partial Petty Cash payment recorded';
-    const paidText = `${amountFromCents(amountCents)} ${row.currency} via ${paymentMethod}`;
+
+    const confirmationRecipientName = recipientName || row.requestRecipientName || row.requesterName || 'the recipient';
+    const confirmationRecipientEmail = confirmationEmail || row.requesterEmail || '';
+    const confirmationRecipientId = confirmationEmail ? null : row.requesterId;
+    const rawConfirmationToken = createPettyCashPaymentConfirmationToken();
+    await connection.execute(
+      `INSERT INTO petty_cash_payment_confirmations
+        (payment_id, instruction_id, payment_request_id, payment_reference, payment_request_reference,
+         sender_user_id, sender_name, sender_email, recipient_user_id, recipient_name, recipient_email,
+         token_hash, status, message, amount, currency, payment_method, momo_identification_type,
+         momo_identification_value, handover_details, sent_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?, ?,
+               UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY))`,
+      [paymentId, instructionId, row.paymentRequestId, paymentReference, row.paymentReference,
+        req.user.id, req.user.name, req.user.email || '', confirmationRecipientId,
+        confirmationRecipientName, confirmationRecipientEmail,
+        hashPettyCashPaymentConfirmationToken(rawConfirmationToken), confirmationMessage || null,
+        amountFromCents(amountCents), row.currency, paymentMethod, momoIdentificationType || null,
+        momoIdentificationValue, handoverDetails || null]
+    );
+
+    let confirmationLink = '';
+    try {
+      confirmationLink = pettyCashPaymentConfirmationLink(rawConfirmationToken);
+    } catch (_) {
+      confirmationLink = `#/petty-cash-payment-confirmation?token=${encodeURIComponent(rawConfirmationToken)}`;
+    }
+    let emailDelivery = null;
+    if (confirmationRecipientEmail) {
+      try {
+        emailDelivery = await sendEmail(buildPettyCashPaymentConfirmationEmail({
+          recipientName: confirmationRecipientName,
+          recipientEmail: confirmationRecipientEmail,
+          reference: paymentReference,
+          paymentRequestReference: row.paymentReference,
+          instructionReference: row.instructionReference,
+          amount: amountFromCents(amountCents),
+          currency: row.currency,
+          paymentDate,
+          paymentMethod,
+          momoIdentificationType: momoIdentificationType || null,
+          momoIdentificationValue,
+          handoverDetails,
+          recipient: confirmationRecipientName,
+          senderName: req.user.name,
+          rawToken: rawConfirmationToken,
+          message: confirmationMessage
+        }));
+      } catch (error) {
+        emailDelivery = { ok: false, reason: 'PUBLIC_FRONTEND_UNAVAILABLE', error: { message: error.message } };
+      }
+    }
+
+    const title = isComplete ? 'Petty Cash payment awaiting your confirmation' : 'Partial Petty Cash payment awaiting your confirmation';
+    const paidText = `${amountFromCents(amountCents)} ${row.currency} via ${methodDetails}`;
     const body = isComplete
-      ? `${req.user.name} confirmed the payment of ${paidText} for ${row.paymentReference} (${row.originalDocumentRef || row.paymentReference}) to ${recipientName || row.recipientName || 'the recipient'}. The request is now closed.`
-      : `${req.user.name} recorded a partial payment of ${paidText} for ${row.paymentReference}. ${amountFromCents(totalCents - newPaid)} ${row.currency} remains.`;
+      ? `${req.user.name} recorded payment of ${paidText} for ${row.paymentReference} (${row.originalDocumentRef || row.paymentReference}) to ${confirmationRecipientName}. Confirm it from the secure form to close the request.`
+      : `${req.user.name} recorded a partial payment of ${paidText} for ${row.paymentReference}. ${amountFromCents(totalCents - newPaid)} ${row.currency} remains. Confirm this payment from the secure form.`;
+    await notifyUser(connection, row.requesterId, title, body, confirmationLink, paymentId);
     await notifyUser(connection, row.financeId, title, body, `#/finance/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
     await notifyUser(connection, row.hodId, title, body, `#/hod/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
-    if (isComplete) {
-      await notifyUser(connection, row.requesterId, title, body,
-        `#/requester/My%20Procurement%20Requests?request=${row.requisitionId}`, paymentId);
-      await notifyUser(connection, row.supervisorId, title, body,
-        `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, paymentId);
-      await notifyProcurementIfSent(connection, row, 'Request you sent to Finance was paid', body, paymentId);
-    }
+    await notifyUser(connection, row.supervisorId, title, body,
+      `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, paymentId);
+    await notifyProcurementIfSent(connection, row, 'Request you sent to Finance has a pending payment', body, paymentId);
+
     return {
       payment: {
         id: paymentId, instructionId, amount: amountFromCents(amountCents), paymentDate,
         paymentMethod, momoIdentificationType: momoIdentificationType || null,
-        momoIdentificationValue, paymentReference, amountPaid: amountFromCents(newPaid),
+        momoIdentificationValue, handoverDetails, paymentReference, amountPaid: amountFromCents(newPaid),
         remaining: amountFromCents(totalCents - newPaid), status
+      },
+      confirmation: {
+        status: 'Pending',
+        recipientName: confirmationRecipientName,
+        recipientEmail: confirmationRecipientEmail,
+        link: confirmationLink,
+        emailDelivery
       },
       duplicate: false
     };

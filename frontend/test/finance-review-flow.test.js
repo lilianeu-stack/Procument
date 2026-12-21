@@ -18,6 +18,25 @@ test('Finance opens request details before the review actions', () => {
   assert.ok(financeReview > requestDetails);
 });
 
+test('Finance can open the approved emergency payment review list', () => {
+  const app = read('../src/App.jsx');
+  const paymentRoutes = read('../../backend/src/routes/payments.js');
+  assert.match(workspace, /View approved emergency payments/);
+  assert.match(workspace, /portalApi\.getFinanceEmergencyPayments\(\)/);
+  assert.match(workspace, /Approved emergency payment requests/);
+  assert.match(workspace, /item\.requestedPaymentMethod/);
+  assert.match(workspace, /setFinanceEmergencyPaymentDetail\(item\)/);
+  assert.match(workspace, /Emergency requests approved by their assigned approver/);
+  assert.match(paymentRoutes, /FROM payment_requests pr\s+LEFT JOIN users requester/);
+  assert.match(paymentRoutes, /JOIN emergency_payment_approval_requests approval\s+ON approval\.payment_request_id = pr\.id AND approval\.status = 'Approved'/);
+  assert.match(paymentRoutes, /WHERE pr\.is_emergency = 1\s+ORDER BY pr\.created_at DESC/);
+  assert.match(app, /getFinanceEmergencyPayments: \(\) => api\('\/payments\/finance\/emergency-payments'\)/);
+  const emergencyDetailsStart = workspace.indexOf('Emergency payment ${financeEmergencyPaymentDetail.paymentReference');
+  const emergencyDetailsEnd = workspace.indexOf('</Modal>}', emergencyDetailsStart);
+  assert.ok(emergencyDetailsStart >= 0 && emergencyDetailsEnd > emergencyDetailsStart);
+  assert.doesNotMatch(workspace.slice(emergencyDetailsStart, emergencyDetailsEnd), /label: 'Amount paid'/);
+});
+
 test('every Finance decision requires a comment and presents the requested actions', () => {
   const reject = workspace.indexOf('>Reject</button>', workspace.indexOf('>Finance review</h3>'));
   const accept = workspace.indexOf('>Accept</button>', reject);

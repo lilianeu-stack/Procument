@@ -7,8 +7,9 @@ import {
   portalForPage, portalsForUser, resolvePageForUser, workspacePageGroupsForUser,
   FINANCE_PAGES, HOD_PAGES,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
-  PURCHASE_ORDERS_PAGE, SETTINGS_PAGE, STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES,
-  SUPERVISOR_INCOMING_PAGE, SUPERVISOR_PAGES, PROFILE_PAGE
+  PETTY_CASH_PAYMENT_CONFIRMATION_PAGES, PURCHASE_ORDERS_PAGE, SETTINGS_PAGE,
+  STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES, SUPERVISOR_INCOMING_PAGE,
+  SUPERVISOR_PAGES, PROFILE_PAGE
 } from '../src/utils/access.js';
 import { parseRoute, readRouteFromLocation } from '../src/utils/routes.js';
 import { ROLE_NAVIGATION, roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
@@ -220,6 +221,7 @@ test('legacy Requester and Supervisor roles resolve to Supervisor navigation', (
       { action: 'manage', subject: 'DepartmentUser' },
       { action: 'manage', subject: 'Inventory' },
       { action: 'manage', subject: 'Payment' },
+      { action: 'manage', subject: 'EmergencyPayment' },
       { action: 'manage', subject: 'Message' },
       { action: 'manage', subject: 'Notification' },
       { action: 'create', subject: 'Requisition' }
@@ -338,12 +340,13 @@ test('procurement processing is an internal workflow page opened by the admin sh
   assert.equal(canAccessPage('requestor', PROCUREMENT_PROCESSING_PAGE), false);
 });
 
-test('Procurement Committee is restricted to administrators and procurement staff', () => {
+test('Procurement Committee is available to administrators, procurement, committee and Finance', () => {
   assert.equal(canAccessPage('admin', PROCUREMENT_COMMITTEE_PAGE), true);
   assert.equal(canAccessPage('procurement', PROCUREMENT_COMMITTEE_PAGE), true);
-  assert.equal(canAccessPage('committee', PROCUREMENT_COMMITTEE_PAGE), false);
-  assert.equal(canAccessPage('finance', PROCUREMENT_COMMITTEE_PAGE), false);
+  assert.equal(canAccessPage('committee', PROCUREMENT_COMMITTEE_PAGE), true);
+  assert.equal(canAccessPage('finance', PROCUREMENT_COMMITTEE_PAGE), true);
   assert.equal(canAccessPage('requestor', PROCUREMENT_COMMITTEE_PAGE), false);
+  assert.equal(canAccessPage('supervisor', PROCUREMENT_COMMITTEE_PAGE), false);
 });
 
 test('portal roles can only open pages in their own portal', () => {
@@ -429,6 +432,45 @@ test('public committee decision links remain outside the staff portals', () => {
   assert.equal(tokenPathRoute.query.token, token);
 });
 
+test('public Petty Cash confirmation links remain outside the staff portals', () => {
+  const token = 'c'.repeat(64);
+  const route = readRouteFromLocation({
+    pathname: `/petty-cash-payment-confirmation/${token}`,
+    search: '',
+    hash: ''
+  });
+  assert.equal(route.portal, PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION);
+  assert.equal(route.page, 'Payment Confirmation');
+  assert.equal(route.query.token, token);
+
+  const queryRoute = readRouteFromLocation({
+    pathname: '/petty-cash-payment-confirmation',
+    search: `?token=${token}`,
+    hash: ''
+  });
+  assert.equal(queryRoute.portal, PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION);
+  assert.equal(queryRoute.page, 'Payment Confirmation');
+  assert.equal(queryRoute.query.token, token);
+
+  const legacyRoute = parseRoute(`#/petty-cash-payment-confirmation?token=${token}`);
+  assert.equal(legacyRoute.portal, PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION);
+  assert.equal(legacyRoute.query.token, token);
+  assert.equal(defaultPageForPortal(PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION), 'Payment Confirmation');
+  for (const page of PETTY_CASH_PAYMENT_CONFIRMATION_PAGES) {
+    assert.equal(canAccessPage(PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION, page), true);
+  }
+  assert.equal(canAccessPage(PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION, 'Overview'), false);
+  for (const role of ['admin', 'procurement', 'finance', 'petty_cash', 'supervisor']) {
+    assert.equal(canAccessPage(role, 'Payment Confirmation'), false, `${role} must not reach the public form`);
+  }
+  assert.equal(portalForRole(PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION), null);
+
+  const appSource = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  assert.match(appSource, /activePortal === PORTALS\.PETTY_CASH_PAYMENT_CONFIRMATION/);
+  assert.match(appSource, /<PettyCashPaymentConfirmationPage token=\{route\.query\?\.token \|\| ''\} \/>/);
+  assert.ok(appSource.includes('/petty-cash-payment-confirmation(\\/|\\?)/i.test(link)'));
+});
+
 test('Stock Keepers have a dedicated inventory workspace with all twelve pages', () => {
   assert.equal(portalForRole('storekeeper'), 'stockkeeper');
   assert.equal(defaultPageForPortal('stockkeeper'), 'Dashboard');
@@ -466,7 +508,7 @@ test('Finance, HOD and Petty Cash users have isolated payment workspaces', () =>
 test('Finance sidebar lists its workspace pages, Messages, Notifications, archive and Profile in order', () => {
   const finance = ROLE_NAVIGATION.finance[0];
   const menuItems = finance.links.map(({ name }) => name);
-  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
+  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Procurement Committee', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
   assert.equal(finance.section, 'FINANCE WORKSPACE');
   const sidebar = readFileSync(new URL('../src/components/portals/FinanceSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);

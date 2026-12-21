@@ -2,7 +2,7 @@ import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, ChevronLeft, ChevronRight,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History, Inbox, KeyRound,
   LayoutDashboard, Mail, MessageSquare, PackageCheck, PackagePlus, PackageSearch, ShoppingCart,
-  Truck, UserRound, Users, Wallet
+  Siren, Truck, UserRound, Users, Wallet
 } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
@@ -63,6 +63,7 @@ const pageIcons = {
   'HOD Dashboard': LayoutDashboard,
   'Petty Cash Dashboard': LayoutDashboard,
   Instructions: Wallet,
+  'Emergency Requests': Siren,
   'Payment Records': FileText,
   Ledger: FileText
 };

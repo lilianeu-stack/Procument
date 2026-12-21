@@ -5,16 +5,16 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import app from '../src/app.js';
 import pool, { applySchemaMigrations } from '../src/config/db.js';
+import { hashEmergencyPaymentApprovalToken } from '../src/routes/emergency-payment-approvals.js';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-with-at-least-thirty-two-characters';
 const PASSWORD = 'QaPaymentsTest!2026';
 let server;
 let baseUrl;
 let departmentId;
-let requisitionId;
+const requisitionIds = [];
 const userIds = [];
 const paymentRequestIds = [];
-const committeeMemberIds = [];
 const temporaryRolePermissions = [];
 
 async function freePort() {
@@ -30,6 +30,12 @@ async function freePort() {
 
 function tokenFor(user) {
   return jwt.sign({ id: user.id }, process.env.JWT_SECRET);
+}
+
+function tokenFromConfirmationLink(link) {
+  const match = /\/petty-cash-payment-confirmation(?:\/([^/?#]+)|\?token=([^&#]+))/i.exec(String(link || ''));
+  const token = match?.[1] || match?.[2];
+  return token ? decodeURIComponent(token) : '';
 }
 
 async function request(path, { method = 'GET', user, body } = {}) {
@@ -123,15 +129,11 @@ after(async () => {
     await pool.execute(`DELETE FROM payment_activity WHERE payment_request_id IN (${marks})`, paymentRequestIds);
     await pool.execute(`DELETE FROM payment_requests WHERE id IN (${marks})`, paymentRequestIds);
   }
-  if (committeeMemberIds.length) {
-    const marks = committeeMemberIds.map(() => '?').join(',');
-    await pool.execute(`DELETE FROM procurement_committee_members WHERE id IN (${marks})`, committeeMemberIds);
-  }
-  if (requisitionId) {
-    await pool.execute('DELETE FROM requisition_activity WHERE requisition_id = ?', [requisitionId]);
-    await pool.execute('DELETE FROM requisition_attachments WHERE requisition_id = ?', [requisitionId]);
-    await pool.execute('DELETE FROM requisition_items WHERE requisition_id = ?', [requisitionId]);
-    await pool.execute('DELETE FROM requisitions WHERE id = ?', [requisitionId]);
+  for (const currentRequisitionId of requisitionIds) {
+    await pool.execute('DELETE FROM requisition_activity WHERE requisition_id = ?', [currentRequisitionId]);
+    await pool.execute('DELETE FROM requisition_attachments WHERE requisition_id = ?', [currentRequisitionId]);
+    await pool.execute('DELETE FROM requisition_items WHERE requisition_id = ?', [currentRequisitionId]);
+    await pool.execute('DELETE FROM requisitions WHERE id = ?', [currentRequisitionId]);
   }
   if (userIds.length) {
     const marks = userIds.map(() => '?').join(',');
@@ -162,7 +164,8 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     [reference, requester.id, departmentId, 'QA payment request', 'Main office',
       'Purchase required Department equipment', 'QA-PAY-01', supervisor.id, supervisor.id, hod.id]
   );
-  requisitionId = Number(requisition.insertId);
+  const requisitionId = Number(requisition.insertId);
+  requisitionIds.push(requisitionId);
   await pool.execute(
     `INSERT INTO requisition_items (requisition_id, item_name, description, quantity, unit, estimated_unit_cost)
      VALUES (?, 'QA item', 'Payment workflow fixture', 2, 'unit', 50)`,
@@ -398,13 +401,15 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     }
   });
   assert.equal(partial.status, 200, JSON.stringify(partial.data));
-  assert.equal(partial.data.payment.status, 'Partially Paid');
+  assert.equal(partial.data.payment.status, 'Pending');
   assert.equal(partial.data.payment.remaining, '60.00');
   assert.equal(partial.data.payment.momoIdentificationType, 'PHONE_NUMBER');
   assert.equal(partial.data.payment.momoIdentificationValue, '+250 788 123 456');
+  assert.equal(partial.data.confirmation.status, 'Pending');
+  assert.ok(tokenFromConfirmationLink(partial.data.confirmation.link));
   const [[partialNoticesBeforeFailure]] = await pool.execute(
     `SELECT COUNT(*) AS count FROM notifications
-      WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment recorded'`,
+      WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment awaiting your confirmation'`,
     [finance.id, hod.id]
   );
   assert.equal(Number(partialNoticesBeforeFailure.count), 2);
@@ -449,7 +454,7 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(blankCode.status, 400);
   const [[partialNoticesAfterFailure]] = await pool.execute(
     `SELECT COUNT(*) AS count FROM notifications
-      WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment recorded'`,
+      WHERE user_id IN (?, ?) AND title = 'Partial Petty Cash payment awaiting your confirmation'`,
     [finance.id, hod.id]
   );
   assert.equal(Number(partialNoticesAfterFailure.count), 2);
@@ -463,16 +468,20 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     }
   });
   assert.equal(finalPayment.status, 200, JSON.stringify(finalPayment.data));
-  assert.equal(finalPayment.data.payment.status, 'Payment Completed');
+  assert.equal(finalPayment.data.payment.status, 'Pending');
   assert.equal(finalPayment.data.payment.remaining, '0.00');
   assert.equal(finalPayment.data.payment.momoIdentificationType, 'MOMO_CODE');
   assert.equal(finalPayment.data.payment.momoIdentificationValue, '  *182*8#  ');
+  assert.equal(finalPayment.data.confirmation.status, 'Pending');
+  const partialToken = tokenFromConfirmationLink(partial.data.confirmation.link);
+  const finalToken = tokenFromConfirmationLink(finalPayment.data.confirmation.link);
+  assert.ok(partialToken && finalToken);
 
   const [[requestState]] = await pool.execute(
     'SELECT status, amount_paid AS amountPaid FROM payment_requests WHERE id = ?',
     [paymentRequestId]
   );
-  assert.equal(requestState.status, 'Payment Completed');
+  assert.equal(requestState.status, 'Pending');
   assert.equal(Number(requestState.amountPaid), 100);
   const [[paymentCount]] = await pool.execute(
     'SELECT COUNT(*) AS count FROM petty_cash_payments WHERE instruction_id = ?',
@@ -495,7 +504,11 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(completedDetail.status, 200);
   assert.equal(completedDetail.data.instruction.payments.length, 2);
   assert.equal(completedDetail.data.instruction.payments[1].momoIdentificationValue, '  *182*8#  ');
-  assert.equal(completedDetail.data.instruction.instructionStatus, 'Completed');
+  assert.equal(completedDetail.data.instruction.instructionStatus, 'Awaiting Payment Confirmation');
+  assert.equal(completedDetail.data.instruction.confirmations.length, 2);
+  assert.ok(completedDetail.data.instruction.confirmations.every((item) => item.status === 'Pending'));
+  assert.equal(completedDetail.data.instruction.confirmations[1].paymentMethod, 'MoMo');
+  assert.equal(completedDetail.data.instruction.confirmations[1].momoIdentificationValue, '  *182*8#  ');
   const paymentRecords = await request('/payments/petty-cash/payments', { user: pettyCash });
   assert.equal(paymentRecords.status, 200);
   assert.ok(paymentRecords.data.payments.some((payment) =>
@@ -533,6 +546,76 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     assert.equal(confirmationResponse.status, 200);
     assert.ok((await confirmationResponse.arrayBuffer()).byteLength > 0);
   }
+  // The signed links work without a staff session and every decision needs a
+  // comment. A dispute stays disputed even if the other recipient later approves.
+  const publicView = await request(`/petty-cash-payment-confirmations/${partialToken}`);
+  assert.equal(publicView.status, 200, JSON.stringify(publicView.data));
+  assert.equal(publicView.data.confirmation.requestReference, assignedDetail.data.instruction.paymentReference);
+  assert.match(publicView.data.confirmation.paymentMethodDetails, /phone number/i);
+  assert.ok(publicView.data.confirmation.paymentMethodDetails.includes('+250 788 123 456'));
+
+  const missingComment = await request(`/petty-cash-payment-confirmations/${partialToken}/decision`, {
+    method: 'POST', body: { decision: 'Approved' }
+  });
+  assert.equal(missingComment.status, 400);
+  assert.match(missingComment.data.message, /comment is required/i);
+
+  const partialDecision = await request(`/petty-cash-payment-confirmations/${partialToken}/decision`, {
+    method: 'POST', body: { decision: 'Approved', comment: 'Received by MoMo phone.' }
+  });
+  assert.equal(partialDecision.status, 200, JSON.stringify(partialDecision.data));
+  assert.equal(partialDecision.data.confirmation.status, 'Approved');
+  assert.equal(partialDecision.data.paymentStatus, 'Pending', 'the other recipient form is still pending');
+
+  const duplicateDecision = await request(`/petty-cash-payment-confirmations/${partialToken}/decision`, {
+    method: 'POST', body: { decision: 'Rejected', comment: 'Changed my mind.' }
+  });
+  assert.equal(duplicateDecision.status, 409);
+
+  const finalDecision = await request(`/petty-cash-payment-confirmations/${finalToken}/decision`, {
+    method: 'POST', body: { decision: 'Rejected', comment: 'MoMo code did not match my receipt.' }
+  });
+  assert.equal(finalDecision.status, 200, JSON.stringify(finalDecision.data));
+  assert.equal(finalDecision.data.confirmation.status, 'Rejected');
+  assert.equal(finalDecision.data.paymentStatus, 'Payment Disputed');
+  assert.equal(finalDecision.data.instructionStatus, 'Payment Disputed');
+  assert.equal(finalDecision.data.requisitionStatus, 'Payment Disputed');
+
+  const [[disputedRequest]] = await pool.execute(
+    'SELECT status, completed_at AS completedAt FROM payment_requests WHERE id = ?',
+    [paymentRequestId]
+  );
+  assert.equal(disputedRequest.status, 'Payment Disputed');
+  assert.equal(disputedRequest.completedAt, null);
+  const [[disputedRequisition]] = await pool.execute('SELECT status FROM requisitions WHERE id = ?', [requisitionId]);
+  assert.equal(disputedRequisition.status, 'Payment Disputed');
+  const [recipientActivity] = await pool.execute(
+    `SELECT action, comments, new_status AS newStatus FROM payment_activity
+      WHERE payment_request_id = ? AND action LIKE '%recipient%' ORDER BY id`,
+    [paymentRequestId]
+  );
+  assert.deepEqual(recipientActivity.map((item) => [item.action, item.comments, item.newStatus]), [
+    ['Payment confirmed by recipient', 'Received by MoMo phone.', 'Pending'],
+    ['Payment disputed by recipient', 'MoMo code did not match my receipt.', 'Payment Disputed']
+  ]);
+  const [decisionAudit] = await pool.execute(
+    `SELECT action, details FROM audit_logs
+      WHERE entity_type = 'payment_request' AND entity_id = ? AND action = 'petty_cash_payment_confirmation_decided'
+      ORDER BY id`,
+    [String(paymentRequestId)]
+  );
+  assert.equal(decisionAudit.length, 2);
+  assert.ok(decisionAudit.some((item) => JSON.stringify(item.details).includes('MoMo code did not match my receipt.')));
+  const [decisionNotices] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM notifications
+      WHERE user_id IN (?, ?) AND title = 'Petty Cash payment disputed'`,
+    [finance.id, hod.id]
+  );
+  assert.equal(Number(decisionNotices[0].count), 2);
+  const decidedView = await request(`/petty-cash-payment-confirmations/${finalToken}`);
+  assert.equal(decidedView.data.confirmation.status, 'Rejected');
+  assert.equal(decidedView.data.confirmation.decisionComment, 'MoMo code did not match my receipt.');
+
   const [[proofCount]] = await pool.execute(
     `SELECT COUNT(*) AS count FROM payment_documents
       WHERE payment_request_id = ? AND document_type = 'Payment Proof'`,
@@ -541,52 +624,34 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(Number(proofCount.count), 2);
 });
 
-test('emergency Petty Cash requests are routed to an eligible Finance Committee member and returned to the requester', async () => {
+test('emergency Petty Cash requests are sent to an external approver by secure email link', async () => {
   const requester = await createUser('QA Emergency Petty Cash Requester', 'petty_cash');
-  const reviewer = await createUser('QA Emergency Finance Reviewer', 'committee');
-  const committeeWithoutPermission = await createUser('QA Committee Without Payment Approval', 'committee');
-  const otherFinance = await createUser('QA Emergency Other Finance', 'finance');
-  const otherPettyCash = await createUser('QA Emergency Other Petty Cash', 'petty_cash');
-  for (const [memberUser, firstName, phone] of [
-    [reviewer, 'Reviewer', '+250780000001'],
-    [committeeWithoutPermission, 'Committee', '+250780000002']
-  ]) {
-    const [member] = await pool.execute(
-      `INSERT INTO procurement_committee_members (first_name, last_name, email, phone)
-       VALUES (?, ?, ?, ?)`,
-      ['QA Emergency', firstName, memberUser.email, phone]
-    );
-    committeeMemberIds.push(Number(member.insertId));
-  }
-  const [[approvalPermission]] = await pool.execute(
-    "SELECT id FROM permissions WHERE action_slug = 'approve_payments' LIMIT 1"
-  );
-  await pool.execute(
-    'INSERT INTO user_permissions (user_id, permission_id, granted_by) VALUES (?, ?, ?)',
-    [reviewer.id, approvalPermission.id, requester.id]
-  );
+  const financeUser = await createUser('QA Emergency Finance Reviewer', 'finance');
 
-  const approverList = await request('/payments/petty-cash/finance-approvers', { user: requester });
-  assert.equal(approverList.status, 200, JSON.stringify(approverList.data));
-  assert.deepEqual(approverList.data.users.map((user) => Number(user.id)), [reviewer.id]);
-
-  const notOnCommittee = await request('/payments/petty-cash/emergency-requests', {
+  const missingPaymentMethod = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
       title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
-      requestedDate: '2026-03-10', amount: '250.50', financeReviewerId: otherFinance.id
+      requestedDate: '2026-03-10', amount: '250.50',
+      recipientName: 'QA External Approver',
+      recipientEmail: 'external-approver@example.test'
     }
   });
-  assert.equal(notOnCommittee.status, 400);
+  assert.equal(missingPaymentMethod.status, 400);
 
   const submitted = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
       title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
-      requestedDate: '2026-03-10', amount: '250.50', financeReviewerId: reviewer.id
+      requestedDate: '2026-03-10', amount: '250.50',
+      paymentMethod: 'MoMo', momoIdentificationType: 'PHONE_NUMBER',
+      momoIdentificationValue: '+250780123456',
+      recipientName: 'QA External Approver',
+      recipientEmail: 'external-approver@example.test'
     }
   });
   assert.equal(submitted.status, 201, JSON.stringify(submitted.data));
+  assert.match(submitted.data.message, /sent for approval/);
   const requestId = Number(submitted.data.requestId);
   paymentRequestIds.push(requestId);
 
@@ -594,57 +659,259 @@ test('emergency Petty Cash requests are routed to an eligible Finance Committee 
   assert.equal(requesterQueue.status, 200);
   assert.equal(requesterQueue.data.requests[0].title, 'Emergency supplies');
   assert.equal(Number(requesterQueue.data.requests[0].amount), 250.5);
+  assert.equal(requesterQueue.data.requests[0].approvalStatus, 'Pending');
+  assert.equal(requesterQueue.data.requests[0].status, 'Pending Finance Review');
+  assert.equal(requesterQueue.data.requests[0].requestedPaymentMethod, 'MoMo (Phone: +250780123456)');
+  const financeEmergencyQueue = await request('/payments/finance/emergency-payments', { user: financeUser });
+  assert.equal(financeEmergencyQueue.status, 200, JSON.stringify(financeEmergencyQueue.data));
+  assert.equal(financeEmergencyQueue.data.payments.some((item) => Number(item.id) === requestId), false);
 
-  const committeeWithoutPermissionQueue = await request('/payments/finance/requests', {
-    user: committeeWithoutPermission
-  });
-  assert.equal(committeeWithoutPermissionQueue.status, 403);
-  const hiddenFromOtherFinance = await request(`/payments/finance/requests/${requestId}`, { user: otherFinance });
-  assert.equal(hiddenFromOtherFinance.status, 404);
-  const pettyCashDataDenied = await request('/payments/petty-cash/finance-approvers', { user: reviewer });
-  assert.equal(pettyCashDataDenied.status, 403);
-  const unauthorizedDecision = await request(`/payments/finance/requests/${requestId}/decision`, {
-    method: 'POST', user: otherFinance, body: { decision: 'Approved', reason: 'Reviewed.' }
-  });
-  assert.equal(unauthorizedDecision.status, 404);
+  const approvalToken = 'qa-emergency-approval-token-001';
+  await pool.execute(
+    'UPDATE emergency_payment_approval_requests SET token_hash = ? WHERE payment_request_id = ?',
+    [hashEmergencyPaymentApprovalToken(approvalToken), requestId]
+  );
+  const approvalForm = await request(`/emergency-payment-approvals/${approvalToken}`);
+  assert.equal(approvalForm.status, 200, JSON.stringify(approvalForm.data));
+  assert.equal(approvalForm.data.approval.title, 'Emergency supplies');
+  assert.equal(approvalForm.data.approval.recipient.email, 'external-approver@example.test');
+  assert.equal(approvalForm.data.approval.paymentMethod, 'MoMo');
+  assert.equal(approvalForm.data.approval.momoIdentificationType, 'PHONE_NUMBER');
+  assert.equal(approvalForm.data.approval.momoIdentificationValue, '+250780123456');
 
-  const financeQueue = await request('/payments/finance/requests', { user: reviewer });
-  assert.equal(financeQueue.status, 200, JSON.stringify(financeQueue.data));
-  assert.ok(financeQueue.data.requests.some((item) => Number(item.id) === requestId && item.isEmergency));
-  const accepted = await request(`/payments/finance/requests/${requestId}/decision`, {
-    method: 'POST', user: reviewer, body: { decision: 'Approved', reason: 'Approved for urgent payment.' }
+  const missingComment = await request(`/emergency-payment-approvals/${approvalToken}/decision`, {
+    method: 'POST',
+    body: { decision: 'Approved' }
+  });
+  assert.equal(missingComment.status, 400);
+
+  const decision = await request(`/emergency-payment-approvals/${approvalToken}/decision`, {
+    method: 'POST',
+    body: { decision: 'Approved', comment: 'Approved for urgent supplies.' }
+  });
+  assert.equal(decision.status, 200, JSON.stringify(decision.data));
+  assert.equal(decision.data.approval.status, 'Approved');
+  assert.equal(decision.data.approval.paymentStatus, 'Pending Petty Cash Acceptance');
+  const approvedFinanceQueue = await request('/payments/finance/emergency-payments', { user: financeUser });
+  const financeApprovedEmergency = approvedFinanceQueue.data.payments.find((item) => Number(item.id) === requestId);
+  assert.ok(financeApprovedEmergency);
+  assert.equal(financeApprovedEmergency.approvalStatus, 'Approved');
+  assert.equal(financeApprovedEmergency.title, 'Emergency supplies');
+  assert.equal(financeApprovedEmergency.requestedPaymentMethod, 'MoMo (Phone: +250780123456)');
+  const [financeNotifications] = await pool.execute(
+    `SELECT title, body FROM notifications
+      WHERE user_id = ? AND related_record_id = ?`,
+    [financeUser.id, String(requestId)]
+  );
+  assert.equal(financeNotifications.length, 1);
+  assert.equal(financeNotifications[0].title, 'Emergency payment approved');
+  assert.match(financeNotifications[0].body, /Approved amount: RWF 250\.50/);
+
+  const [[requestState]] = await pool.execute(
+    'SELECT status, finance_decision AS decision, finance_reason AS reason FROM payment_requests WHERE id = ?',
+    [requestId]
+  );
+  assert.equal(requestState.status, 'Pending Petty Cash Acceptance');
+  assert.equal(requestState.decision, 'Approved');
+  assert.equal(requestState.reason, 'Approved for urgent supplies.');
+
+  const instructions = await request('/payments/petty-cash/instructions', { user: requester });
+  assert.equal(instructions.status, 200, JSON.stringify(instructions.data));
+  const instruction = instructions.data.instructions.find((item) => Number(item.paymentRequestId) === requestId);
+  assert.ok(instruction);
+  assert.equal(instruction.instructionStatus, 'Pending');
+
+  const accepted = await request(`/payments/petty-cash/instructions/${instruction.id}/action`, {
+    method: 'POST', user: requester, body: { action: 'Accept', reason: 'Accepted for payment.' }
   });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
-
-  const forbiddenBankTransfer = await request(`/payments/finance/requests/${requestId}/payment-method`, {
-    method: 'POST', user: reviewer,
-    body: { method: 'Bank Transfer', amount: '250.50', bankName: 'QA Bank', bankTransferNumber: 'QA-1' }
+  const started = await request(`/payments/petty-cash/instructions/${instruction.id}/action`, {
+    method: 'POST', user: requester, body: { action: 'Start Payment' }
   });
-  assert.equal(forbiddenBankTransfer.status, 400);
-  const method = await request(`/payments/finance/requests/${requestId}/payment-method`, {
-    method: 'POST', user: reviewer, body: { method: 'Petty Cash' }
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  const payment = await request(`/payments/petty-cash/instructions/${instruction.id}/payments`, {
+    method: 'POST',
+    user: requester,
+    body: {
+      amount: '250.50', paymentDate: '2026-03-11', paymentMethod: 'MoMo',
+      momoIdentificationType: 'PHONE_NUMBER', momoIdentificationValue: '+250780123456',
+      recipientName: 'QA Supplies Recipient', recipientEmail: 'qa-supplies@example.test',
+      idempotencyKey: 'qa-emergency-momo-payment-001'
+    }
+  });
+  assert.equal(payment.status, 200, JSON.stringify(payment.data));
+  assert.equal(payment.data.payment.status, 'Pending');
+  const [[recordedPayment]] = await pool.execute(
+    `SELECT payment_method AS paymentMethod, momo_identification_type AS momoType,
+            momo_identification_value AS momoValue
+       FROM petty_cash_payments WHERE id = ?`,
+    [payment.data.payment.id]
+  );
+  assert.equal(recordedPayment.paymentMethod, 'MoMo');
+  assert.equal(recordedPayment.momoType, 'PHONE_NUMBER');
+  assert.equal(recordedPayment.momoValue, '+250780123456');
+  const completedEmergencyPayments = await request('/payments/finance/emergency-payments', { user: financeUser });
+  assert.equal(completedEmergencyPayments.status, 200, JSON.stringify(completedEmergencyPayments.data));
+  const financeEmergencyPayment = completedEmergencyPayments.data.payments.find((item) =>
+    Number(item.id) === requestId
+  );
+  assert.ok(financeEmergencyPayment);
+  assert.equal(Number(financeEmergencyPayment.amountPaid), 250.5);
+  assert.match(financeEmergencyPayment.paymentReferences, new RegExp(payment.data.payment.paymentReference));
+  assert.equal(financeEmergencyPayment.confirmationStatus, 'Pending');
+  const updatedEmergencyQueue = await request('/payments/petty-cash/emergency-requests', { user: requester });
+  const updatedEmergencyRequest = updatedEmergencyQueue.data.requests.find((item) => Number(item.id) === requestId);
+  assert.match(updatedEmergencyRequest.paymentMethodUsed, /MoMo \(Phone: \+250780123456\)/);
+  assert.ok(updatedEmergencyRequest.approvedAt);
+  assert.equal(Number.isNaN(Date.parse(updatedEmergencyRequest.approvedAt)), false);
+
+  const rejectedSubmission = await request('/payments/petty-cash/emergency-requests', {
+    method: 'POST', user: requester,
+    body: {
+      title: 'Emergency repairs', description: 'Repair an urgent water leak.',
+      requestedDate: '2026-03-10', amount: '100.00',
+      paymentMethod: 'In hand',
+      recipientName: 'QA External Approver',
+      recipientEmail: 'external-approver@example.test'
+    }
+  });
+  assert.equal(rejectedSubmission.status, 201, JSON.stringify(rejectedSubmission.data));
+  const rejectedRequestId = Number(rejectedSubmission.data.requestId);
+  paymentRequestIds.push(rejectedRequestId);
+  const rejectedToken = 'qa-emergency-approval-token-002';
+  await pool.execute(
+    'UPDATE emergency_payment_approval_requests SET token_hash = ? WHERE payment_request_id = ?',
+    [hashEmergencyPaymentApprovalToken(rejectedToken), rejectedRequestId]
+  );
+  const rejectedDecision = await request(`/emergency-payment-approvals/${rejectedToken}/decision`, {
+    method: 'POST',
+    body: { decision: 'Rejected', comment: 'This expense is not authorized.' }
+  });
+  assert.equal(rejectedDecision.status, 200, JSON.stringify(rejectedDecision.data));
+  const [[rejectedState]] = await pool.execute(
+    'SELECT status, finance_decision AS decision, finance_reason AS reason FROM payment_requests WHERE id = ?',
+    [rejectedRequestId]
+  );
+  assert.equal(rejectedState.status, 'Finance Rejected');
+  assert.equal(rejectedState.decision, 'Rejected');
+  assert.equal(rejectedState.reason, 'This expense is not authorized.');
+  const financeQueueAfterRejection = await request('/payments/finance/emergency-payments', { user: financeUser });
+  assert.equal(financeQueueAfterRejection.data.payments.some((item) => Number(item.id) === rejectedRequestId), false);
+  const [[rejectedFinanceNotifications]] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM notifications
+      WHERE user_id = ? AND related_record_id = ?`,
+    [financeUser.id, String(rejectedRequestId)]
+  );
+  assert.equal(Number(rejectedFinanceNotifications.count), 0);
+});
+
+test('in-hand Petty Cash payments stay pending until the recipient approves from the secure form', async () => {
+  const requester = await createUser('QA In-hand Requester', 'supervisor');
+  const hod = await createUser('QA In-hand Approver', 'approver');
+  const finance = await createUser('QA In-hand Finance', 'finance');
+  const pettyCash = await createUser('QA In-hand Officer', 'petty_cash');
+  const reference = `PAYINH-${Date.now()}`.slice(0, 30);
+  const [requisition] = await pool.execute(
+    `INSERT INTO requisitions
+      (reference, requester_id, department_id, title, location, justification, budget_code,
+       required_by, status, request_type, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', 'SERVICE', ?, ?, NOW(), ?)`,
+    [reference, requester.id, departmentId, 'QA in-hand payment', 'Main office',
+      'Purchase office supplies', 'QA-INH-01', requester.id, requester.id, hod.id]
+  );
+  const requisitionId = Number(requisition.insertId);
+  requisitionIds.push(requisitionId);
+  await pool.execute(
+    `INSERT INTO requisition_items (requisition_id, item_name, description, quantity, unit, estimated_unit_cost)
+     VALUES (?, 'QA stationery', 'In-hand payment fixture', 1, 'pack', 75)`,
+    [requisitionId]
+  );
+
+  const routed = await request(`/portal/hod/requisitions/${requisitionId}/decision`, {
+    method: 'POST', user: hod, body: { decision: 'Approve', destination: 'Finance' }
+  });
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  const [[payment]] = await pool.execute('SELECT id FROM payment_requests WHERE requisition_id = ?', [requisitionId]);
+  const paymentRequestId = Number(payment.id);
+  paymentRequestIds.push(paymentRequestId);
+
+  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved for cash handover.' }
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
+    method: 'POST', user: finance, body: { method: 'Petty Cash', amount: '75.00' }
   });
   assert.equal(method.status, 200, JSON.stringify(method.data));
-
-  const wrongAssignee = await request(`/payments/finance/requests/${requestId}/forward`, {
-    method: 'POST', user: reviewer, body: { assignedUserId: otherPettyCash.id }
-  });
-  assert.equal(wrongAssignee.status, 400);
-  const forwarded = await request(`/payments/finance/requests/${requestId}/forward`, {
-    method: 'POST', user: reviewer, body: { assignedUserId: requester.id }
+  const forwarded = await request(`/payments/finance/requests/${paymentRequestId}/forward`, {
+    method: 'POST', user: finance, body: { assignedUserId: pettyCash.id }
   });
   assert.equal(forwarded.status, 200, JSON.stringify(forwarded.data));
   const instructionId = Number(forwarded.data.instructionId);
 
-  const instruction = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: requester });
-  assert.equal(instruction.status, 200, JSON.stringify(instruction.data));
-  assert.equal(Number(instruction.data.instruction.assignedTo), requester.id);
-  const acceptedInstruction = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
-    method: 'POST', user: requester, body: { action: 'Accept', reason: 'I will handle this payment.' }
+  const accepted = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
+    method: 'POST', user: pettyCash, body: { action: 'Accept', reason: 'Accepted.' }
   });
-  assert.equal(acceptedInstruction.status, 200, JSON.stringify(acceptedInstruction.data));
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
   const started = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
-    method: 'POST', user: requester, body: { action: 'Start Payment' }
+    method: 'POST', user: pettyCash, body: { action: 'Start Payment' }
   });
   assert.equal(started.status, 200, JSON.stringify(started.data));
+
+  const paymentRecord = await request(`/payments/petty-cash/instructions/${instructionId}/payments`, {
+    method: 'POST', user: pettyCash,
+    body: {
+      amount: '75.00', paymentDate: '2026-03-12', paymentMethod: 'In hand',
+      handoverDetails: 'Handed to Jane at the main office reception',
+      recipientName: 'Jane Recipient', recipientEmail: 'jane.recipient@example.test',
+      confirmationMessage: 'Please confirm that you received the cash.',
+      idempotencyKey: 'qa-in-hand-confirmation-001'
+    }
+  });
+  assert.equal(paymentRecord.status, 200, JSON.stringify(paymentRecord.data));
+  assert.equal(paymentRecord.data.payment.status, 'Pending');
+  assert.equal(paymentRecord.data.payment.handoverDetails, 'Handed to Jane at the main office reception');
+  assert.equal(paymentRecord.data.confirmation.recipientEmail, 'jane.recipient@example.test');
+  const token = tokenFromConfirmationLink(paymentRecord.data.confirmation.link);
+  assert.ok(token);
+
+  const [[storedPayment]] = await pool.execute(
+    'SELECT handover_details AS handoverDetails FROM petty_cash_payments WHERE id = ?',
+    [Number(paymentRecord.data.payment.id)]
+  );
+  assert.equal(storedPayment.handoverDetails, 'Handed to Jane at the main office reception');
+  const publicView = await request(`/petty-cash-payment-confirmations/${token}`);
+  assert.equal(publicView.status, 200, JSON.stringify(publicView.data));
+  assert.match(publicView.data.confirmation.paymentMethodDetails, /in hand/i);
+  assert.match(publicView.data.confirmation.paymentMethodDetails, /main office reception/i);
+  assert.equal(publicView.data.confirmation.message, 'Please confirm that you received the cash.');
+
+  const [[pendingRequest]] = await pool.execute('SELECT status FROM payment_requests WHERE id = ?', [paymentRequestId]);
+  assert.equal(pendingRequest.status, 'Pending');
+
+  const decision = await request(`/petty-cash-payment-confirmations/${token}/decision`, {
+    method: 'POST', body: { decision: 'Approved', comment: 'I received the cash from Jane.' }
+  });
+  assert.equal(decision.status, 200, JSON.stringify(decision.data));
+  assert.equal(decision.data.paymentStatus, 'Payment Completed');
+  assert.equal(decision.data.instructionStatus, 'Completed');
+  assert.equal(decision.data.requisitionStatus, 'Payment Completed');
+
+  const [[completedRequest]] = await pool.execute(
+    'SELECT status, completed_at AS completedAt, amount_paid AS amountPaid FROM payment_requests WHERE id = ?',
+    [paymentRequestId]
+  );
+  assert.equal(completedRequest.status, 'Payment Completed');
+  assert.ok(completedRequest.completedAt);
+  assert.equal(Number(completedRequest.amountPaid), 75);
+  const [[completedRequisition]] = await pool.execute('SELECT status FROM requisitions WHERE id = ?', [requisitionId]);
+  assert.equal(completedRequisition.status, 'Payment Completed');
+
+  const detail = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: pettyCash });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.instruction.instructionStatus, 'Completed');
+  assert.equal(detail.data.instruction.confirmations.length, 1);
+  assert.equal(detail.data.instruction.confirmations[0].status, 'Approved');
+  assert.equal(detail.data.instruction.confirmations[0].decisionComment, 'I received the cash from Jane.');
+  assert.equal(detail.data.instruction.confirmations[0].handoverDetails, 'Handed to Jane at the main office reception');
 });

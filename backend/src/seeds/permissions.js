@@ -22,6 +22,8 @@ export const permissions = [
   ['read_payments', 'read', 'Payment', false, 'View payment requests and records.'],
   ['manage_payments', 'manage', 'Payment', false, 'Manage payment requests and records.'],
   ['approve_payments', 'approve', 'Payment', false, 'Review and approve or reject payment requests.'],
+  ['read_emergency_payments', 'read', 'EmergencyPayment', false, 'View emergency payment requests.'],
+  ['manage_emergency_payments', 'manage', 'EmergencyPayment', false, 'Create and manage emergency payment requests.'],
   ['read_messages', 'read', 'Message', false, 'View conversations the user is authorized to access.'],
   ['send_messages', 'create', 'Message', false, 'Send messages to authorized recipients.'],
   ['read_notifications', 'read', 'Notification', true, 'View notifications addressed to the signed-in user.'],

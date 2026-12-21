@@ -26,6 +26,8 @@ import inventoryWorkflows from './inventory-workflows.js';
 import workflows from './workflows.js';
 import supplier from './supplier.js';
 import purchaseOrderApprovals from './purchase-order-approvals.js';
+import emergencyPaymentApprovals from './emergency-payment-approvals.js';
+import pettyCashPaymentConfirmations from './petty-cash-payment-confirmations.js';
 import purchaseOrderPricing, { publicRouter as supplierPricingPublicRouter } from './purchase-order-pricing.js';
 import emails from './emails.js';
 import googleEmail, { googleEmailPublicRouter } from './google-email.js';
@@ -82,6 +84,7 @@ const SIDEBAR_PAGES = {
   financePayments: 'Payment Requests',
   hodDepartmentRequests: 'Requests from Supervisors',
   pettyCashInstructions: 'Instructions',
+  pettyCashEmergencyRequests: 'Emergency Requests',
   pettyCashPayments: 'Payment Records',
   supervisorApprovals: 'Approvals',
   supervisorRequests: 'Procurement Requests',
@@ -113,7 +116,7 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (role === 'committee') return [SIDEBAR_PAGES.rfqs];
+  if (role === 'committee') return [SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications];
   if (role === 'finance') return [
     SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
@@ -123,7 +126,7 @@ function sidebarPagesForRole(role) {
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
   ];
   if (role === 'petty_cash') return [
-    SIDEBAR_PAGES.pettyCashInstructions, SIDEBAR_PAGES.pettyCashPayments,
+    SIDEBAR_PAGES.pettyCashInstructions, SIDEBAR_PAGES.pettyCashEmergencyRequests, SIDEBAR_PAGES.pettyCashPayments,
     'Ledger', 'Reports', 'All Documents', SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
   ];
   if (role === 'supervisor') {
@@ -172,6 +175,9 @@ function sidebarPagePermissions(page, role) {
   if (page === SIDEBAR_PAGES.rfqs) return [all('manage', 'RFQ'), all('review', 'Quotation')];
   if (page === SIDEBAR_PAGES.emailInbox) return [all('manage', 'RFQ')];
   if (page === SIDEBAR_PAGES.purchaseOrders) return [all('manage', 'PurchaseOrder')];
+  if (page === SIDEBAR_PAGES.pettyCashEmergencyRequests) {
+    return [all('read', 'EmergencyPayment')];
+  }
   if (page === SIDEBAR_PAGES.financePayments
     || page === SIDEBAR_PAGES.pettyCashInstructions
     || page === SIDEBAR_PAGES.pettyCashPayments
@@ -272,6 +278,10 @@ router.use(committeeReview);
 // Token-gated Purchase Order review links. They are public URLs but require the
 // intended registered account before any decision can be recorded.
 router.use(purchaseOrderApprovals);
+router.use(emergencyPaymentApprovals);
+// Petty Cash disbursements stay pending until the recipient uses this signed
+// form. It is public, but the token is hashed at rest and never reused.
+router.use(pettyCashPaymentConfirmations);
 // Token-gated supplier pricing links are public URLs; the 256-bit token is the
 // only credential and is looked up as a hash.
 router.use(supplierPricingPublicRouter);
@@ -398,11 +408,15 @@ router.get('/sidebar-counts', async (req, res, next) => {
 router.patch('/notifications/read-module', async (req, res, next) => {
   try {
     const page = String(req.body?.page || '');
+    // This is a best-effort badge cleanup after a page loads. It must never
+    // surface a console error: if the module is not available to this user,
+    // there is simply nothing to clear. Returning a successful no-op also
+    // avoids leaking whether another portal has a module with that name.
     if (!sidebarPagesForUser(req.user).includes(page)) {
-      return next(apiError(403, 'This module is not available in your portal.', 'FORBIDDEN'));
+      return res.json({ updated: 0, ids: [] });
     }
     if (!hasApiPermission(req.user.permissions, sidebarPagePermissions(page, req.user.role))) {
-      return next(apiError(403, 'You do not have permission to access this module.', 'FORBIDDEN'));
+      return res.json({ updated: 0, ids: [] });
     }
     const assignedRoles = Array.isArray(req.user.roles) && req.user.roles.length
       ? req.user.roles : [req.user.role];
@@ -410,7 +424,7 @@ router.patch('/notifications/read-module', async (req, res, next) => {
       ? HOD_REQUESTS_NOTIFICATION_CONDITION
       : MODULE_NOTIFICATION_CONDITIONS[page];
     if (!condition) {
-      return next(apiError(403, 'Private messages clear only when a message is opened.', 'FORBIDDEN'));
+      return res.json({ updated: 0, ids: [] });
     }
     const ids = await markNotificationsRead(pool, req.user.id, condition);
     return res.json({ updated: ids.length, ids });

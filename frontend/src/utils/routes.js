@@ -124,6 +124,38 @@ export function readRouteFromLocation(location) {
     catch { token = poApprovalPath[1]; }
     return { portal: PORTALS.PURCHASE_ORDER_APPROVAL, page: 'Approval', query: token ? { token } : {} };
   }
+  const emergencyApprovalPath = /^\/emergency-payment-approval\/([^/]+)$/i.exec(path);
+  if (emergencyApprovalPath) {
+    let token = '';
+    try { token = decodeURIComponent(emergencyApprovalPath[1]); }
+    catch { token = emergencyApprovalPath[1]; }
+    return { portal: PORTALS.EMERGENCY_PAYMENT_APPROVAL, page: 'Emergency Approval', query: token ? { token } : {} };
+  }
+
+  // Petty Cash recipient confirmation form. The token path keeps the signed
+  // link intact in email clients and copied messages.
+  const paymentConfirmationPath = /^\/petty-cash-payment-confirmation\/([^/]+)$/i.exec(path);
+  if (paymentConfirmationPath) {
+    let token = '';
+    try { token = decodeURIComponent(paymentConfirmationPath[1]); }
+    catch { token = paymentConfirmationPath[1]; }
+    return {
+      portal: PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION,
+      page: 'Payment Confirmation',
+      query: token ? { token } : {}
+    };
+  }
+  if (path === '/petty-cash-payment-confirmation') {
+    const query = {};
+    for (const [key, value] of new URLSearchParams(location?.search || '')) {
+      if (key) query[key] = value;
+    }
+    return {
+      portal: PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION,
+      page: 'Payment Confirmation',
+      query
+    };
+  }
 
   const hash = String(location?.hash || '');
   if (hash && hash.length > 1) return parseRoute(hash);
