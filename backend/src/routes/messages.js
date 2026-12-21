@@ -12,7 +12,7 @@ import {
 const router = Router();
 const MESSAGE_ROLES = [
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-  'approver', 'finance', 'petty_cash'
+  'approver', 'finance', 'petty_cash', 'committee'
 ];
 
 async function transaction(handler, res, next) {
@@ -67,6 +67,15 @@ router.post('/', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {
       return { status: 201, body };
     }, res, next);
   } catch (error) { return next(error); }
+});
+
+router.delete('/:id', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {
+  try {
+    const result = await deleteMessage(req.user, req.params.id);
+    return res.json(result);
+  } catch (error) {
+    return next(error);
+  }
 });
 
 router.patch('/:id/read', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {

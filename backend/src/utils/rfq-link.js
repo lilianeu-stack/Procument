@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 const VERSION = 'v1';
 
@@ -12,12 +12,11 @@ function sign(payload) {
   return createHmac('sha256', secret()).update(payload).digest('base64url');
 }
 
-// The token carries only the RFQ and Supplier identifiers. It is signed with
-// the server secret, so a Supplier cannot guess another Supplier's link and no
-// plaintext token needs to be stored in the database.
+// The token is stable for an RFQ/Supplier pair so email retries reuse its link.
+// The server signature prevents guessing another Supplier's link, and only the
+// token hash needs to be stored in the database.
 export function createRfqToken(rfqId, supplierId) {
-  const nonce = randomBytes(32).toString('base64url');
-  const payload = Buffer.from(`${Number(rfqId)}:${Number(supplierId)}:${nonce}`, 'utf8').toString('base64url');
+  const payload = Buffer.from(`${Number(rfqId)}:${Number(supplierId)}`, 'utf8').toString('base64url');
   return `${VERSION}.${payload}.${sign(payload)}`;
 }
 

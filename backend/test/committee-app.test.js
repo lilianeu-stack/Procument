@@ -1738,7 +1738,12 @@ function normalizedMessage(raw) {
 function linksIn(message) {
   return [...normalizedMessage(message).matchAll(/https?:\/\/[^\s"<>']+/g)]
     .map((match) => match[0])
-    .filter((link) => link.includes('/supplier/RFQ?token='));
+    .map((link) => link.replace(/[),.;]+$/, ''))
+    .filter((link) => /\/supplier\/rfq\/shared\//i.test(link));
+}
+
+function sharedTokenFrom(link) {
+  return /\/supplier\/rfq\/shared\/([^/?#\s"']+)/i.exec(link)?.[1] || '';
 }
 
 function tokenFrom(link) {
@@ -1944,14 +1949,14 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(deliveryResponse.data.deliveries.length, 3);
     assert.equal(deliveryResponse.data.summary['Accepted by Email Provider'], 3);
     assert.equal(deliveryResponse.data.summary.Delivered, 0, 'SMTP acceptance must never be reported as Delivered');
-    const tokens = [];
+    const sharedTokens = [];
     relay.messages.forEach((message, index) => {
       const supplier = [supplierA, supplierB, supplierC][index];
       const links = linksIn(message);
       // Multipart HTML + plain text legitimately repeat the same URL.
-      assert.equal(new Set(links).size, 1, 'each email must contain only one distinct Supplier-specific link');
-      tokens.push(tokenFrom(links[0]));
-      assert.ok(tokens[index], 'RFQ link must contain a token');
+      assert.equal(new Set(links).size, 1, 'each email must contain only one distinct shared RFQ link');
+      sharedTokens.push(sharedTokenFrom(links[0]));
+      assert.ok(sharedTokens[index], 'RFQ link must contain a token');
       assert.doesNotMatch(normalizedMessage(message), new RegExp(rfq.data.reference));
       assert.match(normalizedMessage(message), /HHR\/[^\s)]+/);
       assert.match(normalizedMessage(message), /Request for Quotation/);
@@ -1960,10 +1965,20 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       const others = [supplierA, supplierB, supplierC].filter((entry) => entry.id !== supplier.id);
       for (const other of others) assert.ok(!normalizedMessage(message).includes(other.email));
     });
-    assert.equal(new Set(tokens).size, 3, 'each Supplier must receive a unique link');
+    assert.equal(new Set(sharedTokens).size, 1, 'all invited Suppliers must receive the same RFQ link');
+    const sharedToken = sharedTokens[0];
 
+    const tokens = [];
     for (let index = 0; index < 3; index += 1) {
       const supplier = [supplierA, supplierB, supplierC][index];
+      const selection = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(sharedToken)}/select-supplier`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ supplierName: supplier.name })
+      });
+      const selected = await selection.json();
+      assert.equal(selection.status, 200, selected.message);
+      tokens.push(selected.supplierToken);
+
       const opened = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[index])}`);
       assert.equal(opened.status, 200);
       const document = await opened.json();
@@ -2003,6 +2018,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       assert.equal(afterQuote.status, 200);
       assert.equal((await afterQuote.json()).rfq.quotation.notes, `QA quote ${index}`);
     }
+    assert.equal(new Set(tokens).size, 3, 'selected suppliers must receive distinct submission credentials');
     const quotes = await request(`/rfqs/${rfq.data.id}/quotations`, { user: users.procurement });
     assert.equal(quotes.data.quotations.length, 3);
     assert.equal(quotes.data.rfq.reference, rfq.data.reference);
@@ -2038,10 +2054,11 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
 
     const noFailedRetry = await request(`/rfqs/${rfq.data.id}/emails/retry-failed`, { method: 'POST', user: users.procurement });
     assert.equal(noFailedRetry.data.result.accepted, 0, 'retry must not resend to Suppliers already accepted');
-    assert.equal(relay.messages.length, 3);
+    assert.equal(relay.messages.length, 6);
 
     const singleSupplier = await makeSupplier(`QA Email Single Supplier ${stamp}`, `qa.supplier.single.${stamp}@example.test`);
     const singleRequisition = await forwardedRequest('EMAIL1');
+    const messagesBeforeSingleRfq = relay.messages.length;
     const singleRfq = await request('/rfqs', {
       method: 'POST', user: users.procurement,
       body: { requisitionId: singleRequisition.id, supplierIds: [singleSupplier.id], startDate: todayIsoDate(), dueDate: futureBusinessDate() }
@@ -2050,7 +2067,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     createdRfqIds.push(singleRfq.data.id);
     assert.equal(singleRfq.data.emailDelivery.accepted, 1);
     assert.equal(singleRfq.data.emailDelivery.failed, 0);
-    assert.equal(relay.messages.length, 4);
+    assert.equal(relay.messages.length, messagesBeforeSingleRfq + 1);
     const prematureCommitteeSend = await request('/rfqs/send-to-committee', {
       method: 'POST', user: users.procurement, body: { rfqIds: [singleRfq.data.id] }
     });
@@ -2097,7 +2114,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(committeeSend.data.rfqCount, 2);
     assert.equal(committeeSend.data.responseCount, 4);
     assert.ok(committeeSend.data.deliveries.some((delivery) => delivery.email === committeeMember.email));
-    const committeeMessages = relay.messages.slice(4);
+    const committeeMessages = relay.messages.slice(messagesBeforeSingleRfq + 1);
     assert.equal(committeeMessages.length, committeeSend.data.total);
     assert.ok(committeeMessages.every((message) => normalizedMessage(message).includes(rfq.data.reference)));
     assert.ok(committeeMessages.every((message) => normalizedMessage(message).includes(singleRfq.data.reference)));
@@ -2244,7 +2261,8 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(singleDeliveries.data.deliveries.length, 1);
     assert.equal(singleDeliveries.data.deliveries[0].recipientEmail, singleSupplier.email);
     assert.equal(singleDeliveries.data.deliveries[0].status, 'Accepted by Email Provider');
-    assert.equal(linksIn(relay.messages[3]).length > 0, true);
+    assert.ok(relay.messages.some((message) =>
+      normalizedMessage(message).includes(singleSupplier.name) && linksIn(message).length > 0));
 
     const invalidSupplier = await makeSupplier(`QA Invalid Email ${stamp}`, 'not-an-email');
     const validSupplier = await makeSupplier(`QA Valid Email ${stamp}`, `qa.valid.${stamp}@example.test`);

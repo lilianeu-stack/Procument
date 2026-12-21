@@ -1,12 +1,14 @@
 import ViewButton from '../ui/ViewButton.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Download, Eye, MessageSquare, Printer, RefreshCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Eye, MessageSquare, Plus, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
+import Modal from '../ui/Modal.jsx';
 import { amountInput, currency, dateLabel } from '../../utils/format.js';
 import { destinationForRequestType, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
 import { canAccessPage } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
+import { statusLabel } from '../../utils/status.js';
 import { EmptyState, ErrorState, KeyValue, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
 
 const PORTAL_LABELS = {
@@ -135,6 +137,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [previewError, setPreviewError] = useState('');
   const [loadingDocumentId, setLoadingDocumentId] = useState('');
   const [historyView, setHistoryView] = useState(false);
+  const [emergencyFormOpen, setEmergencyFormOpen] = useState(false);
+  const [emergencyApprovers, setEmergencyApprovers] = useState([]);
+  const [emergencyApproversLoading, setEmergencyApproversLoading] = useState(false);
+  const [emergencyFormError, setEmergencyFormError] = useState('');
+  const [emergencySubmitting, setEmergencySubmitting] = useState(false);
+  const [emergencyForm, setEmergencyForm] = useState({
+    title: '', description: '', requestedDate: localDate(), amount: '', financeReviewerId: ''
+  });
   const submissionKey = useRef(idempotencyKey());
   const previewFrame = useRef(null);
   const stats = summary?.stats || {};
@@ -192,12 +202,45 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         if (!active) return;
         const users = response.users || [];
         setPettyCashUsers(users);
-        setAssignedUserId((current) => current || (users.length ? String(users[0].id) : ''));
+        setAssignedUserId((current) => current || (detail.isEmergency
+          ? String(detail.requesterId)
+          : users.length ? String(users[0].id) : ''));
       })
       .catch((exception) => { if (active) setError(exception.message || 'Petty Cash officers could not be loaded.'); });
     return () => { active = false; };
   // Re-run when Finance reaches the payment step so the officer list loads.
   }, [detail?.id, detail?.status, detailKind, financeStep, portalApi]);
+
+  async function openEmergencyRequestForm() {
+    setEmergencyFormOpen(true);
+    setEmergencyFormError('');
+    setEmergencyApproversLoading(true);
+    try {
+      const response = await portalApi.getEmergencyFinanceApprovers();
+      setEmergencyApprovers(response.users || []);
+    } catch (exception) {
+      setEmergencyFormError(exception.message || 'Finance Committee approvers could not be loaded.');
+    } finally {
+      setEmergencyApproversLoading(false);
+    }
+  }
+
+  async function submitEmergencyRequest(event) {
+    event.preventDefault();
+    setEmergencySubmitting(true);
+    setEmergencyFormError('');
+    try {
+      const result = await portalApi.createEmergencyPaymentRequest(emergencyForm);
+      setNotice(result.message || 'Emergency payment request sent for Finance review.');
+      setEmergencyFormOpen(false);
+      setEmergencyForm({ title: '', description: '', requestedDate: localDate(), amount: '', financeReviewerId: '' });
+      await portalApi.reload();
+    } catch (exception) {
+      setEmergencyFormError(exception.message || 'The emergency payment request could not be submitted.');
+    } finally {
+      setEmergencySubmitting(false);
+    }
+  }
 
   async function openFinanceRequest(requestId) {
     setLoadingDetail(true); setError('');
@@ -209,7 +252,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const approved = response.request.status === 'Finance Approved';
       const bankRecorded = approved && response.request.paymentMethod === 'Bank Transfer' && Boolean(response.request.bankTransferNumber);
       setFinanceStep(bankRecorded ? 'bank-review' : approved ? 'next' : 'review');
-      setPaymentMethod(response.request.paymentMethod || 'Petty Cash');
+      setPaymentMethod(response.request.isEmergency ? 'Petty Cash' : response.request.paymentMethod || 'Petty Cash');
       setBankName(response.request.bankName || '');
       setBankTransferNumber(response.request.bankTransferNumber || '');
       setPettyCashUsers([]);
@@ -357,7 +400,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     const cards = finance
       ? [
         ['Waiting for review', stats.pending, 'Requests requiring a decision', 'Payment Requests'],
-        ['Approved', stats.approved, 'Awaiting payment method or transfer', 'Payment Requests'],
+        ['Accepted', stats.approved, 'Awaiting payment method or transfer', 'Payment Requests'],
         ['With Petty Cash', stats.withPettyCash, 'Accepted, in progress or partial', 'Payment Requests'],
         ['Completed', stats.completed, 'Payments with saved proof', 'Reports']
       ]
@@ -429,7 +472,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
             </tbody>
           </table>
         </TableScroll>
-      </Panel>
+      </Panel>;
     </div>;
   }
 
@@ -496,13 +539,17 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       : 'Requests from Finance';
   const listRows = filteredRows;
   if (!detail && !loadingDetail && ['Payment Requests', 'Requests from Supervisors', 'Instructions'].includes(page)) {
-    return <Panel title={queueTitle}>
+    return <>
+    <Panel title={queueTitle} action={isPettyInstructionQueue ? <button type="button"
+      onClick={openEmergencyRequestForm} className={primaryButtonClass()}>
+      <Plus size={14} />Make emergency payment request
+    </button> : null}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reference, Department or recipient" className="field max-w-md bg-white" />
         <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by status" className="field max-w-xs bg-white">
           <option value="All">All statuses</option>
           {[...new Set(rows.map((item) => item.status || item.instructionStatus || item.paymentStatus).filter(Boolean))]
-            .sort().map((status) => <option key={status} value={status}>{status}</option>)}
+            .sort().map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
         </select>
         <button type="button" onClick={() => portalApi.reload()} className={secondaryButtonClass()}><RefreshCw size={14} /> Refresh</button>
       </div>
@@ -551,7 +598,76 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
             </tr>)}
           </tbody>
         </table></TableScroll>}
-    </Panel>;
+      {isPettyInstructionQueue && extras.emergencyRequests?.length > 0 && <section className="space-y-3 border-t border-subtle pt-5">
+        <h3 className="text-sm font-extrabold">My emergency payment requests</h3>
+        <TableScroll minWidth={760}><table className="w-full text-left text-xs">
+          <thead className="border-b border-subtle text-[10px] uppercase"><tr>
+            {['Reference', 'Title', 'Amount', 'Date requested', 'Finance approver', 'Status'].map((head) =>
+              <th key={head} className="px-3 py-3">{head}</th>)}
+          </tr></thead>
+          <tbody className="divide-y divide-subtle">{extras.emergencyRequests.map((item) => <tr key={item.id}>
+            <td className="px-3 py-3 font-bold">{item.reference}</td>
+            <td className="px-3 py-3">{item.title}</td>
+            <td className="px-3 py-3">{currency(item.amount, item.currency)}</td>
+            <td className="px-3 py-3">{dateLabel(item.requestedDate)}</td>
+            <td className="px-3 py-3">{item.financeReviewerName || '—'}</td>
+            <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
+          </tr>)}</tbody>
+        </table></TableScroll>
+      </section>}
+    </Panel>
+    {emergencyFormOpen && <Modal title="Emergency payment request" size="md"
+      onClose={() => !emergencySubmitting && setEmergencyFormOpen(false)} dismissible={!emergencySubmitting}>
+      <form onSubmit={submitEmergencyRequest} className="space-y-4">
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold">
+          This request will be sent to a Finance approver who is also listed on the Procurement Committee.
+        </p>
+        <label className="block text-xs font-bold">Title
+          <input required maxLength={180} value={emergencyForm.title}
+            onChange={(event) => setEmergencyForm({ ...emergencyForm, title: event.target.value })}
+            className="field mt-1 w-full bg-white" />
+        </label>
+        <label className="block text-xs font-bold">Description
+          <textarea required maxLength={5000} rows={4} value={emergencyForm.description}
+            onChange={(event) => setEmergencyForm({ ...emergencyForm, description: event.target.value })}
+            className="field mt-1 h-auto w-full bg-white py-2" />
+        </label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs font-bold">Date requested
+            <input required type="date" value={emergencyForm.requestedDate}
+              onChange={(event) => setEmergencyForm({ ...emergencyForm, requestedDate: event.target.value })}
+              className="field mt-1 w-full bg-white" />
+          </label>
+          <label className="block text-xs font-bold">Amount (RWF)
+            <input required type="number" min="0.01" step="0.01" value={emergencyForm.amount}
+              onChange={(event) => setEmergencyForm({ ...emergencyForm, amount: event.target.value })}
+              className="field mt-1 w-full bg-white" />
+          </label>
+        </div>
+        <label className="block text-xs font-bold">Finance Committee approver
+          <select required value={emergencyForm.financeReviewerId}
+            onChange={(event) => setEmergencyForm({ ...emergencyForm, financeReviewerId: event.target.value })}
+            disabled={emergencyApproversLoading} className="field mt-1 w-full bg-white">
+            <option value="">{emergencyApproversLoading ? 'Loading eligible approvers…' : 'Select an approver'}</option>
+            {emergencyApprovers.map((approver) => <option key={approver.id} value={approver.id}>
+              {approver.name}{approver.email ? ` · ${approver.email}` : ''}
+            </option>)}
+          </select>
+          {!emergencyApproversLoading && !emergencyApprovers.length &&
+            <span className="mt-1 block font-normal text-black">No active Finance users on the Procurement Committee are available.</span>}
+        </label>
+        {emergencyFormError && <ErrorState message={emergencyFormError} />}
+        <div className="flex justify-end gap-2 border-t border-subtle pt-4">
+          <button type="button" disabled={emergencySubmitting} onClick={() => setEmergencyFormOpen(false)}
+            className={secondaryButtonClass()}>Cancel</button>
+          <button type="submit" disabled={emergencySubmitting || emergencyApproversLoading || !emergencyApprovers.length}
+            className={primaryButtonClass()}>
+            {emergencySubmitting ? 'Sending…' : 'Send to Finance'}
+          </button>
+        </div>
+      </form>
+    </Modal>}
+    </>;
   }
 
   if (loadingDetail) return <LoadingState label="Loading payment details…" />;
@@ -608,6 +724,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         { label: 'Department', value: detail.department || detail.departmentName },
         { label: 'Requested by', value: detail.requesterName || detail.requester },
         { label: 'Recipient', value: detail.recipientName },
+        ...(detail.isEmergency ? [
+          { label: 'Request type', value: 'Emergency Petty Cash' },
+          { label: 'Date requested', value: dateLabel(detail.requiredPaymentDate) },
+          { label: 'Amount', value: currency(detail.amount, detail.currency) }
+        ] : []),
         { label: 'Status', value: <StatusBadge value={detail.status || detail.paymentStatus || detail.instructionStatus} /> },
         { label: 'Purpose', value: detail.purpose || detail.justification },
         { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
@@ -625,7 +746,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         { label: 'HOD decision date', value: dateLabel(detail.hodDecisionAt) },
         { label: 'HOD reviewer', value: detail.hodName },
         { label: 'HOD comments', value: detail.hodComments || detail.hodRejectionReason },
-        { label: 'Finance decision', value: detail.financeDecision },
+        { label: 'Finance decision', value: detail.financeDecision === 'Approved' ? 'Accepted' : detail.financeDecision },
         { label: 'Finance reviewer', value: detail.financeName },
         { label: 'Finance comments', value: detail.financeReason || detail.financeNotes },
         { label: 'Forwarded to Petty Cash by', value: detail.forwardedByName },
@@ -683,17 +804,19 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('Returned for Clarification', () => portalApi.decideFinancePaymentRequest(detail.id, { decision: 'Returned for Clarification', reason }))} className={secondaryButtonClass()}>Request more information</button>
         </div>
       </> : detail.status === 'Finance Approved' && financeStep === 'next' ? <>
-        <p className="text-xs text-black">Finance approved this request. Continue to choose the payment method and assign it to Petty Cash.</p>
+        <p className="text-xs text-black">Finance accepted this request. Continue to choose the payment method and assign it to Petty Cash.</p>
         <button type="button" onClick={() => setFinanceStep('payment')} className={primaryButtonClass()}>Next</button>
       </> : detail.status === 'Finance Approved' && financeStep === 'payment' ? <>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold">Payment method
-            <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)} className="field mt-1 w-full bg-white">
-              <option>Petty Cash</option><option>Bank Transfer</option>
+            <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}
+              disabled={detail.isEmergency} className="field mt-1 w-full bg-white">
+              <option>Petty Cash</option>{!detail.isEmergency && <option>Bank Transfer</option>}
             </select>
           </label>
           {paymentMethod === 'Petty Cash' ? <label className="text-xs font-bold">Assign Petty Cash officer
-            <select value={assignedUserId} onChange={(event) => setAssignedUserId(event.target.value)} className="field mt-1 w-full bg-white">
+            <select value={assignedUserId} onChange={(event) => setAssignedUserId(event.target.value)}
+              disabled={detail.isEmergency} className="field mt-1 w-full bg-white">
               <option value="">{pettyCashUsers.length ? 'Select an active officer' : 'No active Petty Cash officer found'}</option>
               {pettyCashUsers.map((officer) => <option key={officer.id} value={officer.id}>{officer.name}{officer.email ? ` · ${officer.email}` : ''}</option>)}
             </select>
@@ -713,7 +836,9 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           </>}
         </div>
         {paymentMethod === 'Petty Cash'
-          ? <p className="text-[11px] text-black">Approval does not mark the request as paid. Petty Cash must accept, disburse, and save proof before completion.</p>
+          ? <p className="text-[11px] text-black">{detail.isEmergency
+            ? 'This emergency request must be assigned back to its requester, who will accept it and record the payment.'
+            : 'Approval does not mark the request as paid. Petty Cash must accept, disburse, and save proof before completion.'}</p>
           : <p className="text-[11px] text-black">Recording saves the bank transfer details. You then review them and complete the request.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setFinanceStep('next')} className={secondaryButtonClass()}>Back</button>
@@ -749,7 +874,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           <button type="button" onClick={() => setFinanceStep('payment')} className={secondaryButtonClass()}>Edit details</button>
           <button disabled={busy} type="button" onClick={() => runAction('Payment Completed', () => portalApi.completeBankTransfer(detail.id))} className={primaryButtonClass()}>Complete the request</button>
         </div>
-      </> : <p className="text-xs text-black">Finance decision: {detail.financeDecision || detail.status}. {detail.financeReason}</p>}
+      </> : <p className="text-xs text-black">Finance decision: {detail.financeDecision === 'Approved' ? 'Accepted' : statusLabel(detail.financeDecision || detail.status)}. {detail.financeReason}</p>}
     </section>}
 
     {detailKind === 'hod-requisition' && ['Forwarded to Head of Department', 'Pending HOD Review'].includes(detail.status) && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">

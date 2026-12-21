@@ -89,6 +89,14 @@ export function readRouteFromLocation(location) {
     return { portal: PORTALS.RESPONSE, page: 'Response', query };
   }
 
+  const sharedSupplierRfqPath = /^\/supplier\/rfq\/shared\/([^/]+)$/i.exec(path);
+  if (sharedSupplierRfqPath) {
+    let token = '';
+    try { token = decodeURIComponent(sharedSupplierRfqPath[1]); }
+    catch { token = sharedSupplierRfqPath[1]; }
+    return { portal: PORTALS.SUPPLIER, page: 'RFQShared', query: token ? { token } : {} };
+  }
+
   // Supplier RFQ signed link. Older emailed links used the hash form
   // (#/supplier/RFQ?token=...) and remain supported by the hash fallback below.
   const supplierRfqPath = /^\/supplier\/rfq\/([^/]+)$/i.exec(path);

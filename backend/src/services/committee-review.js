@@ -265,6 +265,8 @@ function tableHead({ priced = true } = {}) {
 // "Supplier name (Company)" when the recommended supplier belongs to a company.
 // Counts, per RFQ, how many committee members received the review and how many
 // of them accepted Procurement's recommendation (latest decision per link).
+// A purchase order can be created only after at least 3 committee members
+// have voted YES (Accepted) on the recommendation.
 export async function committeeTally(executor, rfqId) {
   const [[tally]] = await executor.execute(
     `SELECT COUNT(*) AS total,
@@ -276,7 +278,13 @@ export async function committeeTally(executor, rfqId) {
   );
   const total = Number(tally?.total || 0);
   const accepted = Number(tally?.accepted || 0);
-  return { total, accepted, approved: total > 0 && accepted >= Math.ceil(total / 2) };
+  const minimumYes = 3;
+  return {
+    total,
+    accepted,
+    minimumYes,
+    approved: total >= minimumYes && accepted >= minimumYes
+  };
 }
 
 export function recommendationLabel(recommendation) {

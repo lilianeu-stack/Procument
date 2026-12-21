@@ -223,8 +223,10 @@ const EXPORT_DEFINITIONS = {
     sql: `
       SELECT pr.reference AS Reference,
         COALESCE(pr.title, '—') AS Title, COALESCE(d.name, '—') AS Department,
-        COALESCE(requester.name, '—') AS 'Requested by', pr.status AS Status,
-        COALESCE(r.hod_decision, '—') AS 'HOD decision', COALESCE(pr.finance_decision, '—') AS 'Finance decision',
+        COALESCE(requester.name, '—') AS 'Requested by',
+        CASE WHEN pr.status = 'Finance Approved' THEN 'Finance Accepted' ELSE pr.status END AS Status,
+        COALESCE(r.hod_decision, '—') AS 'HOD decision',
+        CASE WHEN pr.finance_decision = 'Approved' THEN 'Accepted' ELSE COALESCE(pr.finance_decision, '—') END AS 'Finance decision',
         COALESCE(pr.payment_method, '—') AS 'Payment method', COALESCE(pr.amount_paid, 0) AS 'Amount paid',
         COALESCE(pr.created_at, '—') AS 'Received', COALESCE(pr.finance_decision_at, '—') AS 'Finance decision date',
         COALESCE(pr.completed_at, '—') AS 'Completed'
@@ -906,11 +908,13 @@ const RECORD_QUERIES = {
         pr.reference, pr.original_document_ref AS originalDocumentRef,
         pr.title, d.name AS department, requester.name AS requester,
         pr.recipient_name AS recipient, pr.purpose AS paymentPurpose,
-        pr.amount, pr.currency, pr.status,
+        pr.amount, pr.currency,
+        CASE WHEN pr.status = 'Finance Approved' THEN 'Finance Accepted' ELSE pr.status END AS status,
         pr.created_at AS receivedAt,
         r.hod_decision AS hodDecision, r.hod_decision_at AS hodDecisionAt,
         hod.name AS hodReviewer, COALESCE(r.hod_comments, r.hod_rejection_reason) AS hodComments,
-        pr.finance_decision AS financeDecision, finance.name AS financeReviewer,
+        CASE WHEN pr.finance_decision = 'Approved' THEN 'Accepted' ELSE pr.finance_decision END AS financeDecision,
+        finance.name AS financeReviewer,
         COALESCE(pr.finance_reason, pr.finance_comments) AS financeComments,
         pr.payment_method AS paymentMethod, pr.bank_name AS bankName,
         pr.bank_transfer_number AS bankTransferNumber,
@@ -936,10 +940,12 @@ const RECORD_QUERIES = {
       JOIN payment_requests pr ON pr.requisition_id = ri.requisition_id
       WHERE pr.id = ? ORDER BY ri.id`,
     activitySql: `
-      SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
+      SELECT CASE WHEN a.action = 'Finance Approved' THEN 'Finance Accepted' ELSE a.action END AS Action,
+        COALESCE(u.name, 'System') AS Actor,
         COALESCE(a.user_role, '') AS Role, a.created_at AS 'Timestamp',
-        COALESCE(a.previous_status, '') AS 'Previous status',
-        COALESCE(a.new_status, '') AS 'New status', COALESCE(a.comments, '') AS Comments
+        CASE WHEN a.previous_status = 'Finance Approved' THEN 'Finance Accepted' ELSE COALESCE(a.previous_status, '') END AS 'Previous status',
+        CASE WHEN a.new_status = 'Finance Approved' THEN 'Finance Accepted' ELSE COALESCE(a.new_status, '') END AS 'New status',
+        COALESCE(a.comments, '') AS Comments
       FROM payment_activity a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.payment_request_id = ? ORDER BY a.created_at, a.id`
   },
@@ -1058,6 +1064,8 @@ const RECORD_QUERIES = {
         COALESCE(creator.signature, p.prepared_signature) AS preparedSignature,
         p.approved_signature AS approvedSignature,
         p.approved_at AS approvedAt, p.created_at AS createdAt,
+        p.subtotal, p.vat_rate AS vatRate, p.vat_amount AS vatAmount,
+        p.total, p.amount_in_words AS amountInWords,
         s.name AS supplier, s.contact_name AS contactName, s.phone AS supplierPhone,
         s.email AS supplierEmail, s.address AS registeredAddress,
         r.reference AS requisition, r.id AS requisitionId, f.reference AS rfq, f.id AS rfqId,
@@ -1071,7 +1079,8 @@ const RECORD_QUERIES = {
       WHERE p.id = ?`,
     itemsSql: `
       SELECT poi.item_name AS Item, COALESCE(poi.description, '') AS Description,
-        poi.quantity AS Quantity, poi.unit AS Unit
+        poi.quantity AS Quantity, poi.unit AS Unit,
+        poi.unit_price AS 'Unit price', poi.line_total AS 'Line total'
       FROM purchase_order_items poi WHERE poi.purchase_order_id = ? ORDER BY poi.id`,
     auditSql: `
       SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
@@ -1518,113 +1527,57 @@ async function drawRequisitionDocument(doc, record) {
   drawOfficialField(doc, 'Request Type:', row.requestType || 'Not selected', 40, y, columnWidth);
   y += 36;
 
-  const itemRows = record.items.map((item, index) => ({
-    number: String(index + 1),
-    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - '),
-    quantity: documentValue(item.Quantity),
-    unit: documentValue(item.Unit),
-    remarks: documentValue(item.Remarks)
-  }));
-  const columns = [
-    { key: 'number', label: 'Item #', weight: 0.6, align: 'center' },
-    { key: 'description', label: 'Item Description', weight: 2.4 },
-    { key: 'quantity', label: 'Quantity', weight: 0.8, align: 'center' },
-    { key: 'unit', label: 'Unity of Measures', weight: 1.1 },
-    { key: 'remarks', label: 'Remarks', weight: 1.4 }
-  ].filter((column) =>
-    column.key === 'number' || itemRows.some((item) => Boolean(item[column.key]))
-  );
-  if (itemRows.length) {
-    y = drawOfficialTable(doc, {
-      columns,
-      rows: itemRows,
-      emptyRows: 0,
-      y,
-      pageStart
-    });
-  }
-
-  y = ensureSpace(doc, y, 90, pageStart);
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.ink)
-    .text('Purposes the goods are requested for:', 40, y, { width: doc.page.width - 80, lineBreak: false });
-  y += 15;
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.ink)
-    .text(documentValue(row.justification), 40, y, { width: doc.page.width - 80 });
-  y = Math.max(doc.y + 10, y + 24);
-
-  y = ensureSpace(doc, y, 110, pageStart);
-  const approved = row.supervisorDecision === 'Approved' && Boolean(row.supervisorDecisionAt);
-  const signatureColumns = [
-    ['Name(Requested by):', documentValue(row.requester)],
-    ['Signature:', documentValue(row.requester)],
-    ['Date:', documentDate(row.submittedAt || row.createdAt)]
-  ];
-  const approvalColumns = [
-    ['Name(Approved by):', approved ? documentValue(row.supervisorName) : ''],
-    ['Date:', approved ? documentDate(row.supervisorDecisionAt) : '']
-  ];
-  const signatureWidth = (doc.page.width - 100) / 3;
-  for (const [index, [label, value]] of signatureColumns.entries()) {
-    drawOfficialField(doc, label, value, 40 + index * (signatureWidth + 8), y, signatureWidth);
-  }
-  y += 42;
-  drawOfficialField(doc, approvalColumns[0][0], approvalColumns[0][1], 40, y, signatureWidth);
-  await drawSignatureField(
-    doc, 'Signature:', approved ? documentValue(row.supervisorName) : '',
-    approved ? row.supervisorSignature : null, 40 + signatureWidth + 8, y, signatureWidth
-  );
-  drawOfficialField(doc, approvalColumns[1][0], approvalColumns[1][1], 40 + 2 * (signatureWidth + 8), y, signatureWidth);
-}
-
-async function drawPurchaseOrderDocument(doc, record) {
-  const row = record.row;
-  const pageStart = officialPageStart(record, 'PURCHASE ORDER');
-  let y = pageStart(doc);
-  const columnWidth = (doc.page.width - 100) / 2;
-  const secondColumnX = 40 + columnWidth + 20;
-  const contact = documentValue(row.supplierContact)
-    || [row.contactName, row.supplierPhone, row.supplierEmail].map(documentValue).filter(Boolean).join(' / ');
-  const address = documentValue(row.supplierAddress) || documentValue(row.registeredAddress);
-
-  drawOfficialField(doc, 'Supplier:', row.supplier, 40, y, columnWidth);
-  drawOfficialField(doc, 'P.O No:', row.reference, secondColumnX, y, columnWidth);
-  y += 38;
-  drawOfficialField(doc, 'Supplier Contact:', contact, 40, y, columnWidth);
-  drawOfficialField(doc, 'Type:', row.type || 'Standard', secondColumnX, y, columnWidth);
-  y += 38;
-  drawOfficialField(doc, 'Address:', address, 40, y, columnWidth);
-  drawOfficialField(doc, 'Date:', documentDate(row.createdAt), secondColumnX, y, columnWidth);
-  y += 38;
-  drawOfficialField(doc, 'Date of Delivery:', documentDate(row.deliveryDate), 40, y, columnWidth);
-  y += 34;
-  doc.save().rect(40, y, doc.page.width - 80, 34).fill(THEME.stripe).restore();
-  doc.save().rect(40, y, 3, 34).fill(THEME.teal).restore();
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
-    .text('Gentlemen:', 48, y + 5, { width: doc.page.width - 96, lineBreak: false });
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
-    .text('Please furnish this office the following articles subject to the terms and conditions contained herein.', 48, y + 18, {
-      width: doc.page.width - 96, lineBreak: false, ellipsis: true
-    });
-  y += 44;
-
+  const money = (value) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '';
+    return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
   const itemRows = record.items.map((item, index) => ({
     number: String(index + 1),
     quantity: documentValue(item.Quantity),
     unit: documentValue(item.Unit) || 'unit',
-    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - ')
+    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - '),
+    unitPrice: money(item['Unit price']),
+    lineTotal: money(item['Line total'])
   }));
   y = drawOfficialTable(doc, {
     columns: [
-      { key: 'number', label: 'Item No.', weight: 0.8, align: 'center' },
-      { key: 'quantity', label: 'Quantity', weight: 0.7, align: 'center' },
+      { key: 'number', label: 'Item No.', weight: 0.7, align: 'center' },
+      { key: 'quantity', label: 'Qty', weight: 0.6, align: 'center' },
       { key: 'unit', label: 'Unit', weight: 0.7, align: 'center' },
-      { key: 'description', label: 'Description', weight: 3.1 }
+      { key: 'description', label: 'Description', weight: 3.0 },
+      { key: 'unitPrice', label: 'Unit price (RWF)', weight: 1.1, align: 'right' },
+      { key: 'lineTotal', label: 'Total (RWF)', weight: 1.1, align: 'right' }
     ],
     rows: itemRows,
     emptyRows: 0,
     y,
     pageStart
   });
+
+  const totalsX = 40 + (doc.page.width - 80) * 0.58;
+  const totalsW = (doc.page.width - 80) * 0.42;
+  const totals = [
+    ['Subtotal', money(row.subtotal)],
+    [`VAT (${Number(row.vatRate || 0)}%)`, money(row.vatAmount)],
+    ['Grand total', money(row.total)]
+  ];
+  y = ensureSpace(doc, y, 18 + totals.length * 18 + 24, pageStart);
+  totals.forEach(([label, value], idx) => {
+    const rowY = y + idx * 18;
+    const bold = label === 'Grand total';
+    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(THEME.navy)
+      .text(label + ':', totalsX, rowY, { width: totalsW * 0.55, align: 'right' });
+    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(THEME.navy)
+      .text(value || '0.00', totalsX + totalsW * 0.55, rowY, { width: totalsW * 0.45 - 6, align: 'right' });
+  });
+  y += totals.length * 18 + 6;
+  if (documentValue(row.amountInWords)) {
+    y = ensureSpace(doc, y, 24, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy).text('Amount in words:', 40, y, { continued: false });
+    doc.font('Helvetica').fontSize(9).fillColor(THEME.navy).text(documentValue(row.amountInWords), 125, y, { width: doc.page.width - 165 });
+    y = Math.max(y + 14, doc.y) + 8;
+  }
 
   y = ensureSpace(doc, y, 70, pageStart);
   await drawSignatureField(doc, 'Prepared By:', row.preparedBy, row.preparedSignature, 40, y, columnWidth);

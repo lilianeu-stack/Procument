@@ -6,26 +6,29 @@ import { currency, dateTimeLabel } from '../../utils/format.js';
 import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../../utils/dates.js';
 import { api } from '../../services/api.js';
 
-const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '' };
+const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '', supplierName: '' };
 
 // Earliest delivery the picker allows: now, in the configured display zone.
 function nowInputValue() {
   return toDateTimeInputValue(new Date());
 }
 
-export default function SupplierRfqPage({ token }) {
+export default function SupplierRfqPage({ token, shared = false }) {
   const [rfq, setRfq] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(blankForm);
+  const [supplierToken, setSupplierToken] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (activeSupplierToken = '') => {
     if (!token) { setError('This quotation link is missing its access token.'); setLoading(false); return; }
     setLoading(true); setError('');
     try {
-      const response = await api(`/supplier/rfq/${encodeURIComponent(token)}`);
+      const response = shared && !activeSupplierToken
+        ? await api(`/supplier/rfq/shared/${encodeURIComponent(token)}`)
+        : await api(`/supplier/rfq/${encodeURIComponent(shared ? activeSupplierToken : token)}`);
       setRfq(response.rfq);
       const quotation = response.rfq.quotation;
       const prices = {};
@@ -37,19 +40,19 @@ export default function SupplierRfqPage({ token }) {
         notes: quotation?.notes || '',
         prices,
         company: quotation?.company || response.rfq.supplier?.company || '',
-        deliveryDate: quotation?.deliveryDate ? toDateTimeInputValue(quotation.deliveryDate) : ''
+        deliveryDate: quotation?.deliveryDate ? toDateTimeInputValue(quotation.deliveryDate) : '',
+        supplierName: response.rfq.supplier?.name || ''
       });
     } catch (exception) {
       setError(exception.message || 'This response link could not be opened.');
     } finally { setLoading(false); }
-  }, [token]);
+  }, [shared, token]);
 
   useEffect(() => { load(); }, [load]);
 
   function setPrice(itemId, value) {
     setForm((current) => ({ ...current, prices: { ...current.prices, [itemId]: value } }));
   }
-
 
   async function submit(event) {
     event.preventDefault();
@@ -67,7 +70,16 @@ export default function SupplierRfqPage({ token }) {
     }
     setBusy(true); setError(''); setNotice('');
     try {
-      const result = await api(`/supplier/rfq/${encodeURIComponent(token)}/quotation`, {
+      let activeToken = shared ? supplierToken : token;
+      if (shared && !activeToken) {
+        const selected = await api(`/supplier/rfq/shared/${encodeURIComponent(token)}/select-supplier`, {
+          method: 'POST',
+          body: JSON.stringify({ supplierName: form.supplierName.trim(), company: form.company.trim() })
+        });
+        activeToken = selected.supplierToken;
+        setSupplierToken(activeToken);
+      }
+      const result = await api(`/supplier/rfq/${encodeURIComponent(activeToken)}/quotation`, {
         method: 'POST',
         body: JSON.stringify({
           notes: form.notes.trim(),
@@ -77,7 +89,7 @@ export default function SupplierRfqPage({ token }) {
         })
       });
       setNotice(result.message || 'Response submitted.');
-      await load();
+      await load(activeToken);
     } catch (exception) {
       setError(exception.message || 'The response could not be submitted.');
     } finally { setBusy(false); }
@@ -117,8 +129,22 @@ export default function SupplierRfqPage({ token }) {
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-start gap-4">
             <div className="rounded-lg bg-slate-50 px-4 py-3 text-left text-xs">
-              {rfq.supplier.company && <div className="display-font text-2xl font-extrabold text-emerald-700">{rfq.supplier.company}</div>}
-              <div className={`${rfq.supplier.company ? 'mt-1' : ''} text-sm font-bold text-black`}>Invited supplier: {rfq.supplier.name}</div>
+              {shared && !supplierToken ? <label className="block min-w-64 text-xs font-bold">
+                Supplier name
+                <input required maxLength={180} value={form.supplierName}
+                  onChange={(event) => setForm({ ...form, supplierName: event.target.value })}
+                  className="field mt-1" placeholder="Enter your supplier name" />
+              </label> : <>
+                <div className="text-sm font-bold text-black">
+                  Invited supplier: {rfq.supplier?.name || form.supplierName}
+                </div>
+              </>}
+              <label className="block min-w-64 text-xs font-bold">
+                Company name
+                <input maxLength={180} value={form.company}
+                  onChange={(event) => setForm({ ...form, company: event.target.value })}
+                  className="field mt-1" placeholder="Enter your company name" />
+              </label>
               <div className="mt-3 font-bold text-black">RFQ date</div>
               <div className="mt-1 text-black">{dateTimeLabel(rfq.createdAt)}</div>
               <div className="mt-2 font-bold text-black">Submission deadline</div>

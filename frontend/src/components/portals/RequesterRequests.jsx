@@ -65,7 +65,7 @@ function selectedStatusLabel(value) {
 
 function supervisorActionLabel(request) {
   const destination = request.hodDestination || request.routingDestination;
-  if (destination) return `Routed to ${destination}`;
+  if (destination) return `Sent to ${destination}`;
   if (request.requestedDestination) return `Destination: ${request.requestedDestination}`;
   if (request.supervisorDecision === 'Information Required') return 'Clarification requested';
   return 'Awaiting review';
@@ -378,7 +378,6 @@ export default function RequesterRequests({
                         {request.requestType && <div className="mt-0.5 text-[10px] font-bold text-black">Request Type: {requestTypeLabel(request.requestType)}</div>}
                         <div className="mt-1 flex min-w-0 items-center gap-1.5">
                           <span className="min-w-0 max-w-full truncate text-[11px] leading-4 text-black" title={itemsSummary}>{itemsSummary}</span>
-                          <ViewButton onClick={() => openRequest(request.id)} className="shrink-0">View items</ViewButton>
                         </div>
                       </td>
                       <td className={`${CELL_CLASS} truncate`} title={request.department || ''}>{request.department || '—'}</td>

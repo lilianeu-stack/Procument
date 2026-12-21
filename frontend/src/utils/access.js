@@ -215,7 +215,7 @@ const restrictedPages = {
   [PROCUREMENT_PROCESSING_PAGE]: ['admin', 'procurement'],
   'Email Inbox': ['admin', 'procurement'],
   Messages: ['admin', 'procurement'],
-  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement'],
+  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'committee', 'finance'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
   [ACCESS_CONTROL_PAGE]: ['admin'],
@@ -380,8 +380,16 @@ export function rolesForUser(user) {
   return [...new Set(assigned.length ? assigned : [user.role].filter(Boolean))];
 }
 
+export function hasPaymentApprovalPermission(user) {
+  return Array.isArray(user?.permissions) && user.permissions.some((permission) =>
+    permission.action === 'approve' && permission.subject === 'Payment' && !permission.ownUserOnly
+  );
+}
+
 export function portalsForUser(user) {
-  return [...new Set(rolesForUser(user).map(portalForRole).filter(Boolean))];
+  const portals = rolesForUser(user).map(portalForRole).filter(Boolean);
+  if (hasPaymentApprovalPermission(user)) portals.push(PORTALS.FINANCE);
+  return [...new Set(portals)];
 }
 
 export function portalForPage(user, page, currentPortal = null) {
@@ -424,7 +432,7 @@ export function portalForPage(user, page, currentPortal = null) {
 
 function actionIsAllowed(granted, requested) {
   if (granted === 'manage' || granted === requested) return true;
-  return requested === 'read' && granted === 'review';
+  return requested === 'read' && ['review', 'approve'].includes(granted);
 }
 
 function hasPagePermission(user, requirements) {
@@ -464,9 +472,8 @@ export function canAccessPage(roleOrUser, page) {
       || target === 'Approval') return false;
     // A page belongs to the workspace of the roles assigned to this user. The
     // effective permissions then decide whether the page's feature is usable.
-    // Permissions never add pages from an unrelated portal: for example,
-    // "Read Inventory" lets a Reviewer open the Stock Overview page their role
-    // owns, but it must not surface Stock Keeper or Procurement inventory pages.
+    // The explicit Payment approval permission also grants Committee users the
+    // Finance dashboard and payment-request queue.
     const roleGranted = assignedRoles.some((assignedRole) => {
       const portal = portalForRole(assignedRole);
       if (assignedRole === 'admin') {
@@ -474,7 +481,12 @@ export function canAccessPage(roleOrUser, page) {
           && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
-      if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE].includes(target);
+      if (assignedRole === 'committee') {
+        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
+        const paymentApprovalPages = hasPaymentApprovalPermission(user)
+          && ['Finance Dashboard', 'Payment Requests'].includes(target);
+        return committeePages.includes(target) || paymentApprovalPages;
+      }
       if (assignedRole === 'auditor') return ADMIN_WORKSPACE_PAGES.has(target);
       if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
       if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
@@ -583,7 +595,7 @@ export function defaultPageForUser(user) {
       : role === 'procurement'
         ? [...PROCUREMENT_PAGES]
 
-        : role === 'committee' ? ['RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
+        : role === 'committee' ? [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
           : role === 'auditor' ? ['Audit logs', PROFILE_PAGE]
             : portalForRole(role) === PORTALS.SUPERVISOR ? SUPERVISOR_PAGES
               : portalForRole(role) === PORTALS.REQUESTER ? REQUESTER_PAGES

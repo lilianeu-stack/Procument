@@ -203,13 +203,181 @@ export function emailResultNotice(result) {
   return `Unable to send RFQ emails. ${failed} recipient(s) failed. Review the individual Supplier statuses below and retry after correcting the problem.`;
 }
 
+
+function CommitteeReviewsPanel({ portalApi, user }) {
+  const [reviews, setReviews] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [savingId, setSavingId] = useState(null);
+  const [drafts, setDrafts] = useState({});
+  const [selectedReviewId, setSelectedReviewId] = useState(null);
+
+  const load = useCallback(async () => {
+    if (!portalApi?.getMyCommitteeReviews) return;
+    setLoading(true); setError('');
+    try {
+      const res = await portalApi.getMyCommitteeReviews();
+      setReviews(res?.reviews || []);
+    } catch (e) {
+      setError(e.message || 'Could not load committee reviews.');
+    } finally {
+      setLoading(false);
+    }
+  }, [portalApi]);
+
+  useEffect(() => { load(); }, [load, user?.email]);
+
+  function setDraft(id, patch) {
+    setDrafts((cur) => ({ ...cur, [id]: { ...(cur[id] || {}), ...patch } }));
+  }
+
+  async function submit(review) {
+    const draft = drafts[review.id] || {};
+    const decision = draft.decision || (review?.submittedDecision?.decision === 'Rejected' ? 'Deny' : review?.submittedDecision?.decision === 'Accepted' ? 'Accept' : '');
+    const reason = (draft.reason ?? review?.submittedDecision?.reason ?? '').trim();
+    if (!decision) return setError('Select Accept or Deny.');
+    if (!reason) return setError('Please give a reason for your decision.');
+    setSavingId(review.id); setError('');
+    try {
+      await portalApi.submitMyCommitteeDecision(review.id, { decision, reason });
+      await load();
+    } catch (e) {
+      setError(e.message || 'Could not save your decision.');
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  if (!portalApi?.getMyCommitteeReviews) return null;
+  const pendingReviews = reviews.filter((review) => !review.decisionSubmitted);
+  const selectedReview = pendingReviews.find((review) => Number(review.id) === Number(selectedReviewId));
+
+  return <>
+    <PageCard title="Quotations Awaiting Committee Decision" description="Open a review to see the request and all supplier quotations, then accept or deny Procurement’s recommendation.">
+    {loading ? <p className="text-sm text-black">Loading reviews...</p>
+      : error ? <ErrorMessage>{error}</ErrorMessage>
+      : pendingReviews.length ? <div className="divide-y divide-slate-100">
+        {pendingReviews.map((review) => <button key={review.id} type="button"
+          onClick={() => { setSelectedReviewId(review.id); setError(''); }}
+          className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50">
+          <span>
+            <span className="block text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionDisplayReference || review.requisitionReference}</span>
+            <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
+            <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || '—'}</strong> · {review.department || 'Department not specified'}</span>
+          </span>
+          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">Awaiting your decision</span>
+        </button>)}
+      </div> : <EmptyState>No quotations are currently waiting for your decision.</EmptyState>}
+    </PageCard>
+    {selectedReview && (() => {
+      const review = selectedReview;
+      const draft = drafts[review.id] || {};
+      const decision = draft.decision || '';
+      const reason = draft.reason || '';
+      const recommendation = review.recommendation || {};
+      return <Modal title={`Quotation review · ${review.reference}`} size="xl"
+        onClose={() => setSelectedReviewId(null)}>
+        <div className="max-h-[75vh] space-y-5 overflow-y-auto pr-1">
+          <section className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
+            {[['Requisition', review.requisitionDisplayReference || review.requisitionReference],
+              ['Request title', review.title], ['Department', review.department],
+              ['RFQ issued', dateTimeLabel(review.issuedAt)], ['Quotation deadline', dateTimeLabel(review.dueDate)],
+              ['Procurement contact', review.recipientName]].map(([label, value]) => <div key={label}>
+              <p className="text-[10px] font-bold uppercase text-black/70">{label}</p>
+              <p className="mt-1 text-xs font-semibold">{value || '—'}</p>
+            </div>)}
+          </section>
+          {review.message && <section className="rounded-xl border border-slate-200 p-4">
+            <h3 className="text-xs font-extrabold">Message from Procurement</h3>
+            <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-black">{review.message}</p>
+          </section>}
+          <section className="rounded-xl border border-slate-200">
+            <h3 className="border-b border-slate-200 px-4 py-3 text-xs font-extrabold">Requested items</h3>
+            {review.requestedItems?.length ? <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] uppercase"><tr>
+                  {['Item', 'Description', 'Quantity', 'Unit'].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}
+                </tr></thead>
+                <tbody className="divide-y">{review.requestedItems.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+                  <td className="px-3 py-2 font-bold">{item.itemName}</td>
+                  <td className="px-3 py-2">{item.description || '—'}</td>
+                  <td className="px-3 py-2">{item.quantity}</td>
+                  <td className="px-3 py-2">{item.unit || 'unit'}</td>
+                </tr>)}</tbody>
+              </table>
+            </div> : <p className="p-4 text-xs text-black">No requested-item details were included.</p>}
+          </section>
+          <section className="space-y-3">
+            <h3 className="text-sm font-extrabold">Supplier quotations ({review.responses?.length || 0})</h3>
+            {(review.responses || []).map((response) => <article key={response.supplierId}
+              className="overflow-hidden rounded-xl border border-slate-200">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 p-4">
+                <div>
+                  <h4 className="text-sm font-extrabold">{response.supplier}{response.company ? ` · ${response.company}` : ''}</h4>
+                  <p className="mt-1 text-xs text-black">{response.recipientEmail || 'No email on record'} · Submitted {dateTimeLabel(response.submittedAt)}</p>
+                </div>
+                <strong className="text-base">{currency(response.amount)}</strong>
+              </div>
+              <div className="grid gap-3 p-4 text-xs sm:grid-cols-2">
+                <p><strong>Delivery:</strong> {response.deliveryDate ? dateTimeLabel(response.deliveryDate) : response.deliveryDays ? `${response.deliveryDays} days` : 'Not specified'}</p>
+                <p><strong>Supplier notes:</strong> {response.notes || '—'}</p>
+              </div>
+              {response.items?.length ? <div className="overflow-x-auto border-t border-slate-200">
+                <table className="w-full min-w-[700px] text-left text-xs">
+                  <thead className="bg-slate-50 text-[10px] uppercase"><tr>
+                    {['Quoted item', 'Description', 'Quantity', 'Unit price', 'Line total', 'Supplier comment'].map((label) =>
+                      <th key={label} className="px-3 py-2">{label}</th>)}
+                  </tr></thead>
+                  <tbody className="divide-y">{response.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+                    <td className="px-3 py-2 font-bold">{item.itemName}</td>
+                    <td className="px-3 py-2">{item.description || '—'}</td>
+                    <td className="px-3 py-2">{item.quantity} {item.unit}</td>
+                    <td className="px-3 py-2">{currency(item.unitPrice)}</td>
+                    <td className="px-3 py-2 font-semibold">{currency(item.lineTotal)}</td>
+                    <td className="px-3 py-2">{item.comment || '—'}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div> : <p className="border-t border-slate-200 p-4 text-xs text-black">No itemized prices were submitted.</p>}
+            </article>)}
+          </section>
+          <section className="rounded-xl border border-brand/40 bg-brand/5 p-4">
+            <h3 className="text-sm font-extrabold">Procurement recommendation</h3>
+            <p className="mt-2 text-xs"><strong>Recommended supplier:</strong> {recommendation.supplierName || '—'}{recommendation.company ? ` · ${recommendation.company}` : ''}</p>
+            {recommendation.amount !== null && recommendation.amount !== undefined &&
+              <p className="mt-1 text-xs"><strong>Quoted amount:</strong> {currency(recommendation.amount)}</p>}
+            {recommendation.reason && <p className="mt-2 whitespace-pre-wrap text-xs text-black">{recommendation.reason}</p>}
+          </section>
+          <section className="border-t border-slate-200 pt-4">
+            <h3 className="text-xs font-extrabold">Your decision on the recommendation</h3>
+            <div className="mt-3 flex flex-wrap gap-4 text-xs font-bold">
+              <label className="inline-flex items-center gap-2"><input type="radio" name={`rfq-review-${review.id}`} checked={decision === 'Accept'} onChange={() => setDraft(review.id, { decision: 'Accept' })} />Accept</label>
+              <label className="inline-flex items-center gap-2"><input type="radio" name={`rfq-review-${review.id}`} checked={decision === 'Deny'} onChange={() => setDraft(review.id, { decision: 'Deny' })} />Deny</label>
+            </div>
+            <label className="mt-3 block text-xs font-bold">Reason
+              <textarea rows={3} className="field h-auto py-2" value={reason}
+                onChange={(event) => setDraft(review.id, { reason: event.target.value })}
+                placeholder="Give a reason for your decision" />
+            </label>
+            {error && <div className="mt-3"><ErrorMessage>{error}</ErrorMessage></div>}
+            <div className="mt-4 flex justify-end">
+              <button type="button" disabled={savingId === review.id} onClick={() => submit(review)}
+                className="rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black disabled:opacity-60">
+                {savingId === review.id ? 'Saving...' : 'Submit decision'}
+              </button>
+            </div>
+          </section>
+        </div>
+      </Modal>;
+    })()}
+  </>;
+}
 export default function RfqsPage({
   rfqs = [], requisitions = [], suppliers = [], quotations = [], user = {}, query = {},
   committeeMembers = [], initialRequisitionId, autoOpenCreate = false,
   onCreate, onLoadQuotes, onAward, onLoadEmailDeliveries,
   onRetryFailedEmails, onResendRfqEmail, onSendToCommittee, onPreviewCommittee,
   onLoadCommitteeReviews, onResendCommitteeReview,
-  dateFilter, onDateFilterChange
+  dateFilter, onDateFilterChange, portalApi = null
 }) {
   const sendingRfq = useRef(false);
   const notificationRfqHandled = useRef('');
@@ -237,6 +405,8 @@ export default function RfqsPage({
   const canSendToCommittee = assignedRoles.some((role) => ['admin', 'procurement'].includes(role))
     && canAccessPermission(user, 'manage', 'RFQ');
   const canCreateRfq = canAccessPermission(user, 'manage', 'RFQ');
+  const committeeOnly = assignedRoles.includes('committee') &&
+    !assignedRoles.some((role) => ['admin', 'procurement'].includes(role));
 
   useEffect(() => {
     setStatusFilter(query.status || '');
@@ -449,9 +619,14 @@ export default function RfqsPage({
   }
 
   return <>
-    {notice && <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-black">{notice}</div>}
-    {error && <div className="mb-4"><ErrorMessage>{error}</ErrorMessage></div>}
+    {!committeeOnly && notice && <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-black">{notice}</div>}
+    {!committeeOnly && error && <div className="mb-4"><ErrorMessage>{error}</ErrorMessage></div>}
 
+    {committeeOnly && <div className="mb-6">
+      <CommitteeReviewsPanel portalApi={portalApi} user={user} />
+    </div>}
+
+    {!committeeOnly && <>
     <ReportToolbar
       report={report}
       dateFilter={dateFilter}
@@ -710,5 +885,6 @@ export default function RfqsPage({
       onSend={sendCommitteeReview}
     />}
     {createOpen && <RFQForm requisitions={requisitions} suppliers={suppliers} initialRequisitionId={initialRequisitionId || query.requisition} onClose={() => setCreateOpen(false)} onSubmit={createRfq} />}
+    </>}
   </>;
 }

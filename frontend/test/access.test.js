@@ -43,6 +43,27 @@ test('assigned permissions filter pages and determine a safe default route', () 
   assert.equal(defaultPageForUser({ ...committee, permissions: [] }), PROFILE_PAGE);
 });
 
+test('Committee users with Payment approval permission get a Finance review workspace', () => {
+  const committeeApprover = {
+    role: 'committee',
+    roles: ['committee'],
+    permissions: [
+      { action: 'review', subject: 'Quotation' },
+      { action: 'approve', subject: 'Payment' }
+    ]
+  };
+  assert.equal(canAccessPage(committeeApprover, 'Payment Requests'), true);
+  assert.equal(portalsForUser(committeeApprover).includes(PORTALS.FINANCE), true);
+  assert.equal(portalForPage(committeeApprover, 'Payment Requests'), PORTALS.FINANCE);
+  const financeLinks = roleNavigationGroupsForUser(committeeApprover)
+    .find((group) => group.portal === PORTALS.FINANCE);
+  assert.deepEqual(financeLinks.links.map((link) => link.name), ['Finance Dashboard', 'Payment Requests']);
+  assert.equal(canAccessPage({
+    ...committeeApprover,
+    permissions: committeeApprover.permissions.filter((permission) => permission.subject !== 'Payment')
+  }, 'Payment Requests'), false);
+});
+
 test('Procurement request pages require the dedicated Procurement permission', () => {
   const procurementRequestAccess = {
     role: 'procurement',

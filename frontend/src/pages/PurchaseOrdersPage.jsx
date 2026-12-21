@@ -8,6 +8,7 @@ import PrintButton from '../components/ui/PrintButton.jsx';
 import PurchaseOrderDocument from '../components/documents/PurchaseOrderDocument.jsx';
 import SupplierPricingAwardSummary from '../components/documents/SupplierPricingAwardSummary.jsx';
 import SendForApprovalModal from '../components/portals/SendForApprovalModal.jsx';
+import SupplierSelectionModal from '../components/portals/SupplierSelectionModal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel, dateTimeLabel } from '../utils/format.js';
 import { toDateInputValue } from '../utils/dates.js';
@@ -42,7 +43,7 @@ function normalizeDetail(response) {
   return response?.purchaseOrder || response?.order || response || {};
 }
 
-function DeliveryHandoffModal({ order, stockKeepers, busy, onClose, onSubmit }) {
+function DeliveryHandoffModal({ order, stockKeepers, busy, onClose, onSubmit, showSentLink }) {
   const [deliveryLocation, setDeliveryLocation] = useState('');
   const [deliveryDate, setDeliveryDate] = useState(dateInputValue(order.deliveryDate) || TODAY);
   const [assignedStockkeeperId, setAssignedStockkeeperId] = useState(String(stockKeepers[0]?.id || ''));
@@ -69,6 +70,7 @@ function DeliveryHandoffModal({ order, stockKeepers, busy, onClose, onSubmit }) 
 
   return <Modal title={`Send purchase order to supplier · ${order.reference}`} size="xl" onClose={onClose}>
     <form onSubmit={submit} className="space-y-4 text-xs text-black">
+      {showSentLink && <p role="status" className="rounded-lg border border-brand bg-white p-3 text-xs font-bold text-black">Purchase order handoff submitted.</p>}
       <p className="rounded-lg border border-subtle bg-white p-3">
         The signed Purchase Order and this delivery information will be sent to the assigned Stock Keeper for acknowledgement and physical receiving.
       </p>
@@ -120,10 +122,10 @@ function DeliveryHandoffModal({ order, stockKeepers, busy, onClose, onSubmit }) 
         No active Stock Keeper is assigned to this department. The Purchase Order cannot be handed off.
       </p>}
       <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-3">
-        <button type="button" onClick={onClose} className="rounded-lg border border-brand bg-white px-4 py-2 font-bold text-black">Cancel</button>
-        <button type="submit" disabled={busy || !stockKeepers.length} className="rounded-lg bg-reference px-4 py-2 font-bold text-black hover:brightness-95">
+        <button type="button" onClick={onClose} className="rounded-lg border border-brand bg-white px-4 py-2 font-bold text-black">{showSentLink ? 'Close' : 'Cancel'}</button>
+        {!showSentLink && <button type="submit" disabled={busy || !stockKeepers.length} className="rounded-lg bg-reference px-4 py-2 font-bold text-black hover:brightness-95">
           {busy ? 'Sending…' : 'Send to supplier and Stock Keeper'}
-        </button>
+        </button>}
       </div>
     </form>
   </Modal>;
@@ -557,7 +559,7 @@ export default function PurchaseOrdersPage({
   orders = [], rfqs = [], items = [], suppliers = [], user = {}, requisition = null,
   query = {}, navigate, onCreate, onDecision, onReceive, getPurchaseOrder, updatePurchaseOrder,
   loadApprovers, onLoadCommitteeRecommendations, onLoadQuotes, onSendForApproval, onRevokeApproval,
-  sendPurchaseOrderToSupplier, getPurchaseOrderStockKeepers, onSaveSignatures
+  sendPurchaseOrderToSupplier, sendPurchaseOrderToSuppliers, getPurchaseOrderStockKeepers, onSaveSignatures
 }) {
   const [creating, setCreating] = useState(false);
   const [poSelection, setPoSelection] = useState(null);
@@ -573,6 +575,10 @@ export default function PurchaseOrdersPage({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [detail, setDetail] = useState(null);
+  const [pricingOrder, setPricingOrder] = useState(null);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkResult, setLinkResult] = useState(null);
+  const [showSentLink, setShowSentLink] = useState(false);
   const [detailMode, setDetailMode] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
@@ -670,6 +676,7 @@ export default function PurchaseOrdersPage({
 
   function closeDetail() {
     setDetail(null); setDetailMode(''); setDetailError('');
+    setLinkResult(null);
   }
 
   // Overview links carry `order`; opening the existing Purchase orders page with
@@ -751,6 +758,33 @@ export default function PurchaseOrdersPage({
     } finally { setSendBusy(false); }
   }
 
+  async function generateSupplierLink(order) {
+    if (!sendPurchaseOrderToSuppliers) throw new Error('Generating supplier links is not available.');
+    const id = order?.id;
+    if (!Number.isInteger(Number(id)) || Number(id) < 1) throw new Error('Save the Purchase Order before generating a supplier link.');
+    const supplierId = Number(order?.supplierId);
+    if (!Number.isInteger(supplierId) || supplierId < 1) throw new Error('This purchase order has no supplier to generate a link for.');
+    setLinkBusy(true);
+    setError('');
+    try {
+      const response = await sendPurchaseOrderToSuppliers(Number(id), { supplierIds: [supplierId], forceRegenerate: true });
+      const delivery = Array.isArray(response?.deliveries) ? response.deliveries[0] : null;
+      const link = delivery?.responseLink || '';
+      if (!link) throw new Error(response?.message || 'The supplier link was created but no link was returned.');
+      setLinkResult({
+        orderId: Number(id),
+        supplierName: delivery?.supplierName || order?.supplier || 'Supplier',
+        link,
+        message: response?.message || 'Supplier link generated.'
+      });
+      setNotice('Supplier link generated. Copy and share it with the supplier.');
+    } catch (exception) {
+      setError(exception.message || 'Could not generate the supplier link.');
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
   async function emailPurchaseOrder(order) {
     const id = Number(order?.id);
     if (!Number.isInteger(id) || id < 1) return setError('Save the Purchase Order before sending it to the supplier.');
@@ -761,6 +795,7 @@ export default function PurchaseOrdersPage({
         getPurchaseOrderStockKeepers ? getPurchaseOrderStockKeepers(id) : Promise.resolve({ stockkeepers: [] })
       ]);
       setDeliveryStockkeepers(keeperResult.stockkeepers || []);
+      setShowSentLink(false); setLinkResult(null);
       setDeliveryOrder(normalizeDetail(purchaseOrderResult));
     } catch (exception) {
       setError(exception.message || 'Purchase order delivery information could not be loaded.');
@@ -770,10 +805,11 @@ export default function PurchaseOrdersPage({
   async function submitDeliveryHandoff(payload) {
     try {
       await sendOfficialPurchaseOrder(deliveryOrder, payload);
-      setDeliveryOrder(null);
     } catch (exception) {
       setError(exception.message || 'The purchase order could not be sent.');
     }
+
+    setShowSentLink(true);
   }
 
   async function saveAndSend(order, payload) {
@@ -873,6 +909,10 @@ export default function PurchaseOrdersPage({
                     onClick={() => { setNotice(''); setSendOrder(order); }} className={rowPrimaryActionClass}>
                     <Mail size={12} />{approvalSendLabel(order)}
                   </button>}
+                  {canCreate && order.status === 'Pending approval' && sendPurchaseOrderToSuppliers && <button type="button"
+                    onClick={() => { setNotice(''); setError(''); void generateSupplierLink(order); }} disabled={linkBusy} className={rowActionClass}>
+                    {linkBusy ? 'Generating…' : 'Get supplier link'}
+                  </button>}
                   {canCreate && order.status === 'Approved' && <button type="button"
                     onClick={() => { void emailPurchaseOrder(order); }} disabled={sendBusy} className={rowPrimaryActionClass}>
                     <Send size={12} />{sendBusy ? 'Sending…' : 'Send to Supplier'}
@@ -903,8 +943,28 @@ export default function PurchaseOrdersPage({
     {receiving && <ReceiptForm order={receiving} items={items} onClose={() => setReceiving(null)} onSubmit={onReceive} />}
     {sendOrder && <SendForApprovalModal order={sendOrder} loadApprovers={loadApprovers} onSend={saveAndSend} onClose={closeSendModal} />}
     {deliveryOrder && <DeliveryHandoffModal key={deliveryOrder.id} order={deliveryOrder}
-      stockKeepers={deliveryStockkeepers} busy={sendBusy}
-      onClose={() => setDeliveryOrder(null)} onSubmit={submitDeliveryHandoff} />}
+      stockKeepers={deliveryStockkeepers} busy={sendBusy} showSentLink={showSentLink}
+      onClose={() => { setDeliveryOrder(null); setShowSentLink(false); setLinkResult(null); }}
+      onSubmit={submitDeliveryHandoff} />}
+    {pricingOrder && <SupplierSelectionModal
+      order={pricingOrder}
+      suppliers={suppliers}
+      onSend={(selectedOrder, payload) => sendPurchaseOrderToSuppliers(selectedOrder.id, payload)}
+      onClose={() => { setPricingOrder(null); }}
+    />}
+    {linkResult && !detail && <Modal title="Supplier pricing link" onClose={() => setLinkResult(null)}>
+      <div className="space-y-3">
+        <p className="text-xs text-black">Share this link with <strong>{linkResult.supplierName || 'the supplier'}</strong>. They can open it and submit prices like an emailed supplier.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input readOnly value={linkResult.link} className="field min-w-0 flex-1 text-[11px]" aria-label="Supplier pricing link" />
+          <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(linkResult.link); setNotice('Supplier link copied.'); } catch { setError('Could not copy the link. Copy it manually from the field.'); } }} className="rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black">Copy link</button>
+        </div>
+        {linkResult.message && <p className="text-[11px] text-black">{linkResult.message}</p>}
+        <div className="flex justify-end border-t border-subtle pt-3">
+          <button type="button" onClick={() => setLinkResult(null)} className="rounded-lg border border-brand px-4 py-2 text-xs font-bold">Close</button>
+        </div>
+      </div>
+    </Modal>}
 
     {detailLoading && <Modal title="Opening purchase order" onClose={closeDetail}><div className="py-8 text-center text-xs text-black">Loading official form…</div></Modal>}
     {!detailLoading && detailMode === 'view' && detail && <Modal title={`Official purchase order · ${detail.reference}`} size="xl" onClose={closeDetail}>
@@ -916,10 +976,28 @@ export default function PurchaseOrdersPage({
         </div>
         <div className="flex flex-wrap gap-2">
           {canCreate && detail.status === 'Pending approval' && canSendForApproval(detail) && <button type="button" onClick={() => { setNotice(''); setSendOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black"><Mail size={14} />{approvalSendLabel(detail)}</button>}
+          {canCreate && detail.status === 'Pending approval' && sendPurchaseOrderToSuppliers && <button type="button" onClick={() => { setNotice(''); setError(''); setPricingOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black">Get supplier link</button>}
           {canCreate && detail.status === 'Approved' && <button type="button" onClick={() => { void emailPurchaseOrder(detail); }} disabled={sendBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Send size={14} />{sendBusy ? 'Sending…' : 'Send to Supplier'}</button>}
           <button type="button" onClick={closeDetail} className="rounded-lg border border-brand px-3 py-2 text-xs font-bold">Close</button>
         </div>
       </div>
+      {canCreate && detail.status === 'Pending approval' && sendPurchaseOrderToSuppliers && <section className="mb-4 rounded-lg border border-brand bg-white p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-widest text-black">Supplier link (no email)</p>
+            <p className="mt-1 text-xs text-black">Generate a link for {detail.supplier || 'the supplier'} and share it manually. The supplier can open it and submit prices like an emailed supplier.</p>
+          </div>
+          <button type="button" onClick={() => { void generateSupplierLink(detail); }} disabled={linkBusy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black disabled:opacity-50">
+            {linkBusy ? 'Generating…' : (linkResult?.orderId === detail.id && linkResult?.link ? 'Generate new link' : 'Generate supplier link')}
+          </button>
+        </div>
+        {linkResult?.orderId === detail.id && linkResult?.link && <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input readOnly value={linkResult.link} className="field min-w-0 flex-1 text-[11px]" aria-label="Supplier pricing link" />
+          <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(linkResult.link); setNotice('Supplier link copied.'); } catch { setError('Could not copy the link. Copy it manually from the field.'); } }} className="rounded-lg border border-brand px-3 py-2 text-xs font-bold text-black">Copy link</button>
+        </div>}
+        {linkResult?.orderId === detail.id && linkResult?.message && <p className="mt-2 text-[11px] text-black">{linkResult.message}</p>}
+      </section>}
       <div className="max-h-[65vh] overflow-auto rounded-lg border border-brand bg-white p-3">
         <PurchaseOrderDocument order={detail} />
         {detail.supplierPricingAward && <div className="mt-4"><SupplierPricingAwardSummary award={detail.supplierPricingAward} /></div>}

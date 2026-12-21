@@ -10,6 +10,7 @@ import { hodDepartmentIds, placeholderList } from '../utils/department-family.js
 const router = Router();
 const FINANCE_ROLES = ['finance'];
 const PETTY_CASH_ROLES = ['petty_cash'];
+const PAYMENT_APPROVAL_PERMISSION = 'approve';
 const DOCUMENT_TYPES = new Set([
   'application/pdf', 'text/plain', 'text/csv', 'image/png', 'image/jpeg', 'image/webp',
   'application/msword',
@@ -26,14 +27,46 @@ function withRequisitionDisplay(row) {
   return { ...row, requisitionDisplayReference: requisitionDisplayReference(row) };
 }
 
-router.use((req, _res, next) => {
-  const assignedRoles = new Set(
-    Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role]
+function assignedRolesFor(user) {
+  return new Set(Array.isArray(user?.roles) && user.roles.length ? user.roles : [user?.role]);
+}
+
+function hasPaymentApprovalPermission(user) {
+  return Array.isArray(user?.permissions) && user.permissions.some((permission) =>
+    permission.action === PAYMENT_APPROVAL_PERMISSION
+      && permission.subject === 'Payment' && !permission.ownUserOnly
   );
+}
+
+function isFinanceReviewRoute(method, path) {
+  if (method === 'GET') {
+    return path === '/finance/summary' || path === '/finance/requests'
+      || /^\/finance\/requests\/\d+$/.test(path)
+      || /^\/finance\/requests\/\d+\/source-documents\/\d+$/.test(path);
+  }
+  if (method === 'POST') {
+    return /^\/finance\/requests\/\d+\/(decision|payment-method|forward)$/.test(path);
+  }
+  return false;
+}
+
+function requireFinanceRoleForNonEmergencyRouting(row, user) {
+  if (assignedRolesFor(user).has('finance') || !hasPaymentApprovalPermission(user)) return;
+  if (!row.isEmergency || Number(row.financeReviewerId) !== Number(user.id)) {
+    throw httpError(403, 'Only the assigned approver may route this emergency payment request.');
+  }
+}
+
+router.use((req, _res, next) => {
+  const assignedRoles = assignedRolesFor(req.user);
   if (assignedRoles.has('admin')) return next();
 
   let requiredRoles = [];
-  if (req.path.startsWith('/finance/')) requiredRoles = ['finance'];
+  if (req.path.startsWith('/finance/')) {
+    requiredRoles = ['finance'];
+    if (!assignedRoles.has('finance') && hasPaymentApprovalPermission(req.user)
+        && isFinanceReviewRoute(req.method, req.path)) return next();
+  }
   else if (req.path.startsWith('/petty-cash/')) requiredRoles = ['petty_cash'];
   else if (req.path.startsWith('/hod/')) requiredRoles = ['approver'];
   else if (req.path.startsWith('/documents/')) requiredRoles = ['finance', 'petty_cash'];
@@ -147,7 +180,9 @@ async function activity(connection, requestId, instructionId, paymentId, user, a
 async function requestById(connection, requestId, lock = false) {
   const [rows] = await connection.execute(
     `SELECT pr.id, pr.reference, pr.requisition_id AS requisitionId, pr.original_document_ref AS originalDocumentRef,
-       pr.department_id AS departmentId, pr.requester_id AS requesterId, pr.supervisor_id AS supervisorId,
+       pr.department_id AS departmentId, pr.requester_id AS requesterId,
+       pr.finance_reviewer_id AS financeReviewerId, pr.is_emergency AS isEmergency,
+       pr.supervisor_id AS supervisorId,
        pr.hod_id AS hodId, pr.title, pr.purpose, pr.amount, pr.amount_paid AS amountPaid,
        pr.currency, pr.required_payment_date AS requiredPaymentDate, pr.supplier_id AS supplierId,
        pr.supplier_name AS supplierName, pr.recipient_name AS recipientName, pr.status,
@@ -166,7 +201,8 @@ async function requestById(connection, requestId, lock = false) {
        r.justification, r.required_by AS requisitionRequiredBy, r.hod_destination AS hodDestination,
        r.finance_forwarded_at AS financeForwardedAt,
        d.name AS department, requester.name AS requesterName, supervisor.name AS supervisorName,
-       hod.name AS hodName, finance.name AS financeName, i.id AS instructionId,
+       hod.name AS hodName, finance.name AS financeName, financeReviewer.name AS financeReviewerName,
+       i.id AS instructionId,
        pettyForwarder.name AS forwardedByName,
        i.reference AS instructionReference, i.status AS instructionStatus,
        i.forwarded_at AS instructionForwardedAt, i.accepted_at AS instructionAcceptedAt,
@@ -180,6 +216,7 @@ async function requestById(connection, requestId, lock = false) {
      LEFT JOIN users supervisor ON supervisor.id = pr.supervisor_id
      LEFT JOIN users hod ON hod.id = pr.hod_id
      LEFT JOIN users finance ON finance.id = pr.finance_decided_by
+     LEFT JOIN users financeReviewer ON financeReviewer.id = pr.finance_reviewer_id
      LEFT JOIN users methodBy ON methodBy.id = pr.payment_method_selected_by
      LEFT JOIN users pettyForwarder ON pettyForwarder.id = pr.forwarded_to_petty_cash_by
      LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
@@ -274,11 +311,13 @@ function parseDocument(input, required = false) {
   return { fileName, mimeType, buffer };
 }
 
-async function assertFinanceRequest(connection, requestId, lock = false) {
+async function assertFinanceRequest(connection, requestId, user, lock = false) {
   const row = await requestById(connection, requestId, lock);
-  // Finance handles every request forwarded to it, whether the HOD routed it to
-  // Finance directly or Procurement sent it on after HOD approval.
-  if (!row || !row.financeForwardedAt) {
+  const isAssignedEmergency = row?.isEmergency &&
+    Number(row.financeReviewerId) === Number(user?.id);
+  // Emergency requests are restricted to the assigned Finance approver; all
+  // other Finance requests retain the existing forwarding checks.
+  if (!row || (!row.financeForwardedAt && !isAssignedEmergency)) {
     throw httpError(404, 'Finance payment request not found.');
   }
   return row;
@@ -337,6 +376,126 @@ router.get('/hod/requests/:id', allowRoles('approver'), async (req, res, next) =
   } catch (error) { return next(error); }
 });
 
+router.get('/petty-cash/finance-approvers', allowRoles(...PETTY_CASH_ROLES), async (_req, res, next) => {
+  try {
+    const [users] = await pool.execute(
+      `SELECT cm.id AS committeeMemberId, u.id, u.name, u.email
+         FROM procurement_committee_members cm
+         JOIN users u ON LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE
+        WHERE u.role = 'finance'
+           OR EXISTS (
+             SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+              WHERE ur.user_id = u.id AND role.slug = 'finance'
+           )
+           OR EXISTS (
+             SELECT 1 FROM user_roles ur
+             JOIN role_permissions rp ON rp.role_id = ur.role_id
+             JOIN permissions p ON p.id = rp.permission_id
+              WHERE ur.user_id = u.id AND p.action_slug = 'approve_payments'
+           )
+           OR EXISTS (
+             SELECT 1 FROM user_permissions up
+             JOIN permissions p ON p.id = up.permission_id
+              WHERE up.user_id = u.id AND p.action_slug = 'approve_payments'
+           )
+        ORDER BY u.name, u.id`
+    );
+    return res.json({ users });
+  } catch (error) { return next(error); }
+});
+
+router.get('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  try {
+    const [requests] = await pool.execute(
+      `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.amount,
+          pr.currency, pr.required_payment_date AS requestedDate, pr.status,
+          pr.finance_decision AS financeDecision, pr.finance_reason AS financeReason,
+          pr.created_at AS createdAt, reviewer.name AS financeReviewerName
+         FROM payment_requests pr
+         LEFT JOIN users reviewer ON reviewer.id = pr.finance_reviewer_id
+        WHERE pr.is_emergency = 1 AND pr.requester_id = ?
+        ORDER BY pr.created_at DESC, pr.id DESC`,
+      [req.user.id]
+    );
+    return res.json({ requests });
+  } catch (error) { return next(error); }
+});
+
+router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
+  const title = text(req.body?.title, 180);
+  const description = text(req.body?.description, 5000);
+  const requestedDate = text(req.body?.requestedDate, 10);
+  const parsedRequestedDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+    ? new Date(`${requestedDate}T00:00:00Z`) : null;
+  const reviewerId = id(req.body?.financeReviewerId);
+  let amountCents;
+  try {
+    amountCents = moneyCents(req.body?.amount, 'Amount');
+  } catch (error) {
+    return res.status(error.status || 400).json({ message: error.message });
+  }
+  if (!title) return res.status(400).json({ message: 'Enter a title for the emergency payment request.' });
+  if (!description) return res.status(400).json({ message: 'Enter a description for the emergency payment request.' });
+  if (!parsedRequestedDate || Number.isNaN(parsedRequestedDate.getTime())
+      || parsedRequestedDate.toISOString().slice(0, 10) !== requestedDate) {
+    return res.status(400).json({ message: 'Enter a valid requested payment date.' });
+  }
+  if (!reviewerId) return res.status(400).json({ message: 'Select a Finance approver from the Procurement Committee.' });
+
+  const reference = `PCER-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[reviewer]] = await connection.execute(
+      `SELECT u.id, u.name
+         FROM procurement_committee_members cm
+         JOIN users u ON LOWER(u.email) = LOWER(cm.email) AND u.active = TRUE
+        WHERE u.id = ? AND (
+          u.role = 'finance' OR EXISTS (
+            SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+             WHERE ur.user_id = u.id AND role.slug = 'finance'
+           ) OR EXISTS (
+             SELECT 1 FROM user_roles ur
+             JOIN role_permissions rp ON rp.role_id = ur.role_id
+             JOIN permissions p ON p.id = rp.permission_id
+              WHERE ur.user_id = u.id AND p.action_slug = 'approve_payments'
+           ) OR EXISTS (
+             SELECT 1 FROM user_permissions up
+             JOIN permissions p ON p.id = up.permission_id
+              WHERE up.user_id = u.id AND p.action_slug = 'approve_payments'
+          )
+        )
+        LIMIT 1 FOR UPDATE`,
+      [reviewerId]
+    );
+    if (!reviewer) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'The selected approver must be an active Finance user on the Procurement Committee.' });
+    }
+    const [created] = await connection.execute(
+      `INSERT INTO payment_requests
+        (reference, original_document_ref, requester_id, finance_reviewer_id, is_emergency,
+         title, purpose, amount, currency, required_payment_date, status)
+       VALUES (?, 'Petty Cash Emergency', ?, ?, 1, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
+      [reference, req.user.id, reviewerId, title, description, amountFromCents(amountCents), requestedDate]
+    );
+    const requestId = Number(created.insertId);
+    await activity(connection, requestId, null, null, req.user,
+      'Emergency Petty Cash request submitted', description, 'Draft', 'Pending Finance Review', 'Finance Committee');
+    await writeAudit(connection, req.user.id, 'emergency_payment_requested', 'payment_request', requestId,
+      { reference, title, amount: amountFromCents(amountCents), requestedDate, financeReviewerId: reviewerId },
+      { previousStatus: 'Draft', newStatus: 'Pending Finance Review' });
+    await notifyUser(connection, reviewerId, 'Emergency Petty Cash request needs review',
+      `${req.user.name} submitted emergency payment request ${reference} for ${amountFromCents(amountCents)} RWF.`,
+      `#/finance/Payment%20Requests?request=${requestId}`, requestId);
+    await connection.commit();
+    return res.status(201).json({ requestId, reference, status: 'Pending Finance Review', message: 'Emergency payment request sent to the selected Finance Committee approver.' });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally { connection.release(); }
+});
+
 router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, next) => {
   try {
     const [[stats]] = await pool.execute(
@@ -346,8 +505,10 @@ router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, ne
           COALESCE(SUM(pr.status IN ('Sent to Petty Cash','Pending Petty Cash Acceptance','Petty Cash Accepted','Payment in Progress','Partially Paid')), 0) AS withPettyCash,
           COALESCE(SUM(pr.status = 'Payment Completed'), 0) AS completed,
           COALESCE(SUM(pr.status = 'Finance Rejected'), 0) AS rejected
-         FROM payment_requests pr JOIN requisitions r ON r.id = pr.requisition_id
-        WHERE r.finance_forwarded_at IS NOT NULL`,
+         FROM payment_requests pr LEFT JOIN requisitions r ON r.id = pr.requisition_id
+        WHERE r.finance_forwarded_at IS NOT NULL
+           OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?)`,
+      [req.user.id]
     );
     return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
   } catch (error) { return next(error); }
@@ -357,8 +518,8 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
   try {
     const status = text(req.query.status, 80);
     const search = text(req.query.search, 120);
-    const conditions = ['r.finance_forwarded_at IS NOT NULL'];
-    const params = [];
+    const conditions = ['(r.finance_forwarded_at IS NOT NULL OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?))'];
+    const params = [req.user.id];
     if (status && status.toLowerCase() !== 'all') {
       const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
       if (statuses.length) {
@@ -376,20 +537,23 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
           pr.title, pr.purpose, pr.amount, pr.amount_paid AS amountPaid, pr.currency,
           pr.required_payment_date AS requiredPaymentDate, pr.recipient_name AS recipientName,
           pr.supplier_name AS supplierName, pr.status, pr.finance_decision AS financeDecision,
+          pr.is_emergency AS isEmergency, pr.finance_reviewer_id AS financeReviewerId,
           pr.finance_reason AS financeReason, pr.payment_method AS paymentMethod,
           pr.created_at AS createdAt, pr.updated_at AS updatedAt, r.id AS requisitionId,
           r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL}, d.name AS department,
           requester.name AS requesterName, supervisor.name AS supervisorName, hod.name AS hodName,
+          reviewer.name AS financeReviewerName,
           i.id AS instructionId, i.reference AS instructionReference, i.status AS instructionStatus,
           COALESCE((SELECT SUM(pay.amount) FROM petty_cash_payments pay
             JOIN petty_cash_instructions pi ON pi.id = pay.instruction_id
            WHERE pi.payment_request_id = pr.id), 0) AS paidAmount
        FROM payment_requests pr
-       JOIN requisitions r ON r.id = pr.requisition_id
+       LEFT JOIN requisitions r ON r.id = pr.requisition_id
        LEFT JOIN departments d ON d.id = pr.department_id
        LEFT JOIN users requester ON requester.id = pr.requester_id
        LEFT JOIN users supervisor ON supervisor.id = pr.supervisor_id
        LEFT JOIN users hod ON hod.id = pr.hod_id
+       LEFT JOIN users reviewer ON reviewer.id = pr.finance_reviewer_id
        LEFT JOIN petty_cash_instructions i ON i.payment_request_id = pr.id
        WHERE ${conditions.join(' AND ')}
        ORDER BY pr.created_at DESC, pr.id DESC`,
@@ -403,7 +567,7 @@ router.get('/finance/requests/:id', allowRoles(...FINANCE_ROLES), async (req, re
   const requestId = id(req.params.id);
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   try {
-    const row = await assertFinanceRequest(pool, requestId);
+    const row = await assertFinanceRequest(pool, requestId, req.user);
     return res.json({ request: await paymentDetail(pool, row, { includeMomoIdentification: true }) });
   } catch (error) { return next(error); }
 });
@@ -413,7 +577,7 @@ router.get('/finance/requests/:id/source-documents/:attachmentId', allowRoles(..
   const attachmentId = id(req.params.attachmentId);
   if (!requestId || !attachmentId) return res.status(400).json({ message: 'Invalid document identifier.' });
   try {
-    const request = await assertFinanceRequest(pool, requestId);
+    const request = await assertFinanceRequest(pool, requestId, req.user);
     const [rows] = await pool.execute(
       `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, file_data AS fileData
          FROM requisition_attachments WHERE id = ? AND requisition_id = ? LIMIT 1`,
@@ -449,11 +613,11 @@ router.post('/finance/requests/:id/decision', allowRoles(...FINANCE_ROLES), asyn
   const reason = text(req.body.reason ?? req.body.comments, 3000);
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   if (!['Approved', 'Rejected', 'Returned for Clarification'].includes(decision)) {
-    return res.status(400).json({ message: 'Choose Approved, Rejected, or Returned for Clarification.' });
+    return res.status(400).json({ message: 'Choose Accept, Reject, or Return for Clarification.' });
   }
   if (!reason) return res.status(400).json({ message: 'A comment is required for every Finance decision.' });
   return transaction(res, next, async (connection) => {
-    const row = await assertFinanceRequest(connection, requestId, true);
+    const row = await assertFinanceRequest(connection, requestId, req.user, true);
     if (!['Pending Finance Review', 'Returned for Clarification'].includes(row.status)) {
       throw httpError(409, 'This payment request has already received a Finance decision.');
     }
@@ -483,17 +647,22 @@ router.post('/finance/requests/:id/decision', allowRoles(...FINANCE_ROLES), asyn
           req.user.id, reason || null, row.requisitionId]
       );
     }
+    const decisionLabel = decision === 'Approved' ? 'Accepted'
+      : decision === 'Rejected' ? 'Rejected' : 'Returned for Clarification';
     await activity(connection, requestId, null, null, req.user,
-      `Finance ${decision}`, reason, row.status, status, 'Finance');
+      `Finance ${decisionLabel}`, reason, row.status, status, 'Finance');
     await writeAudit(connection, req.user.id, `finance_payment_${decision.toLowerCase().replaceAll(' ', '_')}`,
       'payment_request', requestId, { reference: row.reference, reason }, { previousStatus: row.status, newStatus: status });
-    const title = decision === 'Approved' ? 'Payment request approved by Finance'
+    const title = decision === 'Approved' ? 'Payment request accepted by Finance'
       : decision === 'Rejected' ? 'Payment request rejected by Finance' : 'Payment request returned for clarification';
-    const body = `${row.reference} (${row.originalDocumentRef || row.reference}) was ${decision.toLowerCase()} by ${req.user.name}.${reason ? ` ${reason}` : ''}`;
+    const bodyDecision = decision === 'Approved' ? 'accepted' : decision.toLowerCase();
+    const body = `${row.reference} (${row.originalDocumentRef || row.reference}) was ${bodyDecision} by ${req.user.name}.${reason ? ` ${reason}` : ''}`;
     const destination = `#/hod/Payment%20Requests?request=${requestId}`;
     await notifyUser(connection, row.hodId, title, body, destination, requestId);
     await notifyUser(connection, row.supervisorId, title, body, `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, requestId);
-    await notifyUser(connection, row.requesterId, title, body, `#/requester/My%20Procurement%20Requests?request=${row.requisitionId}`, requestId);
+    await notifyUser(connection, row.requesterId, title, body,
+      row.isEmergency ? '#/petty-cash/Requests%20from%20Finance'
+        : `#/requester/My%20Procurement%20Requests?request=${row.requisitionId}`, requestId);
     return { requestId, status, decision };
   });
 });
@@ -512,8 +681,12 @@ router.post('/finance/requests/:id/payment-method', allowRoles(...FINANCE_ROLES)
   }
   const submittedAmount = text(req.body.amount, 30);
   return transaction(res, next, async (connection) => {
-    const row = await assertFinanceRequest(connection, requestId, true);
-    if (row.status !== 'Finance Approved') throw httpError(409, 'Only a Finance-approved request can be assigned a payment method.');
+    const row = await assertFinanceRequest(connection, requestId, req.user, true);
+    requireFinanceRoleForNonEmergencyRouting(row, req.user);
+    if (row.status !== 'Finance Approved') throw httpError(409, 'Only a Finance-accepted request can be assigned a payment method.');
+    if (row.isEmergency && method !== 'Petty Cash') {
+      throw httpError(400, 'Emergency Petty Cash requests must be assigned to Petty Cash for payment.');
+    }
     // A bank transfer carries the amount Finance pays, so it is required here.
     // Petty Cash records the amount when the officer disburses, so Finance may skip it.
     if (method === 'Bank Transfer' || submittedAmount) {
@@ -555,8 +728,8 @@ router.post('/finance/requests/:id/complete', allowRoles(...FINANCE_ROLES), asyn
   const requestId = id(req.params.id);
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   return transaction(res, next, async (connection) => {
-    const row = await assertFinanceRequest(connection, requestId, true);
-    if (row.status !== 'Finance Approved') throw httpError(409, 'Only a Finance-approved request can be completed.');
+    const row = await assertFinanceRequest(connection, requestId, req.user, true);
+    if (row.status !== 'Finance Approved') throw httpError(409, 'Only a Finance-accepted request can be completed.');
     if (row.paymentMethod !== 'Bank Transfer' || !row.bankName || !row.bankTransferNumber) {
       throw httpError(409, 'Record the bank transfer details before completing the request.');
     }
@@ -607,9 +780,10 @@ router.post('/finance/requests/:id/forward', allowRoles(...FINANCE_ROLES), async
   if (!requestId) return res.status(400).json({ message: 'Invalid payment request identifier.' });
   if (!assignedTo) return res.status(400).json({ message: 'Assign this payment instruction to a Petty Cash officer.' });
   return transaction(res, next, async (connection) => {
-    const row = await assertFinanceRequest(connection, requestId, true);
+    const row = await assertFinanceRequest(connection, requestId, req.user, true);
+    requireFinanceRoleForNonEmergencyRouting(row, req.user);
     if (row.status !== 'Finance Approved' || row.paymentMethod !== 'Petty Cash') {
-      throw httpError(409, 'Approve the request and select Petty Cash before forwarding it.');
+      throw httpError(409, 'Accept the request and select Petty Cash before forwarding it.');
     }
     const [[assignee]] = await connection.execute(
       `SELECT u.id, u.name FROM users u
@@ -620,6 +794,9 @@ router.post('/finance/requests/:id/forward', allowRoles(...FINANCE_ROLES), async
       [assignedTo]
     );
     if (!assignee) throw httpError(400, 'The selected Petty Cash officer is not active or authorized.');
+    if (row.isEmergency && assignedTo !== Number(row.requesterId)) {
+      throw httpError(400, 'Emergency payment instructions must be returned to the Petty Cash requester.');
+    }
     // Finance may forward without an amount; Petty Cash then records the amount disbursed.
     const amountCents = Number(row.amount) > 0 ? moneyCents(row.amount, 'Payment amount') : 0;
     const instructionReference = `PCI-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;

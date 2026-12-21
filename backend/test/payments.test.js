@@ -14,6 +14,7 @@ let departmentId;
 let requisitionId;
 const userIds = [];
 const paymentRequestIds = [];
+const committeeMemberIds = [];
 const temporaryRolePermissions = [];
 
 async function freePort() {
@@ -122,6 +123,10 @@ after(async () => {
     await pool.execute(`DELETE FROM payment_activity WHERE payment_request_id IN (${marks})`, paymentRequestIds);
     await pool.execute(`DELETE FROM payment_requests WHERE id IN (${marks})`, paymentRequestIds);
   }
+  if (committeeMemberIds.length) {
+    const marks = committeeMemberIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM procurement_committee_members WHERE id IN (${marks})`, committeeMemberIds);
+  }
   if (requisitionId) {
     await pool.execute('DELETE FROM requisition_activity WHERE requisition_id = ?', [requisitionId]);
     await pool.execute('DELETE FROM requisition_attachments WHERE requisition_id = ?', [requisitionId]);
@@ -130,6 +135,7 @@ after(async () => {
   }
   if (userIds.length) {
     const marks = userIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM user_permissions WHERE user_id IN (${marks})`, userIds);
     await pool.execute(`DELETE FROM messages WHERE sender_id IN (${marks}) OR recipient_id IN (${marks})`, [...userIds, ...userIds]);
     await pool.execute(`DELETE FROM notifications WHERE user_id IN (${marks})`, userIds);
     await pool.execute(`DELETE FROM users WHERE id IN (${marks})`, userIds);
@@ -223,6 +229,7 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved for payment.' }
   });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  assert.equal(approved.data.status, 'Finance Approved', 'the persisted workflow status remains compatible');
   // A bank transfer needs the amount; Petty Cash does not (the officer records it on disbursement).
   const methodWithoutAmount = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
     method: 'POST', user: finance, body: { method: 'Bank Transfer', bankName: 'Bank of Kigali', bankTransferNumber: 'TX-1' }
@@ -532,4 +539,112 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
     [paymentRequestId]
   );
   assert.equal(Number(proofCount.count), 2);
+});
+
+test('emergency Petty Cash requests are routed to an eligible Finance Committee member and returned to the requester', async () => {
+  const requester = await createUser('QA Emergency Petty Cash Requester', 'petty_cash');
+  const reviewer = await createUser('QA Emergency Finance Reviewer', 'committee');
+  const committeeWithoutPermission = await createUser('QA Committee Without Payment Approval', 'committee');
+  const otherFinance = await createUser('QA Emergency Other Finance', 'finance');
+  const otherPettyCash = await createUser('QA Emergency Other Petty Cash', 'petty_cash');
+  for (const [memberUser, firstName, phone] of [
+    [reviewer, 'Reviewer', '+250780000001'],
+    [committeeWithoutPermission, 'Committee', '+250780000002']
+  ]) {
+    const [member] = await pool.execute(
+      `INSERT INTO procurement_committee_members (first_name, last_name, email, phone)
+       VALUES (?, ?, ?, ?)`,
+      ['QA Emergency', firstName, memberUser.email, phone]
+    );
+    committeeMemberIds.push(Number(member.insertId));
+  }
+  const [[approvalPermission]] = await pool.execute(
+    "SELECT id FROM permissions WHERE action_slug = 'approve_payments' LIMIT 1"
+  );
+  await pool.execute(
+    'INSERT INTO user_permissions (user_id, permission_id, granted_by) VALUES (?, ?, ?)',
+    [reviewer.id, approvalPermission.id, requester.id]
+  );
+
+  const approverList = await request('/payments/petty-cash/finance-approvers', { user: requester });
+  assert.equal(approverList.status, 200, JSON.stringify(approverList.data));
+  assert.deepEqual(approverList.data.users.map((user) => Number(user.id)), [reviewer.id]);
+
+  const notOnCommittee = await request('/payments/petty-cash/emergency-requests', {
+    method: 'POST', user: requester,
+    body: {
+      title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
+      requestedDate: '2026-03-10', amount: '250.50', financeReviewerId: otherFinance.id
+    }
+  });
+  assert.equal(notOnCommittee.status, 400);
+
+  const submitted = await request('/payments/petty-cash/emergency-requests', {
+    method: 'POST', user: requester,
+    body: {
+      title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
+      requestedDate: '2026-03-10', amount: '250.50', financeReviewerId: reviewer.id
+    }
+  });
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.data));
+  const requestId = Number(submitted.data.requestId);
+  paymentRequestIds.push(requestId);
+
+  const requesterQueue = await request('/payments/petty-cash/emergency-requests', { user: requester });
+  assert.equal(requesterQueue.status, 200);
+  assert.equal(requesterQueue.data.requests[0].title, 'Emergency supplies');
+  assert.equal(Number(requesterQueue.data.requests[0].amount), 250.5);
+
+  const committeeWithoutPermissionQueue = await request('/payments/finance/requests', {
+    user: committeeWithoutPermission
+  });
+  assert.equal(committeeWithoutPermissionQueue.status, 403);
+  const hiddenFromOtherFinance = await request(`/payments/finance/requests/${requestId}`, { user: otherFinance });
+  assert.equal(hiddenFromOtherFinance.status, 404);
+  const pettyCashDataDenied = await request('/payments/petty-cash/finance-approvers', { user: reviewer });
+  assert.equal(pettyCashDataDenied.status, 403);
+  const unauthorizedDecision = await request(`/payments/finance/requests/${requestId}/decision`, {
+    method: 'POST', user: otherFinance, body: { decision: 'Approved', reason: 'Reviewed.' }
+  });
+  assert.equal(unauthorizedDecision.status, 404);
+
+  const financeQueue = await request('/payments/finance/requests', { user: reviewer });
+  assert.equal(financeQueue.status, 200, JSON.stringify(financeQueue.data));
+  assert.ok(financeQueue.data.requests.some((item) => Number(item.id) === requestId && item.isEmergency));
+  const accepted = await request(`/payments/finance/requests/${requestId}/decision`, {
+    method: 'POST', user: reviewer, body: { decision: 'Approved', reason: 'Approved for urgent payment.' }
+  });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+
+  const forbiddenBankTransfer = await request(`/payments/finance/requests/${requestId}/payment-method`, {
+    method: 'POST', user: reviewer,
+    body: { method: 'Bank Transfer', amount: '250.50', bankName: 'QA Bank', bankTransferNumber: 'QA-1' }
+  });
+  assert.equal(forbiddenBankTransfer.status, 400);
+  const method = await request(`/payments/finance/requests/${requestId}/payment-method`, {
+    method: 'POST', user: reviewer, body: { method: 'Petty Cash' }
+  });
+  assert.equal(method.status, 200, JSON.stringify(method.data));
+
+  const wrongAssignee = await request(`/payments/finance/requests/${requestId}/forward`, {
+    method: 'POST', user: reviewer, body: { assignedUserId: otherPettyCash.id }
+  });
+  assert.equal(wrongAssignee.status, 400);
+  const forwarded = await request(`/payments/finance/requests/${requestId}/forward`, {
+    method: 'POST', user: reviewer, body: { assignedUserId: requester.id }
+  });
+  assert.equal(forwarded.status, 200, JSON.stringify(forwarded.data));
+  const instructionId = Number(forwarded.data.instructionId);
+
+  const instruction = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: requester });
+  assert.equal(instruction.status, 200, JSON.stringify(instruction.data));
+  assert.equal(Number(instruction.data.instruction.assignedTo), requester.id);
+  const acceptedInstruction = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
+    method: 'POST', user: requester, body: { action: 'Accept', reason: 'I will handle this payment.' }
+  });
+  assert.equal(acceptedInstruction.status, 200, JSON.stringify(acceptedInstruction.data));
+  const started = await request(`/payments/petty-cash/instructions/${instructionId}/action`, {
+    method: 'POST', user: requester, body: { action: 'Start Payment' }
+  });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
 });

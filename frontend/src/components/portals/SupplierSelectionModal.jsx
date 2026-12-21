@@ -16,12 +16,15 @@ function isInactive(supplier) {
   return supplier?.isActive === false || ['inactive', 'disabled', 'suspended'].includes(status);
 }
 
+function hasValidEmail(supplier) {
+  return EMAIL_PATTERN.test(String(supplier?.email || supplier?.registeredEmail || supplier?.contactEmail || '').trim());
+}
+
 function eligibility(supplier) {
   if (!supplier?.id) return 'Inactive';
   if (isInactive(supplier)) return 'Inactive';
-  if (!EMAIL_PATTERN.test(String(supplier.email || supplier.registeredEmail || supplier.contactEmail || '').trim())) {
-    return 'No registered email';
-  }
+  // Suppliers without a registered email are allowed: Procurement can share the
+  // generated pricing link manually.
   return '';
 }
 
@@ -32,14 +35,17 @@ function errorDetailsText(value) {
 }
 
 function decorated(supplier) {
+  const email = supplier.email || supplier.registeredEmail || supplier.contactEmail || '';
+  const linkOnly = !isInactive(supplier) && !hasValidEmail({ ...supplier, email });
   return {
     ...supplier,
     id: Number(supplier.id),
     name: supplier.name || supplier.supplierName || 'Unnamed supplier',
-    email: supplier.email || supplier.registeredEmail || supplier.contactEmail || '',
-    contact: supplier.contactName || supplier.contact || supplier.contactPerson || '—',
+    email,
+    contact: supplier.contactName || supplier.contact || supplier.contactPerson || '-',
     status: isInactive(supplier) ? 'Inactive' : 'Active',
-    reason: eligibility(supplier)
+    reason: eligibility(supplier),
+    linkOnly
   };
 }
 
@@ -54,6 +60,7 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const [copiedId, setCopiedId] = useState(null);
 
   const rows = useMemo(() => (Array.isArray(suppliers) ? suppliers : []).map(decorated), [suppliers]);
   const filtered = useMemo(() => rows.filter((supplier) => {
@@ -143,7 +150,7 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h3 className="text-xs font-extrabold uppercase tracking-wide text-black">Registered suppliers</h3>
-            <p className="mt-1 text-[11px] text-black">Only active suppliers with a valid registered email can receive a pricing link.</p>
+            <p className="mt-1 text-[11px] text-black">Active suppliers with an email will receive the link by email. Suppliers without an email can still be selected — you’ll get a link to copy and share manually.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative block">
@@ -180,7 +187,7 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
                 <td className="px-3 py-3 font-bold">{supplier.name}</td>
                 <td className="px-3 py-3">
                   <span className="break-all">{supplier.email || '—'}</span>
-                  {supplier.reason === 'No registered email' && <span className="mt-1 block font-bold text-black">No registered email</span>}
+                  {supplier.linkOnly && <span className="mt-1 block font-bold text-black">No email — link will be generated for manual sharing</span>}
                 </td>
                 <td className="px-3 py-3">{supplier.contact}</td>
                 <td className="px-3 py-3">
@@ -205,7 +212,7 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
       <section className="rounded-lg border border-brand bg-white p-4">
         <h3 className="flex items-center gap-2 text-sm font-extrabold text-black"><CheckCircle2 size={16} />Confirm before sending</h3>
         <p className="mt-2 text-xs leading-5 text-black">
-          A private pricing link will be emailed to each registered supplier. Quoted prices stay visible to Procurement only.
+          A private pricing link will be emailed to suppliers with a registered email. For suppliers without an email, the link will be generated so you can copy and share it manually. Quoted prices stay visible to Procurement only.
         </p>
         <dl className="mt-4 grid gap-2 text-xs sm:grid-cols-2">
           <div><dt className="text-[10px] text-black">Purchase order</dt><dd className="font-bold">{order?.reference || 'Assigned when saved'}</dd></div>
@@ -214,7 +221,8 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
         </dl>
         <ul className="mt-3 space-y-1.5 rounded-lg border border-brand bg-white p-3 text-xs">
           {chosen.map((supplier) => <li key={supplier.id} className="flex flex-wrap justify-between gap-2 border-b border-subtle pb-1.5 last:border-0 last:pb-0">
-            <span className="font-bold">{supplier.name}</span><span className="break-all text-black">{supplier.email}</span>
+            <span className="font-bold">{supplier.name}</span>
+            <span className="break-all text-black">{supplier.email || 'No email — link will be generated for manual sharing'}</span>
           </li>)}
         </ul>
       </section>
@@ -225,7 +233,7 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
         </label>
         <label className="flex items-start gap-2 text-xs font-semibold">
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-1 h-4 w-4" />
-          I confirm these registered suppliers should receive a private pricing link for this purchase order.
+          I confirm these suppliers should receive a private pricing link for this purchase order (by email or manual share).
         </label>
         <label className="block text-xs font-bold sm:col-span-2">Message to suppliers (optional)
           <textarea rows="3" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Add any instructions for the suppliers…"
@@ -243,32 +251,37 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
         </button>
       </div>
     </div> : <div className="space-y-4">
-      <section className={`flex items-start gap-3 rounded-lg border p-4 text-sm ${missing.length || failed > 0 || accepted === 0
-        ? 'border-brand bg-white text-black' : 'border-brand bg-white text-black'}`}>
-        {missing.length || failed > 0 || accepted === 0
-          ? <AlertCircle size={18} className="mt-0.5 shrink-0" />
-          : <CheckCircle2 size={18} className="mt-0.5 shrink-0" />}
-        <div>
-          <strong>{missing.length ? 'Pricing request saved, but messages were NOT delivered.' : failed > 0 ? 'Pricing request saved; some messages were NOT delivered.' : accepted > 0 ? 'Pricing request recorded.' : 'Pricing request saved; no emails were accepted.'}</strong>
-          <p className="mt-1 text-xs leading-5">
-            {missing.length
-              ? 'Messages were NOT delivered. The email configuration is missing the variables below. Fix the configuration and retry from Supplier responses.'
-              : failed > 0
-                ? 'Some suppliers were not notified. Check the delivery details below and retry failed emails from Supplier responses.'
-                : accepted > 0
-                  ? `${accepted} supplier ${accepted === 1 ? 'message was' : 'messages were'} accepted for delivery.`
-                  : 'No supplier message was accepted for delivery. Check the registered emails and email configuration.'}
-          </p>
-          {result?.message && <p className="mt-2 text-xs font-semibold">{result.message}</p>}
-        </div>
-      </section>
+      {(() => {
+        const linkOnlyCount = Number(delivery.linkOnly) || deliveries.filter((d) => d.responseLink && !d.recipientEmail).length;
+        const hasProblems = missing.length > 0 || failed > 0 || (accepted === 0 && linkOnlyCount === 0);
+        return <section className={`flex items-start gap-3 rounded-lg border p-4 text-sm ${hasProblems ? 'border-brand bg-white text-black' : 'border-brand bg-white text-black'}`}>
+          {hasProblems ? <AlertCircle size={18} className="mt-0.5 shrink-0" /> : <CheckCircle2 size={18} className="mt-0.5 shrink-0" />}
+          <div>
+            <strong>{missing.length ? 'Pricing request saved, but some emails were NOT delivered.' : failed > 0 ? 'Pricing request saved; some messages were NOT delivered.' : accepted > 0 || linkOnlyCount > 0 ? 'Pricing request recorded.' : 'Pricing request saved; no emails were accepted.'}</strong>
+            <p className="mt-1 text-xs leading-5">
+              {linkOnlyCount > 0 ? `${linkOnlyCount} supplier(s) have no email - copy and share their link below. ` : ''}
+              {missing.length
+                ? 'Messages were NOT delivered. The email configuration is missing the variables below. Fix the configuration and retry from Supplier responses.'
+                : failed > 0
+                  ? 'Some suppliers were not notified. Check the delivery details below and retry failed emails from Supplier responses.'
+                  : accepted > 0
+                    ? `${accepted} supplier ${accepted === 1 ? 'message was' : 'messages were'} accepted for delivery.`
+                    : linkOnlyCount > 0
+                      ? 'The link opens the same supplier pricing form used by emailed suppliers.'
+                      : 'No supplier message was accepted for delivery. Check the registered emails and email configuration.'}
+            </p>
+            {result?.message && <p className="mt-2 text-xs font-semibold">{result.message}</p>}
+          </div>
+        </section>;
+      })()}
 
       <dl className="grid gap-3 rounded-lg border border-brand bg-white p-4 text-xs sm:grid-cols-3">
-        <div><dt className="text-[10px] text-black">Request reference</dt><dd className="mt-1 break-all font-bold">{result?.reference || result?.requestId || '—'}</dd></div>
+        <div><dt className="text-[10px] text-black">Request reference</dt><dd className="mt-1 break-all font-bold">{result?.reference || result?.requestId || '-'}</dd></div>
         <div><dt className="text-[10px] text-black">Accepted</dt><dd className="mt-1 font-bold">{accepted}</dd></div>
         <div><dt className="text-[10px] text-black">Failed</dt><dd className="mt-1 font-bold">{failed}</dd></div>
-        <div><dt className="text-[10px] text-black">Total attempted</dt><dd className="mt-1 font-bold">{Number(delivery.total) || deliveries.length}</dd></div>
+        <div><dt className="text-[10px] text-black">Manual links</dt><dd className="mt-1 font-bold">{Number(delivery.linkOnly) || 0}</dd></div>
         <div><dt className="text-[10px] text-black">Skipped</dt><dd className="mt-1 font-bold">{Number(delivery.skipped) || 0}</dd></div>
+        <div><dt className="text-[10px] text-black">Total</dt><dd className="mt-1 font-bold">{Number(delivery.total) || deliveries.length}</dd></div>
       </dl>
 
       {missing.length > 0 && <section className="rounded-lg border border-brand bg-white p-4 text-xs text-black">
@@ -278,16 +291,24 @@ export default function SupplierSelectionModal({ order, suppliers = [], onSend, 
       </section>}
 
       {deliveries.length > 0 && <section className="overflow-x-auto rounded-lg border border-brand">
-        <table className="w-full min-w-[640px] text-left text-xs">
+        <table className="w-full min-w-[760px] text-left text-xs">
           <thead className="bg-white text-[10px] uppercase text-black">
-            <tr>{['Supplier', 'Recipient', 'Email status', 'Status', 'Error'].map((heading) => <th key={heading} className="px-3 py-3 font-bold">{heading}</th>)}</tr>
+            <tr>{['Supplier', 'Recipient', 'Email status', 'Status', 'Supplier link', 'Error'].map((heading) => <th key={heading} className="px-3 py-3 font-bold">{heading}</th>)}</tr>
           </thead>
           <tbody className="divide-y">
             {deliveries.map((item) => <tr key={item.id || item.supplierId}>
-              <td className="px-3 py-3 font-bold">{item.supplierName || '—'}</td>
-              <td className="px-3 py-3 break-all">{item.recipientEmail || '—'}</td>
+              <td className="px-3 py-3 font-bold">{item.supplierName || '-'}</td>
+              <td className="px-3 py-3 break-all">{item.recipientEmail || '-'}</td>
               <td className="px-3 py-3"><StatusBadge value={item.emailStatus || item.status || 'Pending'} /></td>
-              <td className="px-3 py-3">{item.status || '—'}</td>
+              <td className="px-3 py-3">{item.status || '-'}</td>
+              <td className="px-3 py-3">
+                {item.responseLink ? <div className="flex min-w-[220px] items-center gap-2">
+                  <input readOnly value={item.responseLink} className="field min-w-0 flex-1 text-[10px]" aria-label={`Supplier link for ${item.supplierName || 'supplier'}`} />
+                  <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(item.responseLink); setError(''); setCopiedId(item.id || item.supplierId); } catch { setError('Could not copy the link. Copy it manually from the field.'); } }} className="shrink-0 rounded-lg border border-brand px-2 py-1.5 text-[10px] font-bold text-black">
+                    {copiedId === (item.id || item.supplierId) ? 'Copied' : 'Copy link'}
+                  </button>
+                </div> : <span className="text-black">-</span>}
+              </td>
               <td className="px-3 py-3 text-black">{errorDetailsText(item.errorDetails)}</td>
             </tr>)}
           </tbody>

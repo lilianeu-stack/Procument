@@ -131,7 +131,16 @@ async function loadPortalExtras(portal, page, user = null) {
     return null;
   }
   if (portal === 'petty-cash') {
-    if (page === 'Instructions') return { instructions: (await api('/payments/petty-cash/instructions')).instructions || [] };
+    if (page === 'Instructions') {
+      const [instructions, emergencyRequests] = await Promise.all([
+        api('/payments/petty-cash/instructions'),
+        api('/payments/petty-cash/emergency-requests')
+      ]);
+      return {
+        instructions: instructions.instructions || [],
+        emergencyRequests: emergencyRequests.requests || []
+      };
+    }
     if (page === 'Payment Records') return { payments: (await api('/payments/petty-cash/payments')).payments || [] };
     if (page === 'Ledger') return await api('/payments/petty-cash/ledger');
     if (page === 'Reports') {
@@ -703,6 +712,8 @@ export default function App() {
         post(`/payments/finance/requests/${id}/forward`, { assignedUserId }),
       getFinanceDocuments: () => api('/payments/finance/documents'),
       getPettyCashInstructions: (params = {}) => api(`/payments/petty-cash/instructions${toQuery(params)}`),
+      getEmergencyFinanceApprovers: () => api('/payments/petty-cash/finance-approvers'),
+      createEmergencyPaymentRequest: (payload) => post('/payments/petty-cash/emergency-requests', payload),
       getPettyCashInstruction: (id) => api(`/payments/petty-cash/instructions/${id}`),
       actOnPettyCashInstruction: (id, payload) => post(`/payments/petty-cash/instructions/${id}/action`, payload),
       recordPettyCashPayment: (id, payload) => post(`/payments/petty-cash/instructions/${id}/payments`, payload),
@@ -754,7 +765,14 @@ export default function App() {
         await refreshSidebarCounts();
         return result;
       },
+      deleteMessage: async (id) => {
+        const result = await api(`/messages/${id}`, { method: 'DELETE' });
+        await refreshSidebarCounts();
+        return result;
+      },
       refreshMessageCounts: refreshSidebarCounts,
+      getMyCommitteeReviews: () => api('/committee-reviews/mine'),
+      submitMyCommitteeDecision: (id, payload) => post(`/committee-reviews/${id}/decision`, payload),
       downloadMessageAttachment,
       getNotifications: async (params = {}) => (await api(`/notifications${toQuery(params)}`)).notifications,
       markNotificationRead: async (id) => {
@@ -933,11 +951,13 @@ export default function App() {
     roleLabel: roleLabelForUser(user)
   } : null;
 
-  // Signed Supplier links and requisition response links are public and must
-  // not be blocked by the staff session checks below. Each token authorizes
-  // exactly one Supplier RFQ or one requisition response form.
+  // Public Supplier links and requisition response links must not be blocked by
+  // the staff session checks below. Shared RFQ links open the quotation form
+  // directly; the supplier name is captured with the submitted response.
   if (activePortal === PORTALS.SUPPLIER) {
-    return <ErrorBoundary key="supplier-rfq"><SupplierRfqPage token={route.query?.token || ''} /></ErrorBoundary>;
+    return <ErrorBoundary key="supplier-rfq">
+      <SupplierRfqPage token={route.query?.token || ''} shared={route.page === 'RFQShared'} />
+    </ErrorBoundary>;
   }
   if (activePortal === PORTALS.RESPONSE) {
     return <ErrorBoundary key="request-response"><RequestResponsePage token={route.query?.token || ''} /></ErrorBoundary>;
@@ -1000,6 +1020,7 @@ export default function App() {
     onUpdateCommitteeMember: (id, form) => mutate(`/procurement-committee/${id}`, form, 'PATCH'),
     onDeleteCommitteeMember: (id) => mutate(`/procurement-committee/${id}`, {}, 'DELETE'),
     onCreateRFQ: (form) => mutate('/rfqs', form),
+    createRfqSharedLink: (rfqId) => mutate(`/rfqs/${rfqId}/shared-link`, {}),
     onSendRfqToCommittee: (payload) => mutate('/rfqs/send-to-committee', payload),
     onPreviewCommittee: (rfqIds) => api(`/rfqs/committee-preview?rfqIds=${rfqIds.map(encodeURIComponent).join(',')}`),
     onLoadCommitteeReviews: (rfqId) => api(`/rfqs/${rfqId}/committee-reviews`),

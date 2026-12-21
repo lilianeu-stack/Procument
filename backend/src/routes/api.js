@@ -446,6 +446,20 @@ router.use((req, res, next) => {
   if (['admin', 'procurement'].some((role) => roles.has(role))) return next();
   const isolatedRoles = ['finance', 'approver', 'petty_cash', 'storekeeper', 'supervisor', 'requestor', 'committee', 'auditor'];
   if (!isolatedRoles.some((role) => roles.has(role))) return next();
+  const canApprovePayments = Array.isArray(req.user.permissions)
+    && req.user.permissions.some((permission) =>
+      permission.action === 'approve' && permission.subject === 'Payment' && !permission.ownUserOnly
+    );
+  const approvalFinanceRoute = canApprovePayments && (
+    req.method === 'GET' && (
+      req.path === '/payments/finance/summary'
+      || req.path === '/payments/finance/requests'
+      || /^\/payments\/finance\/requests\/\d+$/.test(req.path)
+      || /^\/payments\/finance\/requests\/\d+\/source-documents\/\d+$/.test(req.path)
+    )
+    || req.method === 'POST'
+      && /^\/payments\/finance\/requests\/\d+\/(decision|payment-method|forward)$/.test(req.path)
+  );
   // Auditor access is permission-driven across the Admin workspace. The
   // permission middleware has already authorized this request when set.
   if (roles.has('auditor') && req.permissionAuthorized) return next();
@@ -470,6 +484,7 @@ router.use((req, res, next) => {
     || roles.has('petty_cash') && req.path.startsWith('/portal/petty-cash/')
     || (roles.has('finance') || roles.has('approver') || roles.has('petty_cash'))
       && req.path.startsWith('/payments/')
+    || approvalFinanceRoute
     || (roles.has('supervisor') || roles.has('requestor'))
       && (req.path === '/portal/department' || req.path.startsWith('/portal/department/')
         || req.path === '/portal/requisitions' || req.path.startsWith('/portal/requisitions/')
@@ -1532,13 +1547,15 @@ function committeeMemberInput(body = {}) {
   return { member };
 }
 
-router.get('/procurement-committee', allowRoles(...procurementRoles), async (_req, res, next) => {
+router.get('/procurement-committee', allowRoles(...procurementRoles, 'committee', 'finance'), async (_req, res, next) => {
   try {
     const [members] = await pool.query(
-      `SELECT id, first_name AS firstName, last_name AS lastName, email, phone,
-        created_at AS createdAt, updated_at AS updatedAt
-       FROM procurement_committee_members
-       ORDER BY last_name, first_name, id`
+      `SELECT m.id, m.first_name AS firstName, m.last_name AS lastName, m.email, m.phone,
+        m.created_at AS createdAt, m.updated_at AS updatedAt,
+        u.id AS userId, u.name AS userName, u.role AS userRole
+       FROM procurement_committee_members m
+       LEFT JOIN users u ON LOWER(u.email) = LOWER(m.email) AND u.active = TRUE
+       ORDER BY m.last_name, m.first_name, m.id`
     );
     return res.json({ members });
   } catch (error) {

@@ -56,6 +56,10 @@ export function supplierLink(token) {
   return appUrl(`/supplier/rfq/${encodeURIComponent(token)}`);
 }
 
+export function sharedSupplierRfqLink(token) {
+  return appUrl(`/supplier/rfq/shared/${encodeURIComponent(token)}`);
+}
+
 // Each Committee member receives their own token, so a decision submitted from
 // one link cannot be attributed to or used to change another member's review.
 export function committeeReviewLink(token) {
@@ -247,17 +251,17 @@ function rfqEmailHtml({
         ${signatureHtml}
       </td></tr>
       <tr><td style="padding:16px 28px;background:#f8fbfa;border-top:1px solid #e6eeec">
-        <p style="margin:0;font-size:11px;line-height:1.6;color:#64748b">This invitation was sent only to the named supplier contact. The secure link is unique to your organization; please do not forward it.</p>
+        <p style="margin:0;font-size:11px;line-height:1.6;color:#64748b">This link is shared with invited suppliers. Enter your supplier name in the quotation form before submitting.</p>
       </td></tr>
     </table></body></html>`;
 }
 
 export function buildRfqEmail({
   supplierName, requisitionDisplayReference, title, dueDate, requiredBy,
-  items = [], instructions = '', terms = '', notes = '', rawToken,
+  items = [], instructions = '', terms = '', notes = '', rawToken, responseLink,
   senderName = '', senderSignature = ''
 }) {
-  const link = supplierLink(rawToken);
+  const link = responseLink || supplierLink(rawToken);
   const sender = String(senderName || '').trim();
   const inlineImages = inlineSignatureImage(senderSignature, RFQ_SIGNATURE_CID, 'rfq-sender-signature');
   const itemLines = (Array.isArray(items) ? items : []).map((item) =>
@@ -275,7 +279,7 @@ export function buildRfqEmail({
     instructions ? `Instructions to suppliers: ${instructions}` : '',
     terms ? `Terms and conditions: ${terms}` : '',
     notes ? `Additional information: ${notes}` : '',
-    'Use the secure link below to view the full request and submit your quotation.'
+    'Use the shared link below to open this RFQ. Enter your supplier name in the quotation form and submit your quotation.'
   ].filter(Boolean);
   const signatureHtml = (sender || inlineImages.length) ? `<div style="margin-top:22px;padding:16px 18px;border:1px solid #dbe4e2;border-radius:10px;background:#f8fbfa">
       <p style="margin:0 0 5px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.1em;color:#123d3a">Sent by</p>

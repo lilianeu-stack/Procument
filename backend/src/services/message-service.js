@@ -14,14 +14,14 @@ import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
 
 const MESSAGE_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-  'approver', 'finance', 'petty_cash'
+  'approver', 'finance', 'petty_cash', 'committee'
 ]);
 const ADMIN_PORTAL_ROLES = new Set([
   'admin', 'procurement', 'finance', 'committee', 'petty_cash'
 ]);
 const CONTACT_ROLES = {
   admin: ['admin', 'procurement', 'supervisor', 'storekeeper',
-    'approver', 'finance', 'petty_cash'],
+    'approver', 'finance', 'petty_cash', 'committee'],
   procurement: ['admin', 'procurement', 'supervisor', 'storekeeper',
     'approver', 'finance'],
   // Supervisors now also act as their Department's requester, so they can
@@ -31,7 +31,9 @@ const CONTACT_ROLES = {
   storekeeper: ['supervisor', 'storekeeper', 'approver'],
   approver: ['supervisor', 'storekeeper', 'finance', 'procurement', 'admin'],
   finance: ['admin', 'procurement', 'approver', 'petty_cash', 'supervisor'],
-  petty_cash: ['admin', 'finance']
+  petty_cash: ['admin', 'finance'],
+  // Procurement Committee members chat only with other committee members.
+  committee: ['committee']
 };
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -97,6 +99,10 @@ function pairAllowed(user, row, scope) {
   const otherRole = row.role;
   const departmentId = parseId(row.departmentId);
   const parentId = parseId(row.parentId);
+  // Procurement Committee members may chat only with other committee members.
+  if (viewerRole === 'committee' || otherRole === 'committee') {
+    return viewerRole === 'committee' && otherRole === 'committee';
+  }
   if (viewerRole === 'admin' || otherRole === 'admin') return true;
   if (MANAGER_ROLES.has(viewerRole) && MANAGER_ROLES.has(otherRole)) return true;
   // Finance communicates with Procurement about purchase requests, quotations,
@@ -263,7 +269,7 @@ async function announcementRows(connection, user, search) {
        WHERE m.is_announcement = TRUE
          AND (m.sender_id = ? OR viewerReceipt.user_id IS NOT NULL)
          AND (? = '' OR m.body LIKE ? ESCAPE '\\\\' OR sender.name LIKE ? ESCAPE '\\\\')
-       ORDER BY m.created_at DESC, m.id DESC`,
+       ORDER BY m.created_at ASC, m.id ASC`,
     [user.id, user.id, user.id, search || '', search ? like(search) : '', search ? like(search) : '']
   );
   return rows;
@@ -746,6 +752,31 @@ export async function createMessage(user, payload, connection = pool) {
     id: messageId,
     message: announcement ? 'Announcement sent to your Department.' : 'Message sent.'
   };
+}
+
+export async function deleteMessage(user, messageId) {
+  const id = parseId(messageId);
+  if (!id) throw httpError(400, 'Invalid message identifier.');
+  const [rows] = await pool.execute(
+    `SELECT id, sender_id AS senderId, recipient_id AS recipientId, is_announcement AS isAnnouncement
+       FROM messages WHERE id = ? LIMIT 1`,
+    [id]
+  );
+  const row = rows[0];
+  if (!row) throw httpError(404, 'Message not found.');
+  const isSender = Number(row.senderId) === Number(user.id);
+  const isAdmin = user.role === 'admin';
+  if (!isSender && !isAdmin) throw httpError(403, 'You can only delete your own messages.');
+  if (!isAdmin) {
+    if (row.isAnnouncement) {
+      await findAnnouncement(pool, user, id);
+    } else {
+      const otherId = isSender ? row.recipientId : row.senderId;
+      await findParticipant(user, otherId);
+    }
+  }
+  await pool.execute('DELETE FROM messages WHERE id = ?', [id]);
+  return { id, deleted: true };
 }
 
 export async function markMessageRead(connection, user, messageId) {

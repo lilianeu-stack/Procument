@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, FileCheck2, FileText, Send } from 'lucide-react';
-import Modal from '../ui/Modal.jsx';
+import { ArrowLeft, FileCheck2 } from 'lucide-react';
 import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import {
   EmptyState, ErrorState, KeyValue, LoadingState, TableScroll,
-  primaryButtonClass, secondaryButtonClass
+  primaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { requestTypeLabel } from '../../utils/requestType.js';
@@ -32,11 +31,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   const [request, setRequest] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [sendOpen, setSendOpen] = useState(false);
-  const [financeComment, setFinanceComment] = useState('');
-  const [sendError, setSendError] = useState('');
 
   // A completed request is closed. Procurement must not be able to reopen it by
   // sending a new response form or continuing into the RFQ workflow.
@@ -69,30 +63,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
     navigate(PROCUREMENT_PROCESSING_PAGE, { request: id, tab: 'rfqs' });
   }
 
-  function openSendModal() {
-    if (requestCompleted) return;
-    setFinanceComment('');
-    setSendError('');
-    setSendOpen(true);
-  }
-
-  async function sendToFinance(event) {
-    event.preventDefault();
-    if (requestCompleted) return;
-    setBusy(true); setSendError(''); setNotice('');
-    try {
-      // Finance fixes the amount when it chooses the payment method.
-      const result = await portalApi.sendReceivedRequestToFinance(id, {
-        comments: financeComment.trim()
-      });
-      setNotice(result.message || 'Request sent to Finance.');
-      setSendOpen(false);
-      await load();
-    } catch (exception) {
-      setSendError(exception.message || 'The request could not be sent to Finance.');
-    } finally { setBusy(false); }
-  }
-
   if (loading && !request) return <LoadingState label="Opening request document…" />;
   if (error || !request) return <>
     <ErrorState message={error} onRetry={load} />
@@ -119,11 +89,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         </button>
         <DownloadButton type="requisition" id={id} format="pdf" label="Download PDF" />
         <PrintButton label="Print Document" />
-        <button type="button" onClick={openSendModal} disabled={busy || requestCompleted}
-          title={requestCompleted ? 'This request is completed.' : undefined}
-          className={secondaryButtonClass('disabled:opacity-50 disabled:cursor-not-allowed')}>
-          <Send size={14} />Send to Finance
-        </button>
       </div>
       <button type="button" onClick={continueProcessing} disabled={requestCompleted}
         title={requestCompleted ? 'This request is completed.' : undefined}
@@ -131,8 +96,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         <FileCheck2 size={14} />Continue Procurement Processing
       </button>
     </div>
-
-    {notice && <p role="status" className="no-print border border-brand bg-white px-3 py-2 text-xs font-semibold text-black">{notice}</p>}
 
     {/* Plain label/value layout: no document header, colours or backgrounds. */}
     <div className="space-y-8 border border-brand bg-white p-5">
@@ -201,47 +164,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
         </dl>
       </section>
     </div>
-
-    {sendOpen && <Modal title="Send request to Finance" size="lg" onClose={() => !busy && setSendOpen(false)}>
-      <form onSubmit={sendToFinance} className="space-y-5">
-        {sendError && <p role="alert" className="rounded-lg border border-brand bg-white px-3 py-2 text-xs text-black">{sendError}</p>}
-        <p className="text-xs text-black">
-          Finance will receive {displayReference} in its Payment Requests queue, review it and choose the payment method.
-        </p>
-        <Section title={`Requested items (${items.length})`} icon={FileText}>
-          {items.length ? <TableScroll minWidth={700}>
-            <table className="w-full text-left text-xs">
-              <thead className="text-[10px] uppercase text-black">
-                <tr>
-                  {['Item', 'Quantity'].map((heading) =>
-                    <th key={heading} className="whitespace-nowrap border-b border-subtle px-3 py-2.5 font-extrabold">{heading}</th>)}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-subtle">
-                {items.map((item) => <tr key={item.id}>
-                  <td className="px-3 py-3 font-bold text-black">{item.itemName || '—'}</td>
-                  <td className="whitespace-nowrap px-3 py-3">{item.quantity ?? '—'} {item.unit || 'unit'}</td>
-                </tr>)}
-              </tbody>
-            </table>
-          </TableScroll> : <EmptyState title="No items recorded" />}
-        </Section>
-        <label className="block text-xs font-bold">
-          Comment to Finance (optional)
-          <textarea rows="3" maxLength={3000} value={financeComment} onChange={(event) => setFinanceComment(event.target.value)}
-            placeholder="Add a short note for the Finance officer, for example the supplier or quotation to pay."
-            className="field h-auto py-2" />
-        </label>
-        <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" disabled={busy} onClick={() => setSendOpen(false)} className={secondaryButtonClass('disabled:opacity-50')}>
-            Cancel
-          </button>
-          <button type="submit" disabled={busy} className={primaryButtonClass('disabled:opacity-50')}>
-            <Send size={14} />{busy ? 'Sending…' : 'Send to Finance'}
-          </button>
-        </div>
-      </form>
-    </Modal>}
 
   </div>;
 }

@@ -386,6 +386,16 @@ CREATE TABLE IF NOT EXISTS rfq_link_tokens (
   INDEX idx_rfq_link_token_status (rfq_id, supplier_id, revoked_at, expires_at)
 );
 
+CREATE TABLE IF NOT EXISTS rfq_shared_link_tokens (
+  token_hash CHAR(64) NOT NULL PRIMARY KEY,
+  rfq_id INT UNSIGNED NOT NULL,
+  expires_at DATETIME NULL,
+  revoked_at DATETIME NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_rfq_shared_link_rfq FOREIGN KEY (rfq_id) REFERENCES rfqs(id) ON DELETE CASCADE,
+  INDEX idx_rfq_shared_link_status (rfq_id, revoked_at, expires_at)
+);
+
 -- One token per Committee member and RFQ. The same token is reused if the
 -- batch is resent, so each public form accepts exactly one decision set.
 CREATE TABLE IF NOT EXISTS rfq_committee_reviews (
@@ -782,6 +792,8 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   original_document_ref VARCHAR(190) NULL,
   department_id INT UNSIGNED NULL,
   requester_id INT UNSIGNED NULL,
+  finance_reviewer_id INT UNSIGNED NULL,
+  is_emergency TINYINT(1) NOT NULL DEFAULT 0,
   supervisor_id INT UNSIGNED NULL,
   hod_id INT UNSIGNED NULL,
   title VARCHAR(180) NULL,
@@ -812,6 +824,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   CONSTRAINT fk_payment_req_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL,
   CONSTRAINT fk_payment_req_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
   CONSTRAINT fk_payment_req_requester FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payment_req_finance_reviewer FOREIGN KEY (finance_reviewer_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_payment_req_supervisor FOREIGN KEY (supervisor_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_payment_req_hod FOREIGN KEY (hod_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_payment_req_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL,
@@ -820,6 +833,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   CONSTRAINT fk_payment_req_petty_by FOREIGN KEY (forwarded_to_petty_cash_by) REFERENCES users(id) ON DELETE SET NULL,
   UNIQUE KEY uq_payment_request_requisition (requisition_id),
   INDEX idx_payment_req_status (status, created_at),
+  INDEX idx_payment_req_emergency_reviewer (is_emergency, finance_reviewer_id, status),
   INDEX idx_payment_req_department (department_id, status),
   INDEX idx_payment_req_method (payment_method, status)
 );

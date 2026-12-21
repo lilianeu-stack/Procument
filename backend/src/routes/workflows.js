@@ -11,7 +11,9 @@ import { PROCUREMENT_READY_STATUSES, REQUISITION_STATUS } from '../utils/requisi
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import { committeeTally } from '../services/committee-review.js';
 import { buildPurchaseOrder, loadAwardedRfq } from '../services/purchase-order-builder.js';
-import { createRfqEmailDeliveries, listRfqDeliveries, sendRfqDeliveries } from '../services/rfq-email.js';
+import {
+  createRfqEmailDeliveries, createRfqSharedLink, listRfqDeliveries, sendRfqDeliveries
+} from '../services/rfq-email.js';
 import {
   buildGoodReceivedNoteEmail, buildPurchaseOrderDecisionEmail,
   buildPurchaseOrderReviewEmail, sendEmail
@@ -998,6 +1000,16 @@ router.delete('/rfqs/:id', allowRoles(...procurement), async (req, res, next) =>
   }, res, next);
 });
 
+router.post('/rfqs/:id/shared-link', allowRoles(...procurement), async (req, res, next) => {
+  try {
+    const rfqId = positiveInt(req.params.id, 0);
+    if (!rfqId) return res.status(400).json({ message: 'Invalid RFQ identifier.' });
+    const link = await createRfqSharedLink(rfqId);
+    await writeAudit(pool, req.user.id, 'shared_link_generated', 'rfq', rfqId);
+    return res.json(link);
+  } catch (error) { return next(error); }
+});
+
 router.post('/rfqs/:id/send', allowRoles(...procurement), async (req, res, next) => {
   try {
     const [[rfq]] = await pool.execute("SELECT id, reference, requisition_id AS requisitionId FROM rfqs WHERE id = ? AND status = 'Draft'", [req.params.id]);
@@ -1281,8 +1293,8 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
       if (!recommendation) {
         throw httpError(409, 'That supplier is not Procurement’s recommendation for this RFQ.');
       }
-      // The recommendation only becomes a purchase order once at least half
-      // of the committee members have accepted it (or the RFQ was awarded).
+      // The recommendation only becomes a purchase order once at least 3
+      // committee members have voted YES (Accepted), or the RFQ was already awarded.
       const [[awardedToSupplier]] = await connection.execute(
         `SELECT f.id FROM rfqs f
            JOIN quotations q ON q.id = f.selected_quotation_id
@@ -1292,7 +1304,7 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
       if (!awardedToSupplier) {
         const tally = await committeeTally(connection, rfqId);
         if (!tally.approved) {
-          throw httpError(409, `The Procurement Committee has not yet accepted this recommendation (${tally.accepted} of ${tally.total} accepted).`);
+          throw httpError(409, `At least 3 Procurement Committee members must vote YES before a PO can be created (${tally.accepted} of ${tally.total} voted YES so far).`);
         }
       }
     }

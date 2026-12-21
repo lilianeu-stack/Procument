@@ -18,6 +18,15 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [responseLink, setResponseLink] = useState('');
+  const [sentRfqReference, setSentRfqReference] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState('');
+  const existingRfq = (data.rfqs || [])
+    .filter((rfq) => Number(rfq.requisitionId) === requestId && ['Sent', 'Evaluating'].includes(rfq.status))
+    .sort((first, second) => Number(second.id) - Number(first.id))[0] || null;
 
   const load = useCallback(async () => {
     if (!validRequestId) {
@@ -46,9 +55,39 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
   async function createRfq(form) {
     const result = await actions.onCreateRFQ(form);
     setCreateOpen(false);
+    setLinkError('');
+    let link = result?.emailDelivery?.responseLink || '';
+    if (!link && result?.id) {
+      try {
+        const shared = await actions.createRfqSharedLink(result.id);
+        link = shared.responseLink || '';
+      } catch (exception) {
+        setLinkError(exception.message || 'The shared RFQ link could not be generated.');
+      }
+    }
+    setResponseLink(link);
+    setSentRfqReference(result?.reference || '');
+    setCopied(false);
+    setCopyError('');
     setNotice(result.duplicate
       ? 'This RFQ was already created. No duplicate was made.'
       : emailResultNotice(result.emailDelivery));
+  }
+
+  async function generateSharedLink(rfq) {
+    setLinkBusy(true);
+    setLinkError('');
+    setCopyError('');
+    try {
+      const result = await actions.createRfqSharedLink(rfq.id);
+      setResponseLink(result.responseLink || '');
+      setSentRfqReference(rfq.reference || '');
+      setCopied(false);
+    } catch (exception) {
+      setLinkError(exception.message || 'The shared RFQ link could not be generated.');
+    } finally {
+      setLinkBusy(false);
+    }
   }
 
   return <div className="space-y-5">
@@ -58,6 +97,10 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
       </button>
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Procurement workflow</span>
+        {!responseLink && existingRfq && <button type="button" onClick={() => generateSharedLink(existingRfq)}
+          disabled={linkBusy} className={secondaryButtonClass()}>
+          {linkBusy ? 'Generating link…' : 'Get shared RFQ link'}
+        </button>}
         {request && <button type="button" onClick={() => setCreateOpen(true)} className={primaryButtonClass()}>
           <Plus size={14} />Create RFQ
         </button>}
@@ -65,6 +108,31 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
     </div>
 
     {notice && <div className="no-print rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-black">{notice}</div>}
+    {linkError && !responseLink && <p role="alert" className="no-print rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-700">{linkError}</p>}
+    {responseLink && <section className="no-print rounded-lg border border-brand bg-white p-4">
+      <div className="mb-3">
+        <h2 className="text-[10px] font-extrabold uppercase tracking-widest text-black">
+          Shared RFQ supplier submission link{sentRfqReference ? ` · ${sentRfqReference}` : ''}
+        </h2>
+        <p className="mt-1 text-xs text-black">Share this single link with invited suppliers. Each supplier enters their name on the quotation form; the link does not verify identities.</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input readOnly value={responseLink} className="field min-w-0 flex-1 text-[11px]"
+          aria-label="Shared RFQ submission link" />
+        <button type="button" onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(responseLink);
+            setCopied(true);
+            setCopyError('');
+          } catch {
+            setCopyError('Could not copy the link. Copy it manually from the field.');
+          }
+        }} className="rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black">
+          {copied ? 'Copied' : 'Copy link'}
+        </button>
+      </div>
+      {copyError && <p role="alert" className="mt-3 text-xs font-semibold text-black">{copyError}</p>}
+    </section>}
     {loading && !request ? <LoadingState label="Opening procurement workflow…" /> : null}
     {!loading && (error || !request) ? <>
       <ErrorState message={error} onRetry={load} />

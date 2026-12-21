@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { statusLabel } from '../src/utils/status.js';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const workspace = read('../src/components/portals/PaymentWorkspace.jsx');
 const paymentRoutes = read('../../backend/src/routes/payments.js');
+const paymentStatus = read('../../backend/src/utils/requisition-status.js');
+const exportsService = read('../../backend/src/services/exports.js');
 
 test('Finance opens request details before the review actions', () => {
   const queueView = workspace.indexOf('>View details</ViewButton>');
@@ -33,6 +36,17 @@ test('every Finance decision requires a comment and presents the requested actio
   assert.match(workspace, /decision: 'Rejected', reason/);
   assert.match(workspace, /decision: 'Returned for Clarification', reason/);
   assert.match(paymentRoutes, /if \(!reason\) return res\.status\(400\)\.json\(\{ message: 'A comment is required for every Finance decision\.'/);
+});
+
+test('Finance acceptance uses Accept wording without changing internal status values', () => {
+  assert.equal(statusLabel('Finance Approved'), 'Finance Accepted');
+  assert.match(workspace, /detail\.financeDecision === 'Approved' \? 'Accepted'/);
+  assert.match(workspace, /Finance accepted this request/);
+  assert.doesNotMatch(workspace, /Finance approved this request/);
+  assert.match(paymentRoutes, /decision === 'Approved' \? 'Finance Approved'/);
+  assert.match(paymentStatus, /\[PAYMENT_STATUS\.FINANCE_APPROVED\]: 'Finance Accepted'/);
+  assert.match(exportsService, /pr\.status = 'Finance Approved' THEN 'Finance Accepted'/);
+  assert.match(exportsService, /pr\.finance_decision = 'Approved' THEN 'Accepted'/);
 });
 
 test('Finance detail hides the decision and instruction dates and offers PDF and Excel downloads', () => {

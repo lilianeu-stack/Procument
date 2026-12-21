@@ -889,6 +889,15 @@ export async function applySchemaMigrations() {
       CONSTRAINT fk_rfq_link_token_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id),
       INDEX idx_rfq_link_token_pair (rfq_id, supplier_id)
     )`,
+    `CREATE TABLE IF NOT EXISTS rfq_shared_link_tokens (
+      token_hash CHAR(64) NOT NULL PRIMARY KEY,
+      rfq_id INT UNSIGNED NOT NULL,
+      expires_at DATETIME NULL,
+      revoked_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_rfq_shared_link_rfq FOREIGN KEY (rfq_id) REFERENCES rfqs(id) ON DELETE CASCADE,
+      INDEX idx_rfq_shared_link_status (rfq_id, revoked_at, expires_at)
+    )`,
     `CREATE TABLE IF NOT EXISTS rfq_committee_reviews (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       rfq_id INT UNSIGNED NOT NULL,
@@ -1537,10 +1546,22 @@ export async function applySchemaMigrations() {
     { table: 'petty_cash_payments', column: 'momo_identification_value', ddl: 'ALTER TABLE petty_cash_payments ADD COLUMN momo_identification_value VARCHAR(120) NULL AFTER momo_identification_type' },
     { table: 'petty_cash_instructions', column: 'assigned_to', ddl: 'ALTER TABLE petty_cash_instructions ADD COLUMN assigned_to INT UNSIGNED NULL AFTER forwarded_by' },
     { table: 'payment_requests', column: 'bank_name', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_name VARCHAR(150) NULL AFTER payment_method' },
-    { table: 'payment_requests', column: 'bank_transfer_number', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_transfer_number VARCHAR(100) NULL AFTER bank_name' }
+    { table: 'payment_requests', column: 'bank_transfer_number', ddl: 'ALTER TABLE payment_requests ADD COLUMN bank_transfer_number VARCHAR(100) NULL AFTER bank_name' },
+    { table: 'payment_requests', column: 'finance_reviewer_id', ddl: 'ALTER TABLE payment_requests ADD COLUMN finance_reviewer_id INT UNSIGNED NULL AFTER requester_id' },
+    { table: 'payment_requests', column: 'is_emergency', ddl: 'ALTER TABLE payment_requests ADD COLUMN is_emergency TINYINT(1) NOT NULL DEFAULT 0 AFTER finance_reviewer_id' }
   ];
   for (const migration of paymentColumns) {
     if (!(await columnExists(migration.table, migration.column))) await pool.query(migration.ddl);
+  }
+  if (!(await constraintExists('payment_requests', 'fk_payment_req_finance_reviewer'))) {
+    await pool.query(
+      'ALTER TABLE payment_requests ADD CONSTRAINT fk_payment_req_finance_reviewer FOREIGN KEY (finance_reviewer_id) REFERENCES users(id) ON DELETE SET NULL'
+    );
+  }
+  if (!(await indexExists('payment_requests', 'idx_payment_req_emergency_reviewer'))) {
+    await pool.query(
+      'CREATE INDEX idx_payment_req_emergency_reviewer ON payment_requests (is_emergency, finance_reviewer_id, status)'
+    );
   }
   if (!(await indexExists('petty_cash_payments', 'uq_petty_payment_idempotency'))) {
     await pool.query('CREATE UNIQUE INDEX uq_petty_payment_idempotency ON petty_cash_payments (idempotency_key)');
