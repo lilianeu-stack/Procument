@@ -26,6 +26,8 @@ import inventoryWorkflows from './inventory-workflows.js';
 import workflows from './workflows.js';
 import supplier from './supplier.js';
 import purchaseOrderApprovals from './purchase-order-approvals.js';
+import emergencyPaymentApprovals from './emergency-payment-approvals.js';
+import pettyCashPaymentConfirmations from './petty-cash-payment-confirmations.js';
 import purchaseOrderPricing, { publicRouter as supplierPricingPublicRouter } from './purchase-order-pricing.js';
 import emails from './emails.js';
 import googleEmail, { googleEmailPublicRouter } from './google-email.js';
@@ -82,6 +84,7 @@ const SIDEBAR_PAGES = {
   financePayments: 'Payment Requests',
   hodDepartmentRequests: 'Requests from Supervisors',
   pettyCashInstructions: 'Instructions',
+  pettyCashEmergencyRequests: 'Emergency Requests',
   pettyCashPayments: 'Payment Records',
   supervisorApprovals: 'Approvals',
   supervisorRequests: 'Procurement Requests',
@@ -113,7 +116,7 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (role === 'committee') return [SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages];
+  if (role === 'committee') return [SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications];
   if (role === 'finance') return [
     SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
@@ -123,7 +126,7 @@ function sidebarPagesForRole(role) {
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
   ];
   if (role === 'petty_cash') return [
-    SIDEBAR_PAGES.pettyCashInstructions, SIDEBAR_PAGES.pettyCashPayments,
+    SIDEBAR_PAGES.pettyCashInstructions, SIDEBAR_PAGES.pettyCashEmergencyRequests, SIDEBAR_PAGES.pettyCashPayments,
     'Ledger', 'Reports', 'All Documents', SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
   ];
   if (role === 'supervisor') {
@@ -173,6 +176,9 @@ function sidebarPagePermissions(page, role) {
   if (page === SIDEBAR_PAGES.rfqs) return [all('manage', 'RFQ'), all('review', 'Quotation')];
   if (page === SIDEBAR_PAGES.emailInbox) return [all('manage', 'RFQ')];
   if (page === SIDEBAR_PAGES.purchaseOrders) return [all('manage', 'PurchaseOrder')];
+  if (page === SIDEBAR_PAGES.pettyCashEmergencyRequests) {
+    return [all('read', 'EmergencyPayment')];
+  }
   if (page === SIDEBAR_PAGES.financePayments
     || page === SIDEBAR_PAGES.pettyCashInstructions
     || page === SIDEBAR_PAGES.pettyCashPayments
@@ -274,6 +280,10 @@ router.use(committeeReview);
 // Token-gated Purchase Order review links. They are public URLs but require the
 // intended registered account before any decision can be recorded.
 router.use(purchaseOrderApprovals);
+router.use(emergencyPaymentApprovals);
+// Petty Cash disbursements stay pending until the recipient uses this signed
+// form. It is public, but the token is hashed at rest and never reused.
+router.use(pettyCashPaymentConfirmations);
 // Token-gated supplier pricing links are public URLs; the 256-bit token is the
 // only credential and is looked up as a hash.
 router.use(supplierPricingPublicRouter);
@@ -401,11 +411,15 @@ router.get('/sidebar-counts', async (req, res, next) => {
 router.patch('/notifications/read-module', async (req, res, next) => {
   try {
     const page = String(req.body?.page || '');
+    // This is a best-effort badge cleanup after a page loads. It must never
+    // surface a console error: if the module is not available to this user,
+    // there is simply nothing to clear. Returning a successful no-op also
+    // avoids leaking whether another portal has a module with that name.
     if (!sidebarPagesForUser(req.user).includes(page)) {
-      return next(apiError(403, 'This module is not available in your portal.', 'FORBIDDEN'));
+      return res.json({ updated: 0, ids: [] });
     }
     if (!hasApiPermission(req.user.permissions, sidebarPagePermissions(page, req.user.role))) {
-      return next(apiError(403, 'You do not have permission to access this module.', 'FORBIDDEN'));
+      return res.json({ updated: 0, ids: [] });
     }
     const assignedRoles = Array.isArray(req.user.roles) && req.user.roles.length
       ? req.user.roles : [req.user.role];
@@ -413,7 +427,7 @@ router.patch('/notifications/read-module', async (req, res, next) => {
       ? HOD_REQUESTS_NOTIFICATION_CONDITION
       : MODULE_NOTIFICATION_CONDITIONS[page];
     if (!condition) {
-      return next(apiError(403, 'Private messages clear only when a message is opened.', 'FORBIDDEN'));
+      return res.json({ updated: 0, ids: [] });
     }
     const ids = await markNotificationsRead(pool, req.user.id, condition);
     return res.json({ updated: ids.length, ids });
@@ -449,6 +463,20 @@ router.use((req, res, next) => {
   if (['admin', 'procurement'].some((role) => roles.has(role))) return next();
   const isolatedRoles = ['finance', 'approver', 'petty_cash', 'storekeeper', 'supervisor', 'requestor', 'committee', 'auditor'];
   if (!isolatedRoles.some((role) => roles.has(role))) return next();
+  const canApprovePayments = Array.isArray(req.user.permissions)
+    && req.user.permissions.some((permission) =>
+      permission.action === 'approve' && permission.subject === 'Payment' && !permission.ownUserOnly
+    );
+  const approvalFinanceRoute = canApprovePayments && (
+    req.method === 'GET' && (
+      req.path === '/payments/finance/summary'
+      || req.path === '/payments/finance/requests'
+      || /^\/payments\/finance\/requests\/\d+$/.test(req.path)
+      || /^\/payments\/finance\/requests\/\d+\/source-documents\/\d+$/.test(req.path)
+    )
+    || req.method === 'POST'
+      && /^\/payments\/finance\/requests\/\d+\/(decision|payment-method|forward)$/.test(req.path)
+  );
   // Auditor access is permission-driven across the Admin workspace. The
   // permission middleware has already authorized this request when set.
   if (roles.has('auditor') && req.permissionAuthorized) return next();
@@ -473,6 +501,7 @@ router.use((req, res, next) => {
     || roles.has('petty_cash') && req.path.startsWith('/portal/petty-cash/')
     || (roles.has('finance') || roles.has('approver') || roles.has('petty_cash'))
       && req.path.startsWith('/payments/')
+    || approvalFinanceRoute
     || (roles.has('supervisor') || roles.has('requestor'))
       && (req.path === '/portal/department' || req.path.startsWith('/portal/department/')
         || req.path === '/portal/requisitions' || req.path.startsWith('/portal/requisitions/')
@@ -1535,13 +1564,15 @@ function committeeMemberInput(body = {}) {
   return { member };
 }
 
-router.get('/procurement-committee', allowRoles(...procurementRoles), async (_req, res, next) => {
+router.get('/procurement-committee', allowRoles(...procurementRoles, 'committee', 'finance'), async (_req, res, next) => {
   try {
     const [members] = await pool.query(
-      `SELECT id, first_name AS firstName, last_name AS lastName, email, phone,
-        created_at AS createdAt, updated_at AS updatedAt
-       FROM procurement_committee_members
-       ORDER BY last_name, first_name, id`
+      `SELECT m.id, m.first_name AS firstName, m.last_name AS lastName, m.email, m.phone,
+        m.created_at AS createdAt, m.updated_at AS updatedAt,
+        u.id AS userId, u.name AS userName, u.role AS userRole
+       FROM procurement_committee_members m
+       LEFT JOIN users u ON LOWER(u.email) = LOWER(m.email) AND u.active = TRUE
+       ORDER BY m.last_name, m.first_name, m.id`
     );
     return res.json({ members });
   } catch (error) {

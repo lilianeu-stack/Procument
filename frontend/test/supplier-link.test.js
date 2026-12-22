@@ -13,6 +13,17 @@ test('supplier quotation links parse as their own public portal', () => {
   assert.equal(canAccessPage('requestor', 'RFQ'), false);
 });
 
+test('one shared supplier RFQ link routes directly to the RFQ quotation form', () => {
+  const route = readRouteFromLocation({
+    pathname: '/supplier/rfq/shared/s1.payload.signature',
+    search: '',
+    hash: ''
+  });
+  assert.equal(route.portal, PORTALS.SUPPLIER);
+  assert.equal(route.page, 'RFQShared');
+  assert.equal(route.query.token, 's1.payload.signature');
+});
+
 test('supplier links survive route building with a signed token', () => {
   const hash = buildRoute('supplier', 'RFQ', { token: 'v1.a.b-c_d' });
   assert.equal(hash, '#/supplier/RFQ?token=v1.a.b-c_d');

@@ -34,6 +34,8 @@ import RequestResponsePage from './components/portals/RequestResponsePage.jsx';
 import CommitteeReviewPage from './components/portals/CommitteeReviewPage.jsx';
 import SupplierPricingPage from './components/portals/SupplierPricingPage.jsx';
 import PurchaseOrderApprovalPage from './components/portals/PurchaseOrderApprovalPage.jsx';
+import EmergencyPaymentApprovalPage from './components/portals/EmergencyPaymentApprovalPage.jsx';
+import PettyCashPaymentConfirmationPage from './components/portals/PettyCashPaymentConfirmationPage.jsx';
 import ErrorBoundary from './components/ui/ErrorBoundary.jsx';
 import { initialsFor } from './components/ui/UserAvatar.jsx';
 import { useNotifications } from './notifications/NotificationProvider.jsx';
@@ -131,7 +133,15 @@ async function loadPortalExtras(portal, page, user = null) {
     return null;
   }
   if (portal === 'petty-cash') {
-    if (page === 'Instructions') return { instructions: (await api('/payments/petty-cash/instructions')).instructions || [] };
+    if (page === 'Instructions') {
+      const instructions = await api('/payments/petty-cash/instructions');
+      return {
+        instructions: instructions.instructions || []
+      };
+    }
+    if (page === 'Emergency Requests') {
+      return { emergencyRequests: (await api('/payments/petty-cash/emergency-requests')).requests || [] };
+    }
     if (page === 'Payment Records') return { payments: (await api('/payments/petty-cash/payments')).payments || [] };
     if (page === 'Ledger') return await api('/payments/petty-cash/ledger');
     if (page === 'Reports') {
@@ -695,6 +705,7 @@ export default function App() {
       getHodPaymentRequest: (id) => api(`/payments/hod/requests/${id}`),
       getFinancePaymentRequests: (params = {}) => api(`/payments/finance/requests${toQuery(params)}`),
       getFinancePaymentRequest: (id) => api(`/payments/finance/requests/${id}`),
+      getFinanceEmergencyPayments: () => api('/payments/finance/emergency-payments'),
       decideFinancePaymentRequest: (id, payload) => post(`/payments/finance/requests/${id}/decision`, payload),
       setPaymentMethod: (id, payload) => post(`/payments/finance/requests/${id}/payment-method`, payload),
       completeBankTransfer: (id) => post(`/payments/finance/requests/${id}/complete`, {}),
@@ -703,6 +714,7 @@ export default function App() {
         post(`/payments/finance/requests/${id}/forward`, { assignedUserId }),
       getFinanceDocuments: () => api('/payments/finance/documents'),
       getPettyCashInstructions: (params = {}) => api(`/payments/petty-cash/instructions${toQuery(params)}`),
+      createEmergencyPaymentRequest: (payload) => post('/payments/petty-cash/emergency-requests', payload),
       getPettyCashInstruction: (id) => api(`/payments/petty-cash/instructions/${id}`),
       actOnPettyCashInstruction: (id, payload) => post(`/payments/petty-cash/instructions/${id}/action`, payload),
       recordPettyCashPayment: (id, payload) => post(`/payments/petty-cash/instructions/${id}/payments`, payload),
@@ -754,7 +766,14 @@ export default function App() {
         await refreshSidebarCounts();
         return result;
       },
+      deleteMessage: async (id) => {
+        const result = await api(`/messages/${id}`, { method: 'DELETE' });
+        await refreshSidebarCounts();
+        return result;
+      },
       refreshMessageCounts: refreshSidebarCounts,
+      getMyCommitteeReviews: () => api('/committee-reviews/mine'),
+      submitMyCommitteeDecision: (id, payload) => post(`/committee-reviews/${id}/decision`, payload),
       downloadMessageAttachment,
       getNotifications: async (params = {}) => (await api(`/notifications${toQuery(params)}`)).notifications,
       markNotificationRead: async (id) => {
@@ -877,9 +896,20 @@ export default function App() {
       setNotificationsOpen(false);
 
       const parsed = parseRoute(link);
+      // A Petty Cash recipient confirmation link is a signed public form, not a
+      // staff page. It must open directly so the recipient can decide even
+      // without a staff session.
+      if (/petty-cash-payment-confirmation(\/|\?)/i.test(link)) {
+        window.location.assign(link);
+        return;
+      }
       // A purchase-order approval request links to its signed approval page,
       // which lives outside the staff portals: open it directly.
       if (parsed.portal === PORTALS.PURCHASE_ORDER_APPROVAL && parsed.query.token) {
+        window.location.assign(link);
+        return;
+      }
+      if (parsed.portal === PORTALS.EMERGENCY_PAYMENT_APPROVAL && parsed.query.token) {
         window.location.assign(link);
         return;
       }
@@ -933,11 +963,13 @@ export default function App() {
     roleLabel: roleLabelForUser(user)
   } : null;
 
-  // Signed Supplier links and requisition response links are public and must
-  // not be blocked by the staff session checks below. Each token authorizes
-  // exactly one Supplier RFQ or one requisition response form.
+  // Public Supplier links and requisition response links must not be blocked by
+  // the staff session checks below. Shared RFQ links open the quotation form
+  // directly; the supplier name is captured with the submitted response.
   if (activePortal === PORTALS.SUPPLIER) {
-    return <ErrorBoundary key="supplier-rfq"><SupplierRfqPage token={route.query?.token || ''} /></ErrorBoundary>;
+    return <ErrorBoundary key="supplier-rfq">
+      <SupplierRfqPage token={route.query?.token || ''} shared={route.page === 'RFQShared'} />
+    </ErrorBoundary>;
   }
   if (activePortal === PORTALS.RESPONSE) {
     return <ErrorBoundary key="request-response"><RequestResponsePage token={route.query?.token || ''} /></ErrorBoundary>;
@@ -958,6 +990,14 @@ export default function App() {
   // before the document is revealed or a decision is accepted.
   if (activePortal === PORTALS.PURCHASE_ORDER_APPROVAL) {
     return <ErrorBoundary key="purchase-order-approval"><PurchaseOrderApprovalPage token={route.query?.token || ''} /></ErrorBoundary>;
+  }
+  if (activePortal === PORTALS.EMERGENCY_PAYMENT_APPROVAL) {
+    return <ErrorBoundary key="emergency-payment-approval"><EmergencyPaymentApprovalPage token={route.query?.token || ''} /></ErrorBoundary>;
+  }
+  if (activePortal === PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION) {
+    return <ErrorBoundary key="petty-cash-payment-confirmation">
+      <PettyCashPaymentConfirmationPage token={route.query?.token || ''} />
+    </ErrorBoundary>;
   }
 
   if (authLoading) return <main className="grid min-h-screen place-items-center bg-canvas">
@@ -1000,6 +1040,7 @@ export default function App() {
     onUpdateCommitteeMember: (id, form) => mutate(`/procurement-committee/${id}`, form, 'PATCH'),
     onDeleteCommitteeMember: (id) => mutate(`/procurement-committee/${id}`, {}, 'DELETE'),
     onCreateRFQ: (form) => mutate('/rfqs', form),
+    createRfqSharedLink: (rfqId) => mutate(`/rfqs/${rfqId}/shared-link`, {}),
     onSendRfqToCommittee: (payload) => mutate('/rfqs/send-to-committee', payload),
     onPreviewCommittee: (rfqIds) => api(`/rfqs/committee-preview?rfqIds=${rfqIds.map(encodeURIComponent).join(',')}`),
     onLoadCommitteeReviews: (rfqId) => api(`/rfqs/${rfqId}/committee-reviews`),

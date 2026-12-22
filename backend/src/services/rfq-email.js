@@ -1,11 +1,11 @@
 import pool from '../config/db.js';
 import { log } from '../lib/logger.js';
 import { normalizeEmail, validEmail } from '../utils/email-config.js';
-import { createRfqToken, hashRfqToken } from '../utils/rfq-link.js';
+import { createRfqSharedToken, hashRfqSharedToken } from '../utils/rfq-shared-link.js';
 import {
   REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference
 } from '../utils/requisition-display.js';
-import { buildRfqEmail, sendEmail } from './email.js';
+import { buildRfqEmail, sendEmail, sharedSupplierRfqLink } from './email.js';
 
 const OPEN_RFQ_STATUSES = ['Sent', 'Evaluating'];
 
@@ -50,6 +50,31 @@ export async function createRfqEmailDeliveries(connection, { rfqId, reference, s
   return created;
 }
 
+export async function createRfqSharedLink(rfqId) {
+  const [[rfq]] = await pool.execute(
+    "SELECT id, status, due_date AS dueDate FROM rfqs WHERE id = ?",
+    [rfqId]
+  );
+  if (!rfq) {
+    const error = new Error('RFQ not found.');
+    error.status = 404;
+    throw error;
+  }
+  if (!OPEN_RFQ_STATUSES.includes(rfq.status)) {
+    const error = new Error('A shared supplier link is available only while the RFQ is open.');
+    error.status = 409;
+    throw error;
+  }
+  const token = createRfqSharedToken(rfq.id);
+  await pool.execute(
+    `INSERT INTO rfq_shared_link_tokens (token_hash, rfq_id, expires_at)
+     VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), revoked_at = NULL`,
+    [hashRfqSharedToken(token), rfq.id, rfq.dueDate]
+  );
+  return { responseLink: sharedSupplierRfqLink(token) };
+}
+
 async function loadDeliveries({ rfqId, onlyFailed = false, deliveryIds = null }) {
   const conditions = ['d.rfq_id = ?'];
   const params = [rfqId];
@@ -82,6 +107,9 @@ async function loadDeliveries({ rfqId, onlyFailed = false, deliveryIds = null })
 export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds = null, transport = null } = {}) {
   const deliveries = await loadDeliveries({ rfqId, onlyFailed, deliveryIds });
   const summary = { total: deliveries.length, accepted: 0, failed: 0, skipped: 0, messages: [] };
+  const canShare = deliveries.some((delivery) => OPEN_RFQ_STATUSES.includes(delivery.rfqStatus));
+  const { responseLink } = canShare ? await createRfqSharedLink(rfqId) : {};
+  summary.responseLink = responseLink || null;
   let items = [];
   if (deliveries.length && deliveries[0].requisitionId) {
     const [rows] = await pool.execute(
@@ -101,11 +129,16 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
         [JSON.stringify({ code: 'RFQ_CLOSED', message: 'The RFQ is no longer open for invitations.' }), delivery.id]
       );
       summary.failed += 1;
-      summary.messages.push({ supplierId: delivery.supplierId, status: 'Failed', reason: 'rfq_closed' });
+      summary.messages.push({
+        supplierId: delivery.supplierId,
+        supplierName: delivery.supplierName,
+        recipientEmail: delivery.recipientEmail,
+        status: 'Failed',
+        reason: 'rfq_closed'
+      });
       continue;
     }
 
-    const token = createRfqToken(delivery.rfqId, delivery.supplierId);
     const message = buildRfqEmail({
       supplierName: delivery.supplierName,
       requisitionDisplayReference: supplierRequisitionDisplayReference(delivery),
@@ -117,26 +150,14 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
       terms: delivery.terms,
       senderName: delivery.senderName || '',
       senderSignature: delivery.senderSignature || null,
-      rawToken: token
+      responseLink
     });
-    await pool.execute(
-      `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id, expires_at)
-       SELECT ?, id, ?, due_date FROM rfqs WHERE id = ?`,
-      [hashRfqToken(token), delivery.supplierId, delivery.rfqId]
-    );
     await pool.execute(
       "UPDATE rfq_email_deliveries SET status = 'Sending', error_details = NULL, updated_at = UTC_TIMESTAMP() WHERE id = ?",
       [delivery.id]
     );
     const result = await sendEmail({ ...message, to: delivery.recipientEmail }, transport);
 
-    if (result.ok) {
-      await pool.execute(
-        `UPDATE rfq_link_tokens SET revoked_at = UTC_TIMESTAMP()
-         WHERE rfq_id = ? AND supplier_id = ? AND token_hash <> ? AND revoked_at IS NULL`,
-        [delivery.rfqId, delivery.supplierId, hashRfqToken(token)]
-      );
-    }
     await pool.execute(
       `UPDATE rfq_email_deliveries
          SET status = ?, attempts = attempts + 1,
@@ -158,6 +179,8 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
     else summary.failed += 1;
     summary.messages.push({
       supplierId: delivery.supplierId,
+      supplierName: delivery.supplierName,
+      recipientEmail: delivery.recipientEmail,
       status: result.status,
       reason: result.reason || null,
       messageId: result.providerMessageId || null

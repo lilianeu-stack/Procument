@@ -16,6 +16,7 @@ test('App imports the combined dashboard it renders for multi-role users', () =>
 
 test('procurement workflow keeps only the request summary and Create RFQ action', () => {
   const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
+  const rfqEmail = source('../../backend/src/services/rfq-email.js');
   assert.match(workflow, /Create RFQ/);
   assert.match(workflow, /<RFQForm/);
   assert.match(workflow, /department=\{request\.department \|\| ''\}/);
@@ -26,6 +27,13 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.match(workflow, /Requested items/);
   assert.match(workflow, /Description/);
   assert.match(workflow, /Quantity/);
+  assert.match(workflow, /Shared RFQ supplier submission link/);
+  assert.match(workflow, /Share this single link with all invited suppliers/);
+  assert.match(workflow, /createRfqSharedLink/);
+  assert.match(workflow, /Copy link/);
+  assert.match(workflow, /emailDelivery\?\.responseLink/);
+  assert.match(rfqEmail, /summary\.responseLink = responseLink/);
+  assert.doesNotMatch(workflow, /Official purchase order link|createPurchaseOrderShareLink/);
   assert.doesNotMatch(workflow, /Unit cost|Total amount/);
 });
 
@@ -134,7 +142,7 @@ test('purchase order supplier action emails the saved signed PO directly', () =>
 
   assert.ok(app.includes('sendPurchaseOrderToSupplier: (id, form = {}) => mutate(`/purchase-orders/${id}/send-to-supplier`, form)'));
   assert.ok(pageContent.includes('sendPurchaseOrderToSupplier={actions.sendPurchaseOrderToSupplier}'));
-  assert.ok(!pageContent.includes('sendPurchaseOrderToSuppliers={'));
+  assert.ok(pageContent.includes('sendPurchaseOrderToSuppliers={actions.sendPurchaseOrderToSuppliers}'));
   assert.ok(purchaseOrders.includes('async function sendOfficialPurchaseOrder(order, payload = {})'));
   assert.ok(purchaseOrders.includes('await sendPurchaseOrderToSupplier(id, payload)'));
   assert.ok(purchaseOrders.includes('async function emailPurchaseOrder(order)'));
@@ -142,8 +150,9 @@ test('purchase order supplier action emails the saved signed PO directly', () =>
   assert.ok(purchaseOrders.includes('onClick={() => { void emailPurchaseOrder(detail); }}'));
   assert.ok(purchaseOrders.includes('Save & Send PO'));
 
-  // The RFQ/pricing-form invitation modal is no longer part of this action.
-  assert.ok(!purchaseOrders.includes('SupplierSelectionModal'));
+  // Link generation remains available for Procurement, while the direct PO
+  // send action uses the official Purchase Order email workflow.
+  assert.ok(purchaseOrders.includes('SupplierSelectionModal'));
   assert.ok(!purchaseOrders.includes('__sendToSuppliers'));
 });
 
@@ -159,6 +168,8 @@ test('purchase order delivery handoff records receiving details and assigned Sto
   assert.match(purchaseOrders, /Assigned Stock Keeper/);
   assert.match(purchaseOrders, /Procurement remarks/);
   assert.match(purchaseOrders, /itemCategories:/);
+  assert.match(purchaseOrders, /Purchase order handoff submitted/);
+  assert.doesNotMatch(purchaseOrders, /Official purchase order link|generatePurchaseOrderShareLink/);
 });
 
 test('supplier pricing request blocks a past submission deadline before sending', () => {
@@ -304,6 +315,21 @@ test('Send to Committee previews recipient content and stores one decision per l
   assert.match(app, /onResendCommitteeReview/);
   assert.match(app, /CommitteeReviewPage/);
   assert.doesNotMatch(app, /CommitteeDecisionPage/);
+});
+
+test('Committee RFQ workspace shows pending decisions and opens full quotation details', () => {
+  const rfqs = source('../src/pages/RfqsPage.jsx');
+  assert.match(rfqs, /const committeeOnly = assignedRoles\.includes\('committee'\)/);
+  assert.match(rfqs, /committeeOnly && <div className="mb-6">[\s\S]*<CommitteeReviewsPanel/);
+  assert.match(rfqs, /\{!committeeOnly && <>[\s\S]*<ReportToolbar/);
+  assert.match(rfqs, /reviews\.filter\(\(review\) => !review\.decisionSubmitted\)/);
+  assert.match(rfqs, /onClick=\{\(\) => \{ setSelectedReviewId\(review\.id\); setError\(''\); \}\}/);
+  for (const detail of [
+    'Requested items', 'Supplier quotations', 'Quoted item', 'Unit price', 'Line total',
+    'Procurement recommendation', 'Submit decision'
+  ]) assert.ok(rfqs.includes(detail), `Committee review details should include ${detail}`);
+  assert.match(rfqs, /checked=\{decision === 'Accept'\}/);
+  assert.match(rfqs, /checked=\{decision === 'Deny'\}/);
 });
 
 test('procurement overview groups every live metric into its business section', () => {
@@ -553,6 +579,8 @@ test('Requester register shows current status separately from supervisor routing
   assert.match(requests, /requesterStatusClass\(request\.status\)/);
   assert.doesNotMatch(requests, /HOD destination:/);
   assert.match(requests, /\{supervisorActionLabel\(request\)\}/);
+  assert.doesNotMatch(requests, />View items<\/ViewButton>/);
+  assert.match(requests, /return `Sent to \$\{destination\}`/);
 });
 
 test('Supervisor request register hides Priority and Procurement status columns', () => {
@@ -663,6 +691,13 @@ test('supplier page presents the public RFQ quotation form without internal pric
   assert.match(supplierPage, /Submit Quotation/);
   assert.match(supplierPage, /Quotation terms and conditions/);
   assert.match(supplierPage, /Delivery date and time/);
+  assert.doesNotMatch(supplierPage, /Open RFQ quotation form/);
+  assert.match(supplierPage, /View RFQ & Submit Quotation/);
+  assert.match(supplierPage, /select-supplier/);
+  assert.match(supplierPage, /Supplier name/);
+  assert.doesNotMatch(supplierPage, /<select|Select your supplier/);
+  assert.doesNotMatch(supplierPage, /Verify supplier email|request-code|verification code/i);
+  assert.match(supplierPage, /supplierToken/);
   assert.match(supplierPage, /type="datetime-local" min=\{nowInputValue\(\)\}/);
   assert.match(supplierPage, /toUtcDateTimeInputValue\(form\.deliveryDate\)/);
   assert.doesNotMatch(supplierPage, /Quotation validity|validityDays/);
@@ -729,24 +764,8 @@ test('forwarded request can send requested items to another user', () => {
   const api = source('../../backend/src/routes/api.js');
   const payments = source('../../backend/src/routes/payments.js');
 
-  assert.match(documentView, /const \[sendOpen, setSendOpen\] = useState\(false\)/);
-  assert.match(documentView, /function openSendModal\(\)/);
-  assert.match(documentView, /async function sendToFinance\(event\)/);
-  assert.match(documentView, /<Send size=\{14\} \/>Send to Finance/);
-  assert.match(documentView, /<Modal title="Send request to Finance"/);
-  assert.match(documentView, /portalApi\.sendReceivedRequestToFinance\(id, \{/);
-  // Procurement no longer enters an amount; Finance fixes it with the payment method.
-  assert.doesNotMatch(documentView, /financeAmount|Amount to pay/);
-  assert.match(documentView, /comments: financeComment\.trim\(\)/);
-  assert.match(documentView, /\{busy \? 'Sending…' : 'Send to Finance'\}/);
+  assert.doesNotMatch(documentView, /Send to Finance|sendToFinance|openSendModal|sendReceivedRequestToFinance|Comment to Finance/);
   assert.doesNotMatch(documentView, /Peticash|sendRequisitionEmail|SignatureUpload/);
-
-  const modalStart = documentView.indexOf('<Modal title="Send request to Finance"');
-  const modal = documentView.slice(modalStart, documentView.indexOf('</Modal>', modalStart));
-  const itemsAt = modal.indexOf('<Section title={`Requested items');
-  const commentAt = modal.indexOf('Comment to Finance (optional)');
-  assert.ok(itemsAt > -1 && commentAt > itemsAt,
-    'the comment must appear below the requested items table');
 
   assert.doesNotMatch(documentView, /Response links/);
   assert.match(app, /sendReceivedRequestToFinance: \(id, payload\) => post\(`\/procurement\/received-requests\/\$\{id\}\/send-to-finance`, payload\)/);
@@ -763,11 +782,8 @@ test('completed requests disable procurement processing and sending to Finance',
   assert.match(documentView, /import \{ normalizeStatus \} from '\.\.\/\.\.\/utils\/status\.js'/);
   assert.match(documentView, /const requestCompleted = \['Completed', 'Payment Completed'\]\.includes\(normalizeStatus\(request\?\.status\)\)/);
   assert.match(documentView, /function continueProcessing\(\) \{\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /function openSendModal\(\) \{\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /async function sendToFinance\(event\) \{\s*event\.preventDefault\(\);\s*if \(requestCompleted\) return;/);
-  assert.match(documentView, /disabled=\{busy \|\| requestCompleted\}[\s\S]*?<Send size=\{14\} \/>Send to Finance/);
   assert.match(documentView, /disabled=\{requestCompleted\}[\s\S]*?<FileCheck2 size=\{14\} \/>Continue Procurement Processing/);
-  assert.equal(documentView.split("title={requestCompleted ? 'This request is completed.' : undefined}").length - 1, 2);
+  assert.doesNotMatch(documentView, /Send to Finance|sendToFinance|openSendModal/);
 });
 
 test('procurement request details do not expose monetary values', () => {

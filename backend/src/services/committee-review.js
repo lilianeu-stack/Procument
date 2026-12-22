@@ -67,6 +67,11 @@ export async function buildCommitteeReport(rfqIds) {
   const [rfqs] = await pool.execute(
     `SELECT f.id, f.reference, f.issued_at AS issuedAt, f.due_date AS dueDate, f.message,
         r.id AS requisitionId, r.reference AS requisitionReference, r.title,
+        r.submitted_at AS submittedAt, r.created_at AS createdAt,
+        (SELECT COUNT(*) FROM requisitions rr
+          WHERE rr.requester_id = r.requester_id
+            AND rr.department_id <=> r.department_id
+            AND rr.id <= r.id) AS departmentSequence,
         d.name AS department
        FROM rfqs f
        JOIN requisitions r ON r.id = f.requisition_id
@@ -181,6 +186,12 @@ export async function buildCommitteeReport(rfqIds) {
       id: rfq.id,
       reference: rfq.reference,
       requisitionReference: rfq.requisitionReference,
+      requisitionDisplayReference: requisitionDisplayReference({
+        submittedAt: rfq.submittedAt,
+        createdAt: rfq.createdAt,
+        department: rfq.department,
+        departmentSequence: rfq.departmentSequence
+      }),
       title: rfq.title,
       department: rfq.department || null,
       issuedAt: rfq.issuedAt || null,
@@ -206,7 +217,7 @@ export async function buildCommitteeReport(rfqIds) {
 export function committeeReportText(section, settings = {}) {
   const lines = [
     `RFQ: ${section.reference}`,
-    `Requisition: ${section.requisitionReference}`,
+    `Requisition: ${section.requisitionDisplayReference || '—'}`,
     `Request: ${section.title}`,
     `Department: ${section.department || 'Not specified'}`,
     `Send date and time: ${readableDate(section.issuedAt, settings)}`,
@@ -265,6 +276,8 @@ function tableHead({ priced = true } = {}) {
 // "Supplier name (Company)" when the recommended supplier belongs to a company.
 // Counts, per RFQ, how many committee members received the review and how many
 // of them accepted Procurement's recommendation (latest decision per link).
+// A purchase order can be created only after at least 3 committee members
+// have voted YES (Accepted) on the recommendation.
 export async function committeeTally(executor, rfqId) {
   const [[tally]] = await executor.execute(
     `SELECT COUNT(*) AS total,
@@ -276,7 +289,13 @@ export async function committeeTally(executor, rfqId) {
   );
   const total = Number(tally?.total || 0);
   const accepted = Number(tally?.accepted || 0);
-  return { total, accepted, approved: total > 0 && accepted >= Math.ceil(total / 2) };
+  const minimumYes = 3;
+  return {
+    total,
+    accepted,
+    minimumYes,
+    approved: total >= minimumYes && accepted >= minimumYes
+  };
 }
 
 export function recommendationLabel(recommendation) {
@@ -312,7 +331,7 @@ export function committeeReviewEmailHtml({ recipientName, sections, links, recom
     return `<section style="margin-top:26px;border:1px solid #e2e8f0;border-radius:10px;padding:18px">
       <h2 style="margin:0 0 12px;font-size:16px;color:#123d3a">RFQ ${escapeHtml(section.reference)}</h2>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px">
-        <tr><td style="padding:3px 0;color:#64748b">Requisition</td><td style="padding:3px 0;font-weight:bold">${escapeHtml(section.requisitionReference || '—')}</td></tr>
+        <tr><td style="padding:3px 0;color:#64748b">Requisition</td><td style="padding:3px 0;font-weight:bold">${escapeHtml(section.requisitionDisplayReference || '—')}</td></tr>
         <tr><td style="padding:3px 0;color:#64748b">Request</td><td style="padding:3px 0;font-weight:bold">${escapeHtml(section.title || '—')}</td></tr>
         <tr><td style="padding:3px 0;color:#64748b">Department</td><td style="padding:3px 0;font-weight:bold">${escapeHtml(section.department || 'Not specified')}</td></tr>
         <tr><td style="padding:3px 0;color:#64748b">Send date and time</td><td style="padding:3px 0;font-weight:bold">${escapeHtml(readableDate(section.issuedAt, settings))}</td></tr>

@@ -21,7 +21,7 @@ function groupRequests(rows) {
     if (!groups.has(id)) {
       groups.set(id, {
         requestId: id,
-        reference: row.requisitionReference || row.reference,
+        reference: row.requisitionDisplayReference || '—',
         storeReference: row.reference,
         requester: row.requester,
         department: row.department,

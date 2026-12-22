@@ -119,6 +119,21 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   ], requesterCreateRules), true);
 });
 
+test('Payment approval permission opens only the Finance review workflow', () => {
+  const approval = [{ action: 'approve', subject: 'Payment', ownUserOnly: false }];
+  const financeQueueRules = permissionsForApiRequest('GET', '/payments/finance/requests');
+  const financeDetailRules = permissionsForApiRequest('GET', '/payments/finance/requests/14');
+  const decisionRules = permissionsForApiRequest('POST', '/payments/finance/requests/14/decision');
+  const forwardRules = permissionsForApiRequest('POST', '/payments/finance/requests/14/forward');
+  const pettyCashRules = permissionsForApiRequest('GET', '/payments/petty-cash/instructions');
+
+  assert.equal(hasApiPermission(approval, financeQueueRules), true);
+  assert.equal(hasApiPermission(approval, financeDetailRules), true);
+  assert.equal(hasApiPermission(approval, decisionRules), true);
+  assert.equal(hasApiPermission(approval, forwardRules), true);
+  assert.equal(hasApiPermission(approval, pettyCashRules), false);
+});
+
 test('Supervisor requisition API grants support the merged Requester workflow', () => {
   const createRules = permissionsForApiRequest('POST', '/portal/requester/requisitions');
   const readRules = permissionsForApiRequest('GET', '/portal/requester/requisitions/42');

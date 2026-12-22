@@ -11,6 +11,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { markNotificationsRead, messageNotificationCondition } from '../lib/notification-reads.js';
 import { PORTALS, portalForRole } from '../utils/roles.js';
 import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
+import { requisitionDisplayReference, REQUISITION_DISPLAY_SQL } from '../utils/requisition-display.js';
 
 const MESSAGE_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
@@ -32,7 +33,9 @@ const CONTACT_ROLES = {
   storekeeper: ['supervisor', 'storekeeper', 'approver'],
   approver: ['supervisor', 'storekeeper', 'finance', 'procurement', 'admin'],
   finance: ['admin', 'procurement', 'approver', 'petty_cash', 'supervisor'],
-  petty_cash: ['admin', 'finance']
+  petty_cash: ['admin', 'finance'],
+  // Procurement Committee members chat only with other committee members.
+  committee: ['committee']
 };
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -267,7 +270,7 @@ async function announcementRows(connection, user, search) {
        WHERE m.is_announcement = TRUE
          AND (m.sender_id = ? OR viewerReceipt.user_id IS NOT NULL)
          AND (? = '' OR m.body LIKE ? ESCAPE '\\\\' OR sender.name LIKE ? ESCAPE '\\\\')
-       ORDER BY m.created_at DESC, m.id DESC`,
+       ORDER BY m.created_at ASC, m.id ASC`,
     [user.id, user.id, user.id, search || '', search ? like(search) : '', search ? like(search) : '']
   );
   return rows;
@@ -417,7 +420,8 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
        sender.name AS senderName, sender.profile_photo AS senderPhoto, sender.role AS senderRole,
        m.recipient_id AS recipientId, recipient.name AS recipientName,
        recipient.profile_photo AS recipientPhoto,
-       m.requisition_id AS requisitionId, rr.reference AS requisitionReference,
+       m.requisition_id AS requisitionId, r.reference AS requisitionReference,
+       ${REQUISITION_DISPLAY_SQL},
        m.reference_type AS referenceType, m.reference_id AS referenceId, m.reference_label AS referenceLabel,
        m.is_announcement AS isAnnouncement,
        CASE WHEN m.sender_id = ? THEN TRUE ELSE COALESCE(viewerReceipt.is_read, FALSE) END AS isRead,
@@ -426,7 +430,7 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
        FROM messages m
        JOIN users sender ON sender.id = m.sender_id
        LEFT JOIN users recipient ON recipient.id = m.recipient_id
-       LEFT JOIN requisitions rr ON rr.id = m.requisition_id
+       LEFT JOIN requisitions r ON r.id = m.requisition_id
        LEFT JOIN message_recipients viewerReceipt
          ON viewerReceipt.message_id = m.id AND viewerReceipt.user_id = ?
        LEFT JOIN message_recipients recipientReceipt
@@ -460,6 +464,8 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
         recipientPhoto: row.recipientPhoto,
         requisitionId: row.requisitionId ? Number(row.requisitionId) : null,
         requisitionReference: row.requisitionReference || '',
+        requisitionDisplayReference: row.requisitionReference
+          ? requisitionDisplayReference(row) : null,
         referenceType: row.referenceType || '',
         referenceId: row.referenceId ? Number(row.referenceId) : null,
         referenceLabel: row.referenceLabel || '',
@@ -750,6 +756,31 @@ export async function createMessage(user, payload, connection = pool) {
     id: messageId,
     message: announcement ? 'Announcement sent to your Department.' : 'Message sent.'
   };
+}
+
+export async function deleteMessage(user, messageId) {
+  const id = parseId(messageId);
+  if (!id) throw httpError(400, 'Invalid message identifier.');
+  const [rows] = await pool.execute(
+    `SELECT id, sender_id AS senderId, recipient_id AS recipientId, is_announcement AS isAnnouncement
+       FROM messages WHERE id = ? LIMIT 1`,
+    [id]
+  );
+  const row = rows[0];
+  if (!row) throw httpError(404, 'Message not found.');
+  const isSender = Number(row.senderId) === Number(user.id);
+  const isAdmin = user.role === 'admin';
+  if (!isSender && !isAdmin) throw httpError(403, 'You can only delete your own messages.');
+  if (!isAdmin) {
+    if (row.isAnnouncement) {
+      await findAnnouncement(pool, user, id);
+    } else {
+      const otherId = isSender ? row.recipientId : row.senderId;
+      await findParticipant(user, otherId);
+    }
+  }
+  await pool.execute('DELETE FROM messages WHERE id = ?', [id]);
+  return { id, deleted: true };
 }
 
 export async function markMessageRead(connection, user, messageId) {

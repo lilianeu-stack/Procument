@@ -69,6 +69,15 @@ router.post('/', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+router.delete('/:id', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {
+  try {
+    const result = await deleteMessage(req.user, req.params.id);
+    return res.json(result);
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.patch('/:id/read', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {
   try {
     return await transaction(async (connection) => {

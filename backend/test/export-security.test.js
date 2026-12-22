@@ -66,7 +66,18 @@ test('export permissions match the pages each role can actually open', () => {
   assert.deepEqual([...roles.committeeMembers].sort(), ['admin', 'procurement']);
 });
 
-test('report downloads render genuine PDF and Excel formats only', async () => {
+test('emergency request exports require EmergencyPayment read access', () => {
+  const authorized = {
+    role: 'petty_cash',
+    permissions: [{ action: 'read', subject: 'EmergencyPayment', ownUserOnly: false }]
+  };
+  assert.equal(canExport(authorized, 'pettyCashEmergencyRequests'), true);
+  assert.equal(canExport({ role: 'petty_cash' }, 'pettyCashEmergencyRequests'), false);
+  assert.ok(availableExports().some(({ key }) => key === 'pettyCashEmergencyRequests'));
+});
+
+test('report downloads render genuine PDF, Excel and BOM/CRLF CSV formats', async () => {
+
   const report = {
     label: 'QA Register',
     filters: 'None',

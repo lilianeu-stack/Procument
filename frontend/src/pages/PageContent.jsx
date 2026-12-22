@@ -167,11 +167,15 @@ export default function PageContent({
       onCreate={actions.onCreateSupplier} onUpdate={actions.onUpdateSupplier} onDelete={actions.onDeleteSupplier}
     />;
   } else if (page === PROCUREMENT_COMMITTEE_PAGE) {
+    const canManageCommittee = (data.user?.role === 'admin' || data.user?.role === 'procurement');
     content = <ProcurementCommitteePage
       members={data.committeeMembers} search={data.search}
       onCreate={actions.onCreateCommitteeMember}
       onUpdate={actions.onUpdateCommitteeMember}
       onDelete={actions.onDeleteCommitteeMember}
+      canManage={canManageCommittee}
+      currentUserId={data.user?.id}
+      onMessage={(userId) => navigate('Messages', { userId: String(userId) })}
     />;
   } else if (page === 'RFQs') {
     content = <RfqsPage
@@ -206,6 +210,7 @@ export default function PageContent({
       onSendForApproval={actions.sendPurchaseOrderForApproval}
       onRevokeApproval={actions.revokePurchaseOrderApproval}
       sendPurchaseOrderToSupplier={actions.sendPurchaseOrderToSupplier}
+      sendPurchaseOrderToSuppliers={actions.sendPurchaseOrderToSuppliers}
       getPurchaseOrderStockKeepers={actions.getPurchaseOrderStockKeepers} />;
   } else if (page === 'Goods receipts') {
     content = <GoodsReceiptsPage

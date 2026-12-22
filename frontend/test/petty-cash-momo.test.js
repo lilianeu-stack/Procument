@@ -24,9 +24,20 @@ test('changing MoMo selection clears previous values and submits only the active
 test('phone numbers are format-checked and saved identification appears in payment records', () => {
   assert.ok(workspace.includes('function validMomoPhoneNumber(value)'));
   assert.ok(workspace.includes('!validMomoPhoneNumber(momoIdentificationValue.trim())'));
-  assert.ok(workspace.includes('Payment was recorded successfully.'));
+  assert.ok(workspace.includes('Payment recorded as pending.'));
   assert.ok(workspace.includes('text-center text-xs font-semibold text-black'));
   assert.ok(workspace.includes('<ErrorState message={error} />'));
   assert.ok(workspace.includes('item.momoIdentificationValue'));
   assert.ok(workspace.includes('payment.momoIdentificationValue'));
+});
+
+test('emergency request form requires a payment method and requests details only for MoMo options', () => {
+  assert.ok(workspace.includes('>Payment method\n'));
+  assert.ok(workspace.includes('<option value="PHONE_NUMBER">Phone number</option>'));
+  assert.ok(workspace.includes('<option value="IN_HAND">In hand</option>'));
+  assert.ok(workspace.includes('<option value="MOMO_CODE">MoMo code</option>'));
+  assert.ok(workspace.includes("emergencyForm.paymentMethodChoice === 'PHONE_NUMBER' && <label"));
+  assert.ok(workspace.includes("emergencyForm.paymentMethodChoice === 'MOMO_CODE' && <label"));
+  assert.ok(workspace.includes('paymentMethodChoice === \'IN_HAND\' ? \'In hand\' : \'MoMo\''));
+  assert.ok(workspace.includes('momoIdentificationValue: paymentMethodChoice === \'IN_HAND\' ? null : paymentDetails'));
 });
