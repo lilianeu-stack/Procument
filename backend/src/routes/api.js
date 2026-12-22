@@ -116,11 +116,18 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (role === 'committee') return [SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications];
-  if (role === 'finance') return [
-    SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
-    SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
-  ];
+  if (role === 'committee') {
+    return [
+      SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages,
+      SIDEBAR_PAGES.notifications
+    ];
+  }
+  if (role === 'finance') {
+    return [
+      SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
+      SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
+    ];
+  }
   if (role === 'approver') return [
     SIDEBAR_PAGES.hodDepartmentRequests, SIDEBAR_PAGES.financePayments,
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
