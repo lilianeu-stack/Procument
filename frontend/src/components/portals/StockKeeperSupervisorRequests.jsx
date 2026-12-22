@@ -42,7 +42,7 @@ function groupRequests(rows) {
     if (!groups.has(id)) {
       groups.set(id, {
         requestId: id,
-        reference: row.requisitionReference || row.reference,
+        reference: row.requisitionDisplayReference || '—',
         storeReference: row.reference,
         requester: row.requester,
         department: row.department,
@@ -412,7 +412,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       </PageCard>
     </>}
 
-    {detail && <Modal title={`Request history · ${detail.request?.requisitionReference || 'Request'}`} size="xl" onClose={() => setDetail(null)}>
+    {detail && <Modal title={`Request history · ${detail.request?.requisitionDisplayReference || 'Request'}`} size="xl" onClose={() => setDetail(null)}>
       {detailLoading && <LoadingState label="Loading request history…" />}
       {!detailLoading && <div className="space-y-4 text-xs text-black">
         <div className="grid gap-2 sm:grid-cols-3">

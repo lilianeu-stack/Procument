@@ -175,6 +175,22 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-petty-cash-permissions-v1')"
       );
     }
+    const [[pettyCashEmergencyPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-petty-cash-emergency-payments-v1'"
+    );
+    if (!pettyCashEmergencyPermissionSeed) {
+      for (const actionSlug of ['read_emergency_payments', 'manage_emergency_payments']) {
+        await connection.execute(
+          `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+           SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+           WHERE r.slug = 'petty_cash'`,
+          [actionSlug]
+        );
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-petty-cash-emergency-payments-v1')"
+      );
+    }
     const [[featureAccessSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-feature-access-v1'"
     );

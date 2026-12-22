@@ -3,7 +3,7 @@ import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { allowRoles } from '../middleware/auth.js';
-import { buildPurchaseOrderEmail, buildSupplierPricingEmail, sendEmail } from '../services/email.js';
+import { buildPurchaseOrderEmail, buildSupplierPricingEmail, sendEmail, supplierPricingLink } from '../services/email.js';
 import { fetchRecord, renderRecordPdf } from '../services/exports.js';
 import { getSettings } from '../services/settings.js';
 import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-config.js';
@@ -654,6 +654,7 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
     }
     const message = boundedText(req.body.message, 1000, 'Message');
     const submissionDeadline = parseDate(req.body.submissionDeadline);
+    const forceRegenerate = req.body.forceRegenerate === true;
 
     connection = await pool.getConnection();
     await connection.beginTransaction();
@@ -669,19 +670,21 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
       [purchaseOrderId]
     );
     if (!order) throw httpError(404, 'Purchase order not found.');
-    if (order.status !== 'Pending approval') {
-      throw httpError(409, 'Only a Purchase Order pending internal approval can request Supplier pricing.');
-    }
+    // A shareable supplier link is evaluated from the purchase order items, so
+    // it can be generated after the official PO has been sent/received too.
+    // Only an awarded pricing round is locked.
     if (order.pricingStatus === 'Awarded') {
       throw httpError(409, 'Supplier pricing has already been awarded for this Purchase Order.');
     }
-    const [[pendingApproval]] = await connection.execute(
-      `SELECT id FROM purchase_order_approval_requests
-        WHERE purchase_order_id = ? AND status = 'Pending' LIMIT 1`,
-      [purchaseOrderId]
-    );
-    if (pendingApproval) {
-      throw httpError(409, 'Revoke the pending internal approval request before asking Suppliers to quote.');
+    if (order.status === 'Pending approval') {
+      const [[pendingApproval]] = await connection.execute(
+        `SELECT id FROM purchase_order_approval_requests
+          WHERE purchase_order_id = ? AND status = 'Pending' LIMIT 1`,
+        [purchaseOrderId]
+      );
+      if (pendingApproval) {
+        throw httpError(409, 'Revoke the pending internal approval request before asking Suppliers to quote.');
+      }
     }
 
     const suppliers = [];
@@ -696,10 +699,10 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
         invalid.push({ supplierId, name: `Supplier #${supplierId}`, email: '', reason: 'Supplier not found.' });
       } else if (supplier.status !== 'Active') {
         invalid.push({ supplierId, name: supplier.name, email: supplier.email || '', reason: 'Supplier is not active.' });
-      } else if (!validEmail(email)) {
-        invalid.push({ supplierId, name: supplier.name, email: supplier.email || '', reason: 'No valid registered email address.' });
       } else {
-        suppliers.push({ ...supplier, email });
+        // Suppliers without a registered email can still receive a shareable
+        // pricing link (manual sharing). Email is sent only when available.
+        suppliers.push({ ...supplier, email: validEmail(email) ? email : '', linkOnly: !validEmail(email) });
       }
     }
     if (invalid.length) {
@@ -708,7 +711,7 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
 
     const placeholders = supplierIds.map(() => '?').join(',');
     const [duplicates] = await connection.execute(
-      `SELECT s.name, s.email
+      `SELECT res.id, s.name, s.email
          FROM purchase_order_pricing_responses res
          JOIN purchase_order_pricing_requests req ON req.id = res.request_id
          JOIN suppliers s ON s.id = res.supplier_id
@@ -717,8 +720,19 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
           AND res.supplier_id IN (${placeholders})`,
       [purchaseOrderId, ...ACTIVE_RESPONSE_STATUSES, ...supplierIds]
     );
-    if (duplicates.length) {
-      throw httpError(409, `An active pricing link already exists for: ${duplicates.map((row) => `${row.name} (${row.email || 'no registered email'})`).join(', ')}.`);
+    if (duplicates.length && !forceRegenerate) {
+      throw httpError(409, `An active pricing link already exists for: ${duplicates.map((row) => `${row.name} (${row.email || 'no registered email'})`).join(', ')}. Use regenerate to create a new link.`);
+    }
+    if (duplicates.length && forceRegenerate) {
+      const dupIds = duplicates.map((row) => Number(row.id)).filter((n) => Number.isInteger(n) && n > 0);
+      if (dupIds.length) {
+        await connection.execute(
+          `UPDATE purchase_order_pricing_responses
+              SET status = 'Revoked', revoked_at = UTC_TIMESTAMP()
+            WHERE id IN (${dupIds.map(() => '?').join(',')}) AND status IN (${ACTIVE_RESPONSE_STATUSES.map(() => '?').join(',')})`,
+          [...dupIds, ...ACTIVE_RESPONSE_STATUSES]
+        );
+      }
     }
 
     const [poItems] = await connection.execute(
@@ -751,9 +765,10 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
            (request_id, purchase_order_id, supplier_id, supplier_name, supplier_email,
             supplier_contact, supplier_address, token_hash, status, email_status,
             expires_at, currency)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'Pending', ?, 'RWF')`,
-        [requestId, purchaseOrderId, supplier.id, supplier.name, supplier.email,
-          supplier.contact_name || null, supplier.address || null, tokenHash, expiresAt]
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, 'RWF')`,
+        [requestId, purchaseOrderId, supplier.id, supplier.name, supplier.email || '',
+          supplier.contact_name || null, supplier.address || null, tokenHash,
+          supplier.linkOnly ? 'No email' : 'Pending', expiresAt]
       );
       const responseId = Number(responseResult.insertId);
       for (const [index, item] of poItems.entries()) {
@@ -793,9 +808,43 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
     connection = null;
 
     const deliveries = [];
-    const summary = { total: pendingDeliveries.length, accepted: 0, failed: 0, skipped: 0 };
+    const summary = { total: pendingDeliveries.length, accepted: 0, failed: 0, skipped: 0, linkOnly: 0 };
     for (const delivery of pendingDeliveries) {
       liveTokens.set(String(delivery.id), delivery.token);
+      const responseLink = supplierPricingLink(delivery.token);
+
+      // No registered email: create the link but don't attempt email delivery.
+      // Procurement can copy/share this link manually.
+      if (delivery.supplier.linkOnly || !validEmail(delivery.supplier.email)) {
+        summary.linkOnly += 1;
+        await pool.execute(
+          `UPDATE purchase_order_pricing_responses
+              SET email_status = ?, email_error = ?
+            WHERE id = ?`,
+          ['No email', 'No registered supplier email; share the link manually.', delivery.id]
+        );
+        await writeAudit(
+          pool, req.user.id, 'pricing_request_link_generated',
+          'supplier_pricing_response', delivery.id,
+          {
+            requestId, reference, supplierId: delivery.supplier.id,
+            supplierName: delivery.supplier.name, recipientEmail: delivery.supplier.email || null,
+            delivery: 'manual_link'
+          }
+        );
+        deliveries.push({
+          id: delivery.id,
+          supplierId: delivery.supplier.id,
+          supplierName: delivery.supplier.name,
+          recipientEmail: delivery.supplier.email || '',
+          emailStatus: 'No email',
+          status: 'Link ready',
+          responseLink,
+          errorDetails: 'No registered email. Copy and share this link with the supplier.'
+        });
+        continue;
+      }
+
       const email = buildSupplierPricingEmail({
         supplierName: delivery.supplier.name,
         recipientEmail: delivery.supplier.email,
@@ -846,6 +895,7 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
         recipientEmail: delivery.supplier.email,
         emailStatus: result.status,
         status: result.ok ? 'Invited' : 'Email failed',
+        responseLink,
         errorDetails: result.error || null
       });
     }
@@ -854,9 +904,12 @@ protectedRouter.post('/purchase-orders/:id/send-to-suppliers', allowRoles(...pro
     if (summary.skipped) {
       summary.missing = config.missing;
     }
-    const messageSuffix = summary.skipped
-      ? ` The request was saved, but email was NOT delivered. Missing environment variable(s): ${config.missing.join(', ')}.`
-      : ` ${summary.accepted} email(s) accepted by the provider; ${summary.failed} failed.`;
+    const parts = [];
+    if (summary.accepted) parts.push(`${summary.accepted} email(s) accepted by the provider`);
+    if (summary.failed) parts.push(`${summary.failed} failed`);
+    if (summary.skipped) parts.push(`email not configured (missing: ${config.missing.join(', ')})`);
+    if (summary.linkOnly) parts.push(`${summary.linkOnly} supplier(s) have no email — share the link manually`);
+    const messageSuffix = parts.length ? ` ${parts.join('; ')}.` : ' Request saved.';
     return res.status(201).json({
       requestId,
       reference,

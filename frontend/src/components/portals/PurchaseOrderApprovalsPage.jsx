@@ -74,7 +74,7 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
   }
 
   const filtered = approvals.filter((item) =>
-    `${item.poReference} ${item.supplier || ''} ${item.senderName || ''} ${item.requisitionReference || ''} ${item.status}`
+    `${item.poReference} ${item.supplier || ''} ${item.senderName || ''} ${item.requisitionDisplayReference || ''} ${item.status}`
       .toLowerCase().includes(search.trim().toLowerCase())
   );
 
@@ -162,7 +162,7 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
             <tbody className="divide-y divide-subtle">{filtered.map((item) => <tr key={item.id}>
               <td className="px-3 py-3 font-bold">{item.poReference}</td>
               <td className="px-3 py-3">{item.supplier || '—'}</td>
-              <td className="px-3 py-3">{item.requisitionReference || '—'}</td>
+              <td className="px-3 py-3">{item.requisitionDisplayReference || '—'}</td>
               <td className="px-3 py-3">{item.senderName}</td>
               <td className="px-3 py-3 whitespace-nowrap">{dateTimeLabel(item.sentAt)}</td>
               <td className="px-3 py-3 whitespace-nowrap">{item.deliveryDate ? dateLabel(item.deliveryDate) : '—'}</td>

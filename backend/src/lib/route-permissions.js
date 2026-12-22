@@ -82,6 +82,20 @@ export function permissionsForApiRequest(method, requestPath) {
     return [actionForMethod(verb, has('Message', 'own'), permission('create', 'Message', 'own'))];
   }
 
+  if (path === '/payments/finance/summary' || path === '/payments/finance/requests'
+    || /^\/payments\/finance\/requests\/\d+$/.test(path)
+    || /^\/payments\/finance\/requests\/\d+\/source-documents\/\d+$/.test(path)) {
+    return [has('Payment'), permission('approve', 'Payment')];
+  }
+  if (/^\/payments\/finance\/requests\/\d+\/decision$/.test(path)) {
+    return [permission('approve', 'Payment'), manage('Payment')];
+  }
+  if (/^\/payments\/finance\/requests\/\d+\/(payment-method|forward)$/.test(path)) {
+    return [permission('approve', 'Payment'), manage('Payment')];
+  }
+  if (isPath(path, '/payments/petty-cash/emergency-requests')) {
+    return [actionForMethod(verb, has('EmergencyPayment'), manage('EmergencyPayment'))];
+  }
   if (isPath(path, '/payments')) {
     return [actionForMethod(verb, has('Payment'), manage('Payment')), review('Requisition')];
   }

@@ -7,7 +7,8 @@ import { findSentToken } from '../services/google-email.js';
 import { markRfqLinkOpened } from '../services/rfq-email.js';
 import { validateBusinessDateTime } from '../utils/dates.js';
 import { normalizeEmail, validEmail } from '../utils/email-config.js';
-import { extractRfqIdentity, hashRfqToken, parseRfqToken } from '../utils/rfq-link.js';
+import { createRfqToken, extractRfqIdentity, hashRfqToken, parseRfqToken } from '../utils/rfq-link.js';
+import { extractRfqSharedId, hashRfqSharedToken, parseRfqSharedToken } from '../utils/rfq-shared-link.js';
 import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
 
 const router = Router();
@@ -35,6 +36,10 @@ function daysFromToday(dateTime) {
   return days < 0 ? 0 : Math.max(1, days);
 }
 const OPEN_STATUSES = ['Sent', 'Evaluating'];
+
+function normalizeSupplierName(value) {
+  return String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
 
 async function recoverLegacyRfqToken(token) {
   const identity = extractRfqIdentity(token);
@@ -118,6 +123,145 @@ async function invitedRfq(token) {
   if (!OPEN_STATUSES.includes(rfq.status)) return { error: 410, message: 'This RFQ is closed and no longer accepts quotations.' };
   return { rfq, identity };
 }
+
+async function sharedRfq(token) {
+  const rfqId = parseRfqSharedToken(token) || extractRfqSharedId(token);
+  if (!rfqId) return { error: 404, message: 'This shared RFQ link is invalid or has expired.' };
+  const [[link]] = await pool.execute(
+    `SELECT rfq_id AS rfqId, revoked_at AS revokedAt,
+        (expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()) AS expired
+       FROM rfq_shared_link_tokens WHERE token_hash = ? LIMIT 1`,
+    [hashRfqSharedToken(token)]
+  );
+  if (!link || Number(link.rfqId) !== rfqId) {
+    return { error: 404, message: 'This shared RFQ link is invalid or has expired.' };
+  }
+  if (link.revokedAt || Number(link.expired)) {
+    return { error: 410, message: 'This shared RFQ link has expired. Contact Procurement for a replacement link.' };
+  }
+  const [[rfq]] = await pool.execute(
+    'SELECT id, reference, status FROM rfqs WHERE id = ? LIMIT 1',
+    [rfqId]
+  );
+  if (!rfq) return { error: 404, message: 'This shared RFQ link is invalid or has expired.' };
+  if (!OPEN_STATUSES.includes(rfq.status)) {
+    return { error: 410, message: 'This RFQ is closed and no longer accepts quotations.' };
+  }
+  return { rfq };
+}
+
+router.get('/supplier/rfq/shared/:token', async (req, res, next) => {
+  try {
+    const result = await sharedRfq(req.params.token);
+    if (result.error) return res.status(result.error).json({ message: result.message });
+    const [[rfq]] = await pool.execute(
+      `SELECT f.id, f.reference, f.created_at AS createdAt, f.due_date AS dueDate, f.status,
+          f.instructions, f.terms, f.message, f.sender_name AS senderName,
+          f.sender_signature AS senderSignature, r.id AS requisitionId,
+          r.reference AS requisitionReference, r.title, ${REQUISITION_DISPLAY_SQL},
+          r.priority, r.required_by AS requiredBy
+         FROM rfqs f JOIN requisitions r ON r.id = f.requisition_id
+        WHERE f.id = ?`,
+      [result.rfq.id]
+    );
+    const [items] = await pool.execute(
+      `SELECT id AS requisitionItemId, item_name AS itemName, description, quantity, unit
+         FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+      [rfq.requisitionId]
+    );
+    return res.json({
+      rfq: {
+        ...rfq,
+        supplierDisplayReference: supplierRequisitionDisplayReference(rfq),
+        supplier: null,
+        items: items.map((item) => ({
+          ...item,
+          requisitionItemId: Number(item.requisitionItemId),
+          quantity: Number(item.quantity) || 0
+        })),
+        quotation: null
+      }
+    });
+  } catch (error) { return next(error); }
+});
+
+router.post('/supplier/rfq/shared/:token/select-supplier', async (req, res, next) => {
+  try {
+    const result = await sharedRfq(req.params.token);
+    if (result.error) return res.status(result.error).json({ message: result.message });
+    const supplierName = String(req.body?.supplierName || '').trim();
+    const company = String(req.body?.company || '').trim();
+    if (!supplierName || supplierName.length > 180) {
+      return res.status(400).json({ message: 'Enter your supplier name.' });
+    }
+    if (company.length > 180) {
+      return res.status(400).json({ message: 'Company name must be 180 characters or fewer.' });
+    }
+
+    const connection = await pool.getConnection();
+    let supplierId;
+    try {
+      await connection.beginTransaction();
+      const [invitations] = await connection.execute(
+        `SELECT s.id, s.name, s.company
+           FROM rfq_suppliers fs JOIN suppliers s ON s.id = fs.supplier_id
+          WHERE fs.rfq_id = ? FOR UPDATE`,
+        [result.rfq.id]
+      );
+      const normalizedName = normalizeSupplierName(supplierName);
+      const matches = invitations.filter((supplier) => (
+        normalizeSupplierName(supplier.name) === normalizedName ||
+        normalizeSupplierName(supplier.company) === normalizedName
+      ));
+      if (matches.length > 1) {
+        await connection.rollback();
+        return res.status(409).json({ message: 'That supplier name is ambiguous. Contact Procurement for help.' });
+      }
+
+      if (matches.length === 1) {
+        supplierId = Number(matches[0].id);
+      } else {
+        const [existingSuppliers] = await connection.execute(
+          'SELECT id, name, company FROM suppliers WHERE name = ? FOR UPDATE',
+          [supplierName]
+        );
+        const normalizedCompany = normalizeSupplierName(company);
+        const existing = existingSuppliers.filter((supplier) => (
+          normalizeSupplierName(supplier.name) === normalizedName &&
+          (!normalizedCompany || normalizeSupplierName(supplier.company) === normalizedCompany)
+        ));
+        if (existing.length === 1) {
+          supplierId = Number(existing[0].id);
+        } else {
+          const [created] = await connection.execute(
+            'INSERT INTO suppliers (name, company) VALUES (?, ?)',
+            [supplierName, company || null]
+          );
+          supplierId = Number(created.insertId);
+        }
+      }
+
+      await connection.execute(
+        'INSERT IGNORE INTO rfq_suppliers (rfq_id, supplier_id) VALUES (?, ?)',
+        [result.rfq.id, supplierId]
+      );
+      const supplierToken = createRfqToken(result.rfq.id, supplierId);
+      await connection.execute(
+        `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id, expires_at)
+         SELECT ?, id, ?, due_date FROM rfqs WHERE id = ?
+         ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), revoked_at = NULL`,
+        [hashRfqToken(supplierToken), supplierId, result.rfq.id]
+      );
+      await connection.commit();
+      return res.json({ supplierToken });
+    } catch (error) {
+      await connection.rollback();
+      return next(error);
+    } finally {
+      connection.release();
+    }
+  } catch (error) { return next(error); }
+});
 
 // Public but token-gated: a Supplier never authenticates as a system user and
 // can only ever see the RFQ identified by their own signed link.

@@ -16,12 +16,12 @@ test('suppliers carry the company they work for', () => {
   assert.match(db, /column: 'company', ddl: 'ALTER TABLE suppliers ADD COLUMN company VARCHAR\(180\) NULL AFTER name'/);
 });
 
-test('the quotation form shows the company from the supplier record and sends it with the quotation', () => {
+test('the quotation form accepts a company name and sends it with the quotation', () => {
   const form = read('../src/components/portals/SupplierRfqPage.jsx');
   const supplier = read('../../backend/src/routes/supplier.js');
   const rfqs = read('../src/pages/RfqsPage.jsx');
-  assert.ok(!form.includes('<label className="block text-xs font-bold">Company'));
-  assert.match(form, /text-2xl font-extrabold text-emerald-700">\{rfq\.supplier\.company\}/);
+  assert.match(form, /Company name\s*<input maxLength=\{180\} value=\{form\.company\}/);
+  assert.match(form, /JSON\.stringify\(\{ supplierName: form\.supplierName\.trim\(\), company: form\.company\.trim\(\) \}\)/);
 
   assert.match(form, /company: quotation\?\.company \|\| response\.rfq\.supplier\?\.company \|\| ''/);
   assert.match(form, /company: form\.company\.trim\(\)/);

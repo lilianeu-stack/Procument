@@ -17,13 +17,18 @@ export const PORTALS = {
   SUPPLIER_PRICING: 'supplier-pricing',
   // Token-gated Purchase Order review page. A decision requires the intended
   // registered account to sign in.
-  PURCHASE_ORDER_APPROVAL: 'po-approval'
+  PURCHASE_ORDER_APPROVAL: 'po-approval',
+  EMERGENCY_PAYMENT_APPROVAL: 'emergency-payment-approval',
+  // Signed public form where the named recipient confirms or disputes a Petty
+  // Cash disbursement and records a mandatory comment.
+  PETTY_CASH_PAYMENT_CONFIRMATION: 'petty-cash-payment-confirmation'
 };
 
 export const SUPPLIER_PAGES = ['RFQ'];
 export const RESPONSE_PAGES = ['Response'];
 export const COMMITTEE_REVIEW_PAGES = ['Review'];
 export const SUPPLIER_PRICING_PAGES = ['Quote'];
+export const PETTY_CASH_PAYMENT_CONFIRMATION_PAGES = ['Payment Confirmation'];
 // One canonical personal Profile route is shared by every authenticated portal.
 export const PROFILE_PAGE = 'Profile';
 export const ACCESS_CONTROL_PAGE = 'Access Control';
@@ -112,6 +117,7 @@ export const HOD_PAGES = [
 export const PETTY_CASH_PAGES = [
   'Petty Cash Dashboard',
   'Instructions',
+  'Emergency Requests',
   'Payment Records',
   'Ledger',
   'Reports',
@@ -215,7 +221,7 @@ const restrictedPages = {
   [PROCUREMENT_PROCESSING_PAGE]: ['admin', 'procurement'],
   'Email Inbox': ['admin', 'procurement'],
   Messages: ['admin', 'procurement'],
-  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement'],
+  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'committee', 'finance'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
   [ACCESS_CONTROL_PAGE]: ['admin'],
@@ -272,6 +278,8 @@ export function defaultPageForPortal(portal) {
   if (portal === PORTALS.COMMITTEE_REVIEW) return 'Review';
   if (portal === PORTALS.SUPPLIER_PRICING) return 'Quote';
   if (portal === PORTALS.PURCHASE_ORDER_APPROVAL) return 'Approval';
+  if (portal === PORTALS.EMERGENCY_PAYMENT_APPROVAL) return 'Emergency Approval';
+  if (portal === PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION) return 'Payment Confirmation';
   return null;
 }
 
@@ -282,6 +290,9 @@ export function defaultPageForRole(role) {
 
 // The public pricing link is authorized by its token, never by a staff role.
 const SUPPLIER_PRICING_PAGE_NAMES = new Set(SUPPLIER_PRICING_PAGES.flatMap((page) => [page, page.toLowerCase()]));
+const PETTY_CASH_PAYMENT_CONFIRMATION_PAGE_NAMES = new Set(
+  PETTY_CASH_PAYMENT_CONFIRMATION_PAGES.flatMap((page) => [page, page.toLowerCase()])
+);
 
 // Pages below belong to another role's portal. The Administrator shell may
 // still own shared pages such as Messages and Notifications, which are also
@@ -342,6 +353,7 @@ const PAGE_PERMISSIONS = {
 
   'Petty Cash Dashboard': [['read', 'Payment']],
   Instructions: [['read', 'Payment']],
+  'Emergency Requests': [['read', 'EmergencyPayment'], ['manage', 'EmergencyPayment']],
   'Payment Records': [['read', 'Payment']],
   Ledger: [['read', 'Payment']],
   Dashboard: [['read', 'Inventory']]
@@ -380,8 +392,16 @@ export function rolesForUser(user) {
   return [...new Set(assigned.length ? assigned : [user.role].filter(Boolean))];
 }
 
+export function hasPaymentApprovalPermission(user) {
+  return Array.isArray(user?.permissions) && user.permissions.some((permission) =>
+    permission.action === 'approve' && permission.subject === 'Payment' && !permission.ownUserOnly
+  );
+}
+
 export function portalsForUser(user) {
-  return [...new Set(rolesForUser(user).map(portalForRole).filter(Boolean))];
+  const portals = rolesForUser(user).map(portalForRole).filter(Boolean);
+  if (hasPaymentApprovalPermission(user)) portals.push(PORTALS.FINANCE);
+  return [...new Set(portals)];
 }
 
 export function portalForPage(user, page, currentPortal = null) {
@@ -424,7 +444,7 @@ export function portalForPage(user, page, currentPortal = null) {
 
 function actionIsAllowed(granted, requested) {
   if (granted === 'manage' || granted === requested) return true;
-  return requested === 'read' && granted === 'review';
+  return requested === 'read' && ['review', 'approve'].includes(granted);
 }
 
 function hasPagePermission(user, requirements) {
@@ -464,9 +484,8 @@ export function canAccessPage(roleOrUser, page) {
       || target === 'Approval') return false;
     // A page belongs to the workspace of the roles assigned to this user. The
     // effective permissions then decide whether the page's feature is usable.
-    // Permissions never add pages from an unrelated portal: for example,
-    // "Read Inventory" lets a Reviewer open the Stock Overview page their role
-    // owns, but it must not surface Stock Keeper or Procurement inventory pages.
+    // The explicit Payment approval permission also grants Committee users the
+    // Finance dashboard and payment-request queue.
     const roleGranted = assignedRoles.some((assignedRole) => {
       const portal = portalForRole(assignedRole);
       if (assignedRole === 'admin') {
@@ -474,7 +493,12 @@ export function canAccessPage(roleOrUser, page) {
           && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
-      if (assignedRole === 'committee') return ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE].includes(target);
+      if (assignedRole === 'committee') {
+        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
+        const paymentApprovalPages = hasPaymentApprovalPermission(user)
+          && ['Finance Dashboard', 'Payment Requests'].includes(target);
+        return committeePages.includes(target) || paymentApprovalPages;
+      }
       if (assignedRole === 'auditor') return ADMIN_WORKSPACE_PAGES.has(target);
       if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
       if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
@@ -496,6 +520,13 @@ export function canAccessPage(roleOrUser, page) {
   // staff shell; the signed token is the only credential for that portal.
   if (SUPPLIER_PRICING_PAGE_NAMES.has(target)) return false;
   if (role === PORTALS.PURCHASE_ORDER_APPROVAL) return ['Approval'].includes(target);
+  if (role === PORTALS.EMERGENCY_PAYMENT_APPROVAL) return ['Emergency Approval'].includes(target);
+  if (role === PORTALS.PETTY_CASH_PAYMENT_CONFIRMATION) {
+    return PETTY_CASH_PAYMENT_CONFIRMATION_PAGE_NAMES.has(target);
+  }
+  // The confirmation form is authorized by its signed token, never by a staff
+  // session. No back-office role may open it through the dashboard shell.
+  if (PETTY_CASH_PAYMENT_CONFIRMATION_PAGE_NAMES.has(target)) return false;
 
   const portal = portalForRole(role);
   // Every authenticated staff account owns the same personal Profile page,
@@ -583,7 +614,7 @@ export function defaultPageForUser(user) {
       : role === 'procurement'
         ? [...PROCUREMENT_PAGES]
 
-        : role === 'committee' ? ['RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
+        : role === 'committee' ? [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
           : role === 'auditor' ? ['Audit logs', PROFILE_PAGE]
             : portalForRole(role) === PORTALS.SUPERVISOR ? SUPERVISOR_PAGES
               : portalForRole(role) === PORTALS.REQUESTER ? REQUESTER_PAGES

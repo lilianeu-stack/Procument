@@ -62,6 +62,7 @@ const EXPORT_DEFINITIONS = {
   requisitions: {
     label: 'Purchase Requisitions',
     role: ['admin'],
+    requisitionColumn: 'Reference',
     dateFields: { created: 'r.created_at', submitted: 'r.submitted_at', approved: 'r.supervisor_decision_at', forwarded: 'r.forwarded_at', required: 'r.required_by' },
     defaultField: 'submitted',
     textFilters: [
@@ -77,7 +78,8 @@ const EXPORT_DEFINITIONS = {
       status: 'r.status', submitted: 'COALESCE(r.submitted_at, r.created_at)'
     },
     sql: `
-      SELECT r.reference AS Reference, r.title AS Title, COALESCE(u.name, '—') AS Requester,
+      SELECT r.id AS requisitionId, r.reference AS Reference, ${REQUISITION_DISPLAY_SQL},
+        r.title AS Title, COALESCE(u.name, '—') AS Requester,
         COALESCE(d.name, '—') AS Department, r.status AS Status, r.priority AS Priority,
         COALESCE(r.required_by, '—') AS 'Required by',
         COALESCE(r.submitted_at, '—') AS 'Submitted at',
@@ -93,6 +95,7 @@ const EXPORT_DEFINITIONS = {
   receivedRequests: {
     label: 'Requests Received from Departments',
     role: 'procurement',
+    requisitionColumn: 'Reference',
     dateFields: {
       forwarded: 'COALESCE(r.forwarded_at, r.hod_decision_at)', submitted: 'r.submitted_at', created: 'r.created_at',
       approved: 'r.supervisor_decision_at', required: 'r.required_by'
@@ -117,7 +120,8 @@ const EXPORT_DEFINITIONS = {
       }
     ],
     sql: `
-      SELECT r.reference AS Reference, r.title AS Title,
+      SELECT r.id AS requisitionId, r.reference AS Reference, ${REQUISITION_DISPLAY_SQL},
+        r.title AS Title,
         COALESCE(d.name, '—') AS Department, u.name AS Requester,
         su.name AS 'Supervisor', COALESCE(fwd.name, routeHod.name) AS 'Forwarded by',
         r.status AS Status, COALESCE(r.submitted_at, '—') AS 'Submitted at',
@@ -136,6 +140,7 @@ const EXPORT_DEFINITIONS = {
   rfqs: {
     label: 'Requests for Quotation',
     role: 'procurement',
+    requisitionColumn: 'Requisition',
     dateFields: { issued: 'f.issued_at', due: 'f.due_date', closed: 'f.closed_at', created: 'f.created_at' },
     defaultField: 'issued',
     sortable: { reference: 'f.reference', issued: 'COALESCE(f.issued_at, f.created_at)', due: 'f.due_date', status: 'f.status' },
@@ -156,7 +161,8 @@ const EXPORT_DEFINITIONS = {
       }
     },
     sql: `
-      SELECT f.reference AS Reference, r.reference AS Requisition, f.status AS Status,
+      SELECT f.reference AS Reference, r.id AS requisitionId,
+        r.reference AS Requisition, ${REQUISITION_DISPLAY_SQL}, f.status AS Status,
         COALESCE(f.issued_at, '—') AS 'Issued at', COALESCE(f.due_date, '—') AS 'Due date',
         COALESCE(f.closed_at, '—') AS 'Closed at', COUNT(DISTINCT fs.supplier_id) AS 'Suppliers invited',
         COUNT(DISTINCT q.id) AS Quotations
@@ -169,6 +175,7 @@ const EXPORT_DEFINITIONS = {
   purchaseOrders: {
     label: 'Purchase Orders',
     role: 'procurement',
+    requisitionColumn: 'Requisition',
     dateFields: { created: 'p.created_at', approved: 'p.approved_at', delivery: 'p.delivery_date' },
     defaultField: 'created',
     groupFilters: {
@@ -186,7 +193,8 @@ const EXPORT_DEFINITIONS = {
       created: 'p.created_at', approved: 'p.approved_at'
     },
     sql: `
-      SELECT p.reference AS Reference, COALESCE(r.reference, '—') AS Requisition,
+      SELECT p.reference AS Reference, r.id AS requisitionId,
+        COALESCE(r.reference, '—') AS Requisition, ${REQUISITION_DISPLAY_SQL},
         COALESCE(f.reference, '—') AS RFQ, s.name AS Supplier,
         p.status AS Status, COALESCE(p.delivery_date, '—') AS 'Delivery date',
         COALESCE(p.approved_at, '—') AS 'Approved at', COALESCE(p.created_at, '—') AS 'Created at'
@@ -224,8 +232,10 @@ const EXPORT_DEFINITIONS = {
     sql: `
       SELECT pr.reference AS Reference,
         COALESCE(pr.title, '—') AS Title, COALESCE(d.name, '—') AS Department,
-        COALESCE(requester.name, '—') AS 'Requested by', pr.status AS Status,
-        COALESCE(r.hod_decision, '—') AS 'HOD decision', COALESCE(pr.finance_decision, '—') AS 'Finance decision',
+        COALESCE(requester.name, '—') AS 'Requested by',
+        CASE WHEN pr.status = 'Finance Approved' THEN 'Finance Accepted' ELSE pr.status END AS Status,
+        COALESCE(r.hod_decision, '—') AS 'HOD decision',
+        CASE WHEN pr.finance_decision = 'Approved' THEN 'Accepted' ELSE COALESCE(pr.finance_decision, '—') END AS 'Finance decision',
         COALESCE(pr.payment_method, '—') AS 'Payment method', COALESCE(pr.amount_paid, 0) AS 'Amount paid',
         COALESCE(pr.created_at, '—') AS 'Received', COALESCE(pr.finance_decision_at, '—') AS 'Finance decision date',
         COALESCE(pr.completed_at, '—') AS 'Completed'
@@ -329,6 +339,72 @@ const EXPORT_DEFINITIONS = {
       LEFT JOIN petty_cash_payments p ON p.id = l.payment_id
       WHERE 1 = 1 {{dateFilter}}
       ORDER BY l.created_at DESC, l.id DESC`
+  },
+  pettyCashEmergencyRequests: {
+    label: 'Petty Cash Emergency Requests',
+    role: ['petty_cash'],
+    scope: 'petty-cash-emergency-requester',
+    requisitionColumn: 'Reference',
+    displayReference: true,
+    dateFields: { requested: 'pr.required_payment_date', created: 'pr.created_at' },
+    defaultField: 'created',
+    textFilters: [
+      {
+        key: 'search',
+        clause: `(pr.reference LIKE ? OR pr.title LIKE ? OR pr.purpose LIKE ?
+          OR approval.recipient_name LIKE ? OR approval.recipient_email LIKE ?
+          OR approval.status LIKE ? OR pr.status LIKE ? OR approval.payment_method LIKE ?
+          OR approval.momo_identification_value LIKE ?)`
+      }
+    ],
+    customFilters: {
+      approvalStatus: {
+        Approved: "approval.status = 'Approved'",
+        Rejected: "approval.status = 'Rejected'"
+      }
+    },
+    sql: `
+      SELECT pr.reference AS Reference, pr.created_at AS createdAt,
+        (SELECT d.name FROM departments d
+          WHERE d.id = COALESCE(pr.department_id, requester.department_id)) AS displayDepartment,
+        (SELECT COUNT(*) FROM payment_requests rr
+          WHERE rr.is_emergency = 1 AND rr.requester_id = pr.requester_id AND rr.id <= pr.id)
+          AS displayDepartmentSequence,
+        COALESCE(pr.title, '—') AS Title,
+        COALESCE(pr.amount, 0) AS Amount, pr.currency AS Currency,
+        COALESCE(pr.required_payment_date, '—') AS 'Date requested',
+        COALESCE(approval.recipient_name, '—') AS Approver,
+        COALESCE(approval.recipient_email, '—') AS 'Approver email',
+        COALESCE(approval.status, 'Pending') AS 'Approval status',
+        COALESCE(pr.status, '—') AS 'Payment status',
+        COALESCE(pr.finance_decision, '—') AS 'Finance decision',
+        COALESCE(pr.finance_reason, '—') AS 'Finance reason',
+        COALESCE(pr.purpose, '—') AS Description,
+        COALESCE(approval.payment_method, '—') AS 'Requested payment method',
+        COALESCE((SELECT GROUP_CONCAT(
+          CONCAT(
+            DATE_FORMAT(p.payment_date, '%Y-%m-%d'), ': ',
+            p.amount, ' ', pr.currency, ' via ',
+            CASE
+              WHEN p.payment_method = 'MoMo' AND p.momo_identification_type = 'PHONE_NUMBER'
+                THEN CONCAT('MoMo (Phone: ', p.momo_identification_value, ')')
+              WHEN p.payment_method = 'MoMo' AND p.momo_identification_type = 'MOMO_CODE'
+                THEN CONCAT('MoMo (Code: ', p.momo_identification_value, ')')
+              WHEN p.payment_method = 'In hand' AND COALESCE(p.handover_details, '') <> ''
+                THEN CONCAT('In hand (', p.handover_details, ')')
+              ELSE COALESCE(p.payment_method, 'Not recorded')
+            END
+          )
+          ORDER BY p.payment_date, p.id SEPARATOR '; ')
+          FROM petty_cash_payments p
+          JOIN petty_cash_instructions i ON i.id = p.instruction_id
+          WHERE i.payment_request_id = pr.id), '—') AS 'Payment method used'
+      FROM payment_requests pr
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      LEFT JOIN emergency_payment_approval_requests approval
+        ON approval.payment_request_id = pr.id
+      WHERE pr.is_emergency = 1 {{dateFilter}}
+      ORDER BY pr.created_at DESC, pr.id DESC`
   },
   invoices: {
     label: 'Invoices',
@@ -986,11 +1062,13 @@ const RECORD_QUERIES = {
         pr.reference, pr.original_document_ref AS originalDocumentRef,
         pr.title, d.name AS department, requester.name AS requester,
         pr.recipient_name AS recipient, pr.purpose AS paymentPurpose,
-        pr.amount, pr.currency, pr.status,
+        pr.amount, pr.currency,
+        CASE WHEN pr.status = 'Finance Approved' THEN 'Finance Accepted' ELSE pr.status END AS status,
         pr.created_at AS receivedAt,
         r.hod_decision AS hodDecision, r.hod_decision_at AS hodDecisionAt,
         hod.name AS hodReviewer, COALESCE(r.hod_comments, r.hod_rejection_reason) AS hodComments,
-        pr.finance_decision AS financeDecision, finance.name AS financeReviewer,
+        CASE WHEN pr.finance_decision = 'Approved' THEN 'Accepted' ELSE pr.finance_decision END AS financeDecision,
+        finance.name AS financeReviewer,
         COALESCE(pr.finance_reason, pr.finance_comments) AS financeComments,
         pr.payment_method AS paymentMethod, pr.bank_name AS bankName,
         pr.bank_transfer_number AS bankTransferNumber,
@@ -1016,10 +1094,12 @@ const RECORD_QUERIES = {
       JOIN payment_requests pr ON pr.requisition_id = ri.requisition_id
       WHERE pr.id = ? ORDER BY ri.id`,
     activitySql: `
-      SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
+      SELECT CASE WHEN a.action = 'Finance Approved' THEN 'Finance Accepted' ELSE a.action END AS Action,
+        COALESCE(u.name, 'System') AS Actor,
         COALESCE(a.user_role, '') AS Role, a.created_at AS 'Timestamp',
-        COALESCE(a.previous_status, '') AS 'Previous status',
-        COALESCE(a.new_status, '') AS 'New status', COALESCE(a.comments, '') AS Comments
+        CASE WHEN a.previous_status = 'Finance Approved' THEN 'Finance Accepted' ELSE COALESCE(a.previous_status, '') END AS 'Previous status',
+        CASE WHEN a.new_status = 'Finance Approved' THEN 'Finance Accepted' ELSE COALESCE(a.new_status, '') END AS 'New status',
+        COALESCE(a.comments, '') AS Comments
       FROM payment_activity a LEFT JOIN users u ON u.id = a.user_id
       WHERE a.payment_request_id = ? ORDER BY a.created_at, a.id`
   },
@@ -1088,11 +1168,13 @@ const RECORD_QUERIES = {
   rfq: {
     roles: ['admin', 'procurement', 'committee'],
     label: 'Request for Quotation',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT f.id, f.reference, f.status, f.due_date AS dueDate,
         f.instructions, f.terms,
         f.issued_at AS issuedAt, f.closed_at AS closedAt, f.created_at AS createdAt,
-        r.reference AS requisition, u.name AS createdBy,
+        r.id AS requisitionId, r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
+        u.name AS createdBy,
         supplier.name AS awardedSupplier
       FROM rfqs f JOIN requisitions r ON r.id = f.requisition_id
       JOIN users u ON u.id = f.created_by
@@ -1117,9 +1199,11 @@ const RECORD_QUERIES = {
   rfqQuotation: {
     roles: ['admin', 'procurement', 'committee'],
     label: 'RFQ Quotation',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT q.id, CONCAT(s.name, ' · ', f.reference) AS reference,
-        s.name AS supplier, f.reference AS rfq, r.reference AS requisition,
+        s.name AS supplier, f.reference AS rfq, r.id AS requisitionId,
+        r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
         q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
         q.quality_score AS qualityScore, q.rating_score AS ratingScore,
         q.notes, q.submitted_at AS submittedAt
@@ -1132,15 +1216,19 @@ const RECORD_QUERIES = {
   purchaseOrder: {
     roles: ['admin', 'procurement'],
     label: 'Purchase Order',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT p.id, p.reference, p.type, p.status, p.delivery_date AS deliveryDate,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
         COALESCE(creator.signature, p.prepared_signature) AS preparedSignature,
         p.approved_signature AS approvedSignature,
         p.approved_at AS approvedAt, p.created_at AS createdAt,
+        p.subtotal, p.vat_rate AS vatRate, p.vat_amount AS vatAmount,
+        p.total, p.amount_in_words AS amountInWords,
         s.name AS supplier, s.contact_name AS contactName, s.phone AS supplierPhone,
         s.email AS supplierEmail, s.address AS registeredAddress,
-        r.reference AS requisition, r.id AS requisitionId, f.reference AS rfq, f.id AS rfqId,
+        r.reference AS requisition, r.id AS requisitionId, ${REQUISITION_DISPLAY_SQL},
+        f.reference AS rfq, f.id AS rfqId,
         creator.name AS preparedBy, creator.name AS createdBy,
         COALESCE(reviewer.name, (SELECT ar.recipient_name FROM purchase_order_approval_requests ar
           WHERE ar.purchase_order_id = p.id AND ar.status = 'Approved' ORDER BY ar.id DESC LIMIT 1)) AS approvedBy
@@ -1151,7 +1239,8 @@ const RECORD_QUERIES = {
       WHERE p.id = ?`,
     itemsSql: `
       SELECT poi.item_name AS Item, COALESCE(poi.description, '') AS Description,
-        poi.quantity AS Quantity, poi.unit AS Unit
+        poi.quantity AS Quantity, poi.unit AS Unit,
+        poi.unit_price AS 'Unit price', poi.line_total AS 'Line total'
       FROM purchase_order_items poi WHERE poi.purchase_order_id = ? ORDER BY poi.id`,
     auditSql: `
       SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
@@ -1194,9 +1283,11 @@ const RECORD_QUERIES = {
   supplierQuoteComparison: {
     roles: ['admin', 'procurement', 'committee', 'finance'],
     label: 'Supplier Quotation Comparison',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT req.id AS requestId, req.reference, po.reference AS purchaseOrder,
-        f.reference AS rfq, r.reference AS requisition,
+        f.reference AS rfq, r.id AS requisitionId, r.reference AS requisition,
+        ${REQUISITION_DISPLAY_SQL},
         req.submission_deadline AS deadline, req.currency, req.status,
         req.awarded_at AS awardedAt, req.award_comment AS awardComment
       FROM purchase_order_pricing_requests req
@@ -1364,6 +1455,15 @@ export async function fetchRecord(type, id, user) {
     const error = new Error('This payment record is outside your assigned role scope.');
     error.status = 403;
     throw error;
+  }
+  if (definition.requisitionColumn) {
+    const requisition = row.requisitionId
+      ? requisitionDisplayReference(row) : row[definition.requisitionColumn];
+    const {
+      displaySubmittedAt, displayCreatedAt, displayDepartment,
+      displayDepartmentSequence, ...visibleRow
+    } = row;
+    row = { ...visibleRow, [definition.requisitionColumn]: requisition };
   }
   if (definition.requisitionDisplay) {
     // Show the HHR/<department>/<MM>/<YY>/<0001> number instead of the stored
@@ -1598,113 +1698,57 @@ async function drawRequisitionDocument(doc, record) {
   drawOfficialField(doc, 'Request Type:', row.requestType || 'Not selected', 40, y, columnWidth);
   y += 36;
 
-  const itemRows = record.items.map((item, index) => ({
-    number: String(index + 1),
-    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - '),
-    quantity: documentValue(item.Quantity),
-    unit: documentValue(item.Unit),
-    remarks: documentValue(item.Remarks)
-  }));
-  const columns = [
-    { key: 'number', label: 'Item #', weight: 0.6, align: 'center' },
-    { key: 'description', label: 'Item Description', weight: 2.4 },
-    { key: 'quantity', label: 'Quantity', weight: 0.8, align: 'center' },
-    { key: 'unit', label: 'Unity of Measures', weight: 1.1 },
-    { key: 'remarks', label: 'Remarks', weight: 1.4 }
-  ].filter((column) =>
-    column.key === 'number' || itemRows.some((item) => Boolean(item[column.key]))
-  );
-  if (itemRows.length) {
-    y = drawOfficialTable(doc, {
-      columns,
-      rows: itemRows,
-      emptyRows: 0,
-      y,
-      pageStart
-    });
-  }
-
-  y = ensureSpace(doc, y, 90, pageStart);
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.ink)
-    .text('Purposes the goods are requested for:', 40, y, { width: doc.page.width - 80, lineBreak: false });
-  y += 15;
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.ink)
-    .text(documentValue(row.justification), 40, y, { width: doc.page.width - 80 });
-  y = Math.max(doc.y + 10, y + 24);
-
-  y = ensureSpace(doc, y, 110, pageStart);
-  const approved = row.supervisorDecision === 'Approved' && Boolean(row.supervisorDecisionAt);
-  const signatureColumns = [
-    ['Name(Requested by):', documentValue(row.requester)],
-    ['Signature:', documentValue(row.requester)],
-    ['Date:', documentDate(row.submittedAt || row.createdAt)]
-  ];
-  const approvalColumns = [
-    ['Name(Approved by):', approved ? documentValue(row.supervisorName) : ''],
-    ['Date:', approved ? documentDate(row.supervisorDecisionAt) : '']
-  ];
-  const signatureWidth = (doc.page.width - 100) / 3;
-  for (const [index, [label, value]] of signatureColumns.entries()) {
-    drawOfficialField(doc, label, value, 40 + index * (signatureWidth + 8), y, signatureWidth);
-  }
-  y += 42;
-  drawOfficialField(doc, approvalColumns[0][0], approvalColumns[0][1], 40, y, signatureWidth);
-  await drawSignatureField(
-    doc, 'Signature:', approved ? documentValue(row.supervisorName) : '',
-    approved ? row.supervisorSignature : null, 40 + signatureWidth + 8, y, signatureWidth
-  );
-  drawOfficialField(doc, approvalColumns[1][0], approvalColumns[1][1], 40 + 2 * (signatureWidth + 8), y, signatureWidth);
-}
-
-async function drawPurchaseOrderDocument(doc, record) {
-  const row = record.row;
-  const pageStart = officialPageStart(record, 'PURCHASE ORDER');
-  let y = pageStart(doc);
-  const columnWidth = (doc.page.width - 100) / 2;
-  const secondColumnX = 40 + columnWidth + 20;
-  const contact = documentValue(row.supplierContact)
-    || [row.contactName, row.supplierPhone, row.supplierEmail].map(documentValue).filter(Boolean).join(' / ');
-  const address = documentValue(row.supplierAddress) || documentValue(row.registeredAddress);
-
-  drawOfficialField(doc, 'Supplier:', row.supplier, 40, y, columnWidth);
-  drawOfficialField(doc, 'P.O No:', row.reference, secondColumnX, y, columnWidth);
-  y += 38;
-  drawOfficialField(doc, 'Supplier Contact:', contact, 40, y, columnWidth);
-  drawOfficialField(doc, 'Type:', row.type || 'Standard', secondColumnX, y, columnWidth);
-  y += 38;
-  drawOfficialField(doc, 'Address:', address, 40, y, columnWidth);
-  drawOfficialField(doc, 'Date:', documentDate(row.createdAt), secondColumnX, y, columnWidth);
-  y += 38;
-  drawOfficialField(doc, 'Date of Delivery:', documentDate(row.deliveryDate), 40, y, columnWidth);
-  y += 34;
-  doc.save().rect(40, y, doc.page.width - 80, 34).fill(THEME.stripe).restore();
-  doc.save().rect(40, y, 3, 34).fill(THEME.teal).restore();
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
-    .text('Gentlemen:', 48, y + 5, { width: doc.page.width - 96, lineBreak: false });
-  doc.font('Helvetica').fontSize(9).fillColor(THEME.navy)
-    .text('Please furnish this office the following articles subject to the terms and conditions contained herein.', 48, y + 18, {
-      width: doc.page.width - 96, lineBreak: false, ellipsis: true
-    });
-  y += 44;
-
+  const money = (value) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '';
+    return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
   const itemRows = record.items.map((item, index) => ({
     number: String(index + 1),
     quantity: documentValue(item.Quantity),
     unit: documentValue(item.Unit) || 'unit',
-    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - ')
+    description: [documentValue(item.Item), documentValue(item.Description)].filter(Boolean).join(' - '),
+    unitPrice: money(item['Unit price']),
+    lineTotal: money(item['Line total'])
   }));
   y = drawOfficialTable(doc, {
     columns: [
-      { key: 'number', label: 'Item No.', weight: 0.8, align: 'center' },
-      { key: 'quantity', label: 'Quantity', weight: 0.7, align: 'center' },
+      { key: 'number', label: 'Item No.', weight: 0.7, align: 'center' },
+      { key: 'quantity', label: 'Qty', weight: 0.6, align: 'center' },
       { key: 'unit', label: 'Unit', weight: 0.7, align: 'center' },
-      { key: 'description', label: 'Description', weight: 3.1 }
+      { key: 'description', label: 'Description', weight: 3.0 },
+      { key: 'unitPrice', label: 'Unit price (RWF)', weight: 1.1, align: 'right' },
+      { key: 'lineTotal', label: 'Total (RWF)', weight: 1.1, align: 'right' }
     ],
     rows: itemRows,
     emptyRows: 0,
     y,
     pageStart
   });
+
+  const totalsX = 40 + (doc.page.width - 80) * 0.58;
+  const totalsW = (doc.page.width - 80) * 0.42;
+  const totals = [
+    ['Subtotal', money(row.subtotal)],
+    [`VAT (${Number(row.vatRate || 0)}%)`, money(row.vatAmount)],
+    ['Grand total', money(row.total)]
+  ];
+  y = ensureSpace(doc, y, 18 + totals.length * 18 + 24, pageStart);
+  totals.forEach(([label, value], idx) => {
+    const rowY = y + idx * 18;
+    const bold = label === 'Grand total';
+    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(THEME.navy)
+      .text(label + ':', totalsX, rowY, { width: totalsW * 0.55, align: 'right' });
+    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(THEME.navy)
+      .text(value || '0.00', totalsX + totalsW * 0.55, rowY, { width: totalsW * 0.45 - 6, align: 'right' });
+  });
+  y += totals.length * 18 + 6;
+  if (documentValue(row.amountInWords)) {
+    y = ensureSpace(doc, y, 24, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy).text('Amount in words:', 40, y, { continued: false });
+    doc.font('Helvetica').fontSize(9).fillColor(THEME.navy).text(documentValue(row.amountInWords), 125, y, { width: doc.page.width - 165 });
+    y = Math.max(y + 14, doc.y) + 8;
+  }
 
   y = ensureSpace(doc, y, 70, pageStart);
   await drawSignatureField(doc, 'Prepared By:', row.preparedBy, row.preparedSignature, 40, y, columnWidth);
@@ -2266,7 +2310,8 @@ export async function fetchPortalRequisitions(query, user) {
   const dateClause = dateFilterClause(filter, PORTAL_EXPORT_FIELDS, params);
   if (dateClause) where.push(dateClause.replace(/^ AND \(|\)$/g, ''));
 
-  let sql = `SELECT r.reference AS Reference, r.title AS Title,
+  let sql = `SELECT r.id AS requisitionId, r.reference AS Reference, ${REQUISITION_DISPLAY_SQL},
+      r.title AS Title,
       COALESCE(d.name, '—') AS Department, u.name AS Requester,
       COALESCE(su.name, '—') AS Supervisor, r.status AS Status,
       r.priority AS Priority, COALESCE(r.required_by, '—') AS 'Required by',
@@ -2280,7 +2325,8 @@ export async function fetchPortalRequisitions(query, user) {
      WHERE ${where.join(' AND ')}
      ORDER BY COALESCE(r.submitted_at, r.created_at) DESC, r.id DESC`;
   sql = applySort(sql, { sortable: PORTAL_SORTABLE }, query);
-  const [rows] = await pool.query(sql, params);
+  const [queryRows] = await pool.query(sql, params);
+  const rows = formatRequisitionReportRows(queryRows, 'Reference');
 
   const appliedFilters = [];
   if (Number.isInteger(requesterId) && requesterId > 0) appliedFilters.push(`Requester ID: ${requesterId}`);
@@ -2331,6 +2377,7 @@ const EXPORT_PERMISSIONS = {
   pettyCashPayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
   pettyCashPaymentRecords: [{ action: 'read', subject: 'Payment', scope: 'all' }],
   pettyCashLedger: [{ action: 'read', subject: 'Payment', scope: 'all' }],
+  pettyCashEmergencyRequests: [{ action: 'read', subject: 'EmergencyPayment', scope: 'all' }],
   storeRequests: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventory: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventoryMovements: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
@@ -2392,6 +2439,9 @@ async function reportScope(definition, query, user) {
   if (definition.scope === 'petty-cash-ledger') {
     if (assignedRoles(user).has('admin')) return { clause: '', params: [] };
     return { clause: 'AND (l.instruction_id IS NULL OR i.assigned_to = ?)', params: [user.id] };
+  }
+  if (definition.scope === 'petty-cash-emergency-requester') {
+    return { clause: 'AND pr.requester_id = ?', params: [user.id] };
   }
   if (!assignedRoles(user).has('supervisor')) return { clause: '', params: [] };
   const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);
@@ -2492,6 +2542,19 @@ function describeFilters(definition, query, filter) {
   return items.join(' · ') || 'None';
 }
 
+function formatRequisitionReportRows(rows, column, displayReference = false) {
+  if (!column) return rows;
+  return rows.map((row) => {
+    const reference = displayReference || row.requisitionId
+      ? requisitionDisplayReference(row) : row[column];
+    const {
+      displaySubmittedAt, displayCreatedAt, displayDepartment,
+      displayDepartmentSequence, ...visibleRow
+    } = row;
+    return { ...visibleRow, [column]: reference };
+  });
+}
+
 function summaryTotals(definition, rows) {
   return (definition.summaryColumns || []).map((column) => ({
     column,
@@ -2555,7 +2618,8 @@ export async function fetchExportRows(key, query, user) {
     definition,
     query
   );
-  const [rows] = await pool.query(sql, params);
+  const [queryRows] = await pool.query(sql, params);
+  const rows = formatRequisitionReportRows(queryRows, definition.requisitionColumn, definition.displayReference);
 
   return {
     label: definition.label,

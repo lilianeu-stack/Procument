@@ -29,6 +29,13 @@ test('backend requisition display reference prefers an API-supplied value', () =
   }), 'HHR/Finance/11/26/0003');
 });
 
+test('backend requisition display reference accepts the common API alias', () => {
+  assert.equal(requisitionDisplayReference({
+    requisitionDisplayReference: 'HHR/Finance/11/26/0003',
+    reference: 'PR-2026-097524'
+  }), 'HHR/Finance/11/26/0003');
+});
+
 test('supplier display reference keeps the request identity but omits the department', () => {
   assert.equal(supplierRequisitionDisplayReference({
     submittedAt: '2026-11-28T12:05:00Z',

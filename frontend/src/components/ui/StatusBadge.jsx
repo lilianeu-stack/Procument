@@ -1,7 +1,7 @@
 import { badgeTone, statusLabel, statusTone } from '../../utils/status.js';
 
 const POSITIVE_STATUSES = new Set([
-  'Approved', 'Approved by Supervisor', 'Procurement Approved', 'Completed',
+  'Approved', 'Approved by Supervisor', 'Procurement Approved', 'Finance Approved', 'Completed',
   'Paid', 'Received', 'Awarded', 'Active', 'Issued'
 ]);
 

@@ -45,6 +45,8 @@ const rolePermissions = {
   ],
   petty_cash: [
     { action: 'read', subject: 'Payment', ownUserOnly: false },
+    { action: 'read', subject: 'EmergencyPayment', ownUserOnly: false },
+    { action: 'manage', subject: 'EmergencyPayment', ownUserOnly: false },
     { action: 'read', subject: 'Message', ownUserOnly: false },
     { action: 'read', subject: 'Notification', ownUserOnly: true }
   ]
@@ -87,7 +89,7 @@ const approved = {
   petty_cash: {
     section: 'PETTY CASH WORKSPACE',
     portal: 'petty-cash',
-    links: ['Petty Cash Dashboard', 'Instructions', 'Notifications', 'Profile', 'Reports']
+    links: ['Petty Cash Dashboard', 'Instructions', 'Emergency Requests', 'Notifications', 'Profile']
   }
 };
 

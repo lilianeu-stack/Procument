@@ -2,12 +2,12 @@ import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
-  PackageMinus, PackagePlus, PackageSearch, ShoppingCart, Truck, UserRound,
+  PackageMinus, PackagePlus, PackageSearch, Siren, ShoppingCart, Truck, UserRound,
   Users, Wallet
 } from 'lucide-react';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, DOCUMENT_ARCHIVE_PAGE, FINANCE_PAGES, HOD_PAGES,
-  PETTY_CASH_PAGES, portalForRole, PROCUREMENT_COMMITTEE_PAGE,
+  ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
+  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PROCUREMENT_COMMITTEE_PAGE,
   PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
   RECEIVED_REQUESTS_PAGE, rolesForUser, STOCKKEEPER_PAGES
 } from './access.js';
@@ -79,6 +79,7 @@ const ROLE_NAVIGATION = {
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
       [FINANCE_PAGES[1], Wallet],
+      [PROCUREMENT_COMMITTEE_PAGE, Users],
       [FINANCE_PAGES[3], MessageSquare],
       [FINANCE_PAGES[4], Bell],
       [FINANCE_PAGES[5], Archive],
@@ -90,9 +91,9 @@ const ROLE_NAVIGATION = {
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
       [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
+      [PETTY_CASH_PAGES[2], Siren],
       ['Notifications', Bell],
-      [PROFILE_PAGE, UserRound],
-      ['Reports', FileText]
+      [PROFILE_PAGE, UserRound]
     ) }
   ],
   admin: [
@@ -134,6 +135,7 @@ const ROLE_NAVIGATION = {
   ],
   committee: [
     { section: 'COMMITTEE WORKSPACE', links: links(
+      [PROCUREMENT_COMMITTEE_PAGE, Users],
       ['RFQs', FileText],
       ['Messages', MessageSquare],
       ['Notifications', Bell],
@@ -164,6 +166,18 @@ export function roleNavigationGroupsForUser(user) {
         .map((link) => ({ ...link, portal }));
       if (visibleLinks.length) groups.push({ ...group, role, portal, links: visibleLinks });
     }
+  }
+
+  if (assignedRoles.has('committee') && !assignedRoles.has('finance')
+      && hasPaymentApprovalPermission(user)) {
+    const financeLinks = links(
+      [FINANCE_PAGES[0], LayoutDashboard],
+      [FINANCE_PAGES[1], Wallet]
+    ).filter((link) => canAccessPage(user, link.name))
+      .map((link) => ({ ...link, portal: PORTALS.FINANCE }));
+    if (financeLinks.length) groups.push({
+      section: 'FINANCE WORKSPACE', role: 'finance', portal: PORTALS.FINANCE, links: financeLinks
+    });
   }
 
   return groups;

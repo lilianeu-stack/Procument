@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { allowRoles, authenticate } from '../middleware/auth.js';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -121,6 +122,7 @@ function reviewPayload(review) {
     requisitionDisplayReference: requisitionDisplayReference({
       submittedAt: review.requisitionSubmittedAt,
       createdAt: review.requisitionCreatedAt,
+      department: review.department,
       departmentSequence: review.departmentSequence
     }),
     title: review.title,
@@ -151,8 +153,8 @@ function reviewPayload(review) {
   };
 }
 
-// Once at least half of the committee members who received the review have
-// accepted the recommendation, the RFQ is awarded to that supplier so
+// Once at least 3 committee members who received the review have voted YES
+// (Accepted) on the recommendation, the RFQ is awarded to that supplier so
 // Procurement can go straight to the Purchase orders page and create the PO.
 export async function awardOnCommitteeMajority(connection, review) {
   const tally = await committeeTally(connection, review.rfqId);
@@ -330,6 +332,133 @@ async function persistDecisions(connection, res, review, decisions, responderNam
   }
 }
 
+
+async function loadMemberReviewForUser(reviewId, user, connection = pool) {
+  const id = Number(reviewId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const email = String(user?.email || '').trim().toLowerCase();
+  if (!email) return null;
+  const [[review]] = await connection.execute(
+    `SELECT r.id, r.rfq_id AS rfqId, r.token, r.recipient_name AS recipientName,
+        r.recipient_email AS recipientEmail, r.report_snapshot AS snapshot,
+        r.status, r.sent_at AS sentAt, r.opened_at AS openedAt,
+        r.submitted_at AS submittedAt,
+        f.reference, f.issued_at AS issuedAt, f.due_date AS dueDate, f.message,
+        q.id AS requisitionId, q.reference AS requisitionReference, q.title,
+        q.submitted_at AS requisitionSubmittedAt, q.created_at AS requisitionCreatedAt,
+        (SELECT COUNT(*) FROM requisitions rr
+          WHERE rr.requester_id = q.requester_id
+            AND rr.department_id <=> q.department_id
+            AND rr.id <= q.id) AS departmentSequence,
+        d.name AS department
+       FROM rfq_committee_reviews r
+       JOIN rfqs f ON f.id = r.rfq_id
+       JOIN requisitions q ON q.id = f.requisition_id
+       LEFT JOIN departments d ON d.id = q.department_id
+      WHERE r.id = ? AND LOWER(r.recipient_email) = ? LIMIT 1`,
+    [id, email]
+  );
+  if (!review) return null;
+  const snapshot = decodeSnapshot(review.snapshot);
+  const [decisions] = await connection.execute(
+    `SELECT d.id, d.supplier_id AS supplierId, s.name AS supplier, d.decision, d.reason,
+        d.responder_name AS responderName, d.decided_at AS decidedAt
+       FROM rfq_committee_decisions d
+       JOIN suppliers s ON s.id = d.supplier_id
+      WHERE d.review_id = ? ORDER BY d.id`,
+    [review.id]
+  );
+  const quotationBySupplier = new Map((snapshot.suppliers || [])
+    .map((supplier) => [Number(supplier.supplierId), supplier.quotationId || null]));
+  return {
+    ...review,
+    snapshot,
+    decisions: decisions.map((decision) => publicDecision({
+      ...decision,
+      quotationId: quotationBySupplier.get(Number(decision.supplierId))
+    }))
+  };
+}
+
+router.get('/committee-reviews/mine', authenticate, allowRoles('committee','admin','procurement'), async (req, res, next) => {
+  try {
+    const email = String(req.user?.email || '').trim().toLowerCase();
+    if (!email) return res.json({ reviews: [] });
+    const [rows] = await pool.execute(
+      `SELECT r.id
+         FROM rfq_committee_reviews r
+        WHERE LOWER(r.recipient_email) = ?
+        ORDER BY r.id DESC LIMIT 100`,
+      [email]
+    );
+    const reviews = [];
+    for (const row of rows) {
+      const review = await loadMemberReviewForUser(row.id, req.user);
+      if (review) reviews.push(reviewPayload(review));
+    }
+    return res.json({ reviews });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/committee-reviews/:id/decision', authenticate, allowRoles('committee','admin'), async (req, res, next) => {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const review = await loadMemberReviewForUser(req.params.id, req.user, connection);
+    if (!review) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Committee review not found for this account.' });
+    }
+    const decision = storedDecision(req.body?.decision);
+    const reason = String(req.body?.reason || '').trim().slice(0, MAX_REASON_LENGTH);
+    if (!decision) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Decision must be Accept or Deny.' });
+    }
+    if (!reason) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'A reason is required for the selected decision.' });
+    }
+    const recommendation = withRecommendationCompany(review.snapshot?.recommendation, reviewPayload(review).responses);
+    if (!recommendation?.supplierId) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'No recommended supplier was found for this review.' });
+    }
+    const responder = req.user?.name || req.user?.fullName || review.recipientName || 'Committee member';
+    await connection.execute(
+      `INSERT INTO rfq_committee_decisions
+         (review_id, supplier_id, decision, reason, responder_name, decided_at)
+       VALUES (?, ?, ?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE
+         decision = VALUES(decision),
+         reason = VALUES(reason),
+         responder_name = VALUES(responder_name),
+         decided_at = VALUES(decided_at)`,
+      [review.id, Number(recommendation.supplierId), decision, reason, responder]
+    );
+    await connection.execute(
+      `UPDATE rfq_committee_reviews
+          SET status = 'Submitted', submitted_at = COALESCE(submitted_at, NOW()), opened_at = COALESCE(opened_at, NOW())
+        WHERE id = ?`,
+      [review.id]
+    );
+    const [updatedRows] = await connection.execute('SELECT * FROM rfq_committee_reviews WHERE id = ? LIMIT 1', [review.id]);
+    const updated = updatedRows[0];
+    await applyCommitteeMajority(connection, { ...review, ...updated, decisions: review.decisions }, []);
+    await writeAudit(connection, req.user?.id || null, 'Submitted', 'CommitteeReview', review.id,
+      JSON.stringify({ decision, supplierId: recommendation.supplierId, portal: true }), req.ip);
+    await connection.commit();
+    const refreshed = await loadMemberReviewForUser(review.id, req.user);
+    return res.json({ message: 'Decision saved.', review: reviewPayload(refreshed) });
+  } catch (error) {
+    await connection.rollback();
+    return next(error);
+  } finally {
+    connection.release();
+  }
+});
 router.get('/committee-review/:token', async (req, res, next) => {
   try {
     const review = await loadReview(req.params.token);

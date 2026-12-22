@@ -9,6 +9,7 @@ import {
 } from './workflows.js';
 import { sendApprovedPurchaseOrderToSupplier } from './purchase-order-pricing.js';
 import { normalizeSignature } from '../utils/signature.js';
+import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const router = Router();
 const approverRoles = ['admin', 'approver', 'committee'];
@@ -196,18 +197,25 @@ router.get('/purchase-order-approvals/mine/list', authenticate, allowRoles(...ap
               a.sender_name AS senderName, a.message, a.sent_at AS sentAt, a.expires_at AS expiresAt,
               a.status, a.decided_at AS decidedAt, a.decision_comment AS decisionComment,
               p.status AS purchaseOrderStatus, p.delivery_date AS deliveryDate,
-              s.name AS supplier, r.reference AS requisitionReference
+              s.name AS supplier, r.reference AS requisitionReference,
+              r.submitted_at AS submittedAt, r.created_at AS createdAt,
+              d.name AS department, ${REQUISITION_DISPLAY_SQL}
          FROM purchase_order_approval_requests a
          JOIN purchase_orders p ON p.id = a.purchase_order_id
          LEFT JOIN suppliers s ON s.id = p.supplier_id
          LEFT JOIN rfqs f ON f.id = p.rfq_id
          LEFT JOIN requisitions r ON r.id = f.requisition_id
+         LEFT JOIN departments d ON d.id = r.department_id
         WHERE a.recipient_user_id = ?
            OR (a.recipient_user_id IS NULL AND LOWER(a.recipient_email) = LOWER(?))
         ORDER BY FIELD(a.status, 'Pending') DESC, a.sent_at DESC, a.id DESC`,
       [req.user.id, req.user.email || '']
     );
-    return res.json({ approvals: rows });
+    return res.json({ approvals: rows.map((row) => ({
+      ...row,
+      requisitionDisplayReference: row.requisitionReference
+        ? requisitionDisplayReference(row) : null
+    })) });
   } catch (error) { return next(error); }
 });
 

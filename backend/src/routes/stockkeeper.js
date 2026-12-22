@@ -5,6 +5,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { UNREAD_NOTIFICATION_SQL, VALID_NOTIFICATION_SQL, markNotificationsRead } from '../lib/notification-reads.js';
 import { allowRoles } from '../middleware/auth.js';
 import { businessDate, isIsoDate, toUtcDateTime } from '../utils/dates.js';
+import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import { REQUISITION_STATUS, statusLabel } from '../utils/requisition-status.js';
 import { fetchExportRows } from '../services/exports.js';
 import { loadStockkeeperScope, scopeMatches, stockkeeperScopeClause } from '../services/stockkeeper-scope.js';
@@ -87,6 +88,8 @@ function routedStatus(row) {
 function withRoutedStatus(rows) {
   return (rows || []).map((row) => ({
     ...row,
+    requisitionDisplayReference: row.requisitionReference
+      ? requisitionDisplayReference(row) : null,
     isNew: Boolean(row.isNew),
     status: routedStatus(row)
   }));
@@ -181,7 +184,8 @@ async function notifyStockIssueCompletion(connection, request, lines, {
   referenceNo, issuedBy, issuedAt, completed, comments, remainingLines = []
 }) {
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
-  const requestReference = request.requisitionReference || request.reference;
+  const requestReference = request.requisitionId
+    ? requisitionDisplayReference(request) : request.reference;
   const items = lines.flatMap(({ line, quantity, remarks }) => [
     `Item: ${clean(line.itemName || line.name)}`,
     line.itemDescription ? `Item Description: ${clean(line.itemDescription)}` : '',
@@ -638,7 +642,7 @@ router.get('/summary', async (req, res, next) => {
     const [requestsAwaitingAction] = await pool.execute(
       `SELECT sr.id, sr.reference, sr.stockkeeper_decision AS decision,
           COALESCE(sr.routed_at, sr.created_at) AS routedAt,
-          r.reference AS requisitionReference, u.name AS requester,
+          r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL}, u.name AS requester,
           d.name AS department, su.name AS supervisorName,
           GROUP_CONCAT(CONCAT(COALESCE(i.name, sri.requested_item_name), ' × ', sri.quantity,
             ' ', COALESCE(i.unit, sri.requested_unit, 'unit')) ORDER BY sri.id SEPARATOR ', ') AS items
@@ -692,7 +696,10 @@ router.get('/summary', async (req, res, next) => {
       recentStockOut: recentActivities.filter((movement) => movement.direction === 'Out').slice(0, 5),
       recentBinCards,
       lowStockItems,
-      requestsAwaitingAction,
+      requestsAwaitingAction: requestsAwaitingAction.map((row) => ({
+        ...row,
+        requisitionDisplayReference: requisitionDisplayReference(row)
+      })),
       expectedDeliveries: expectedDeliveriesList
     });
   } catch (error) {
@@ -1173,7 +1180,8 @@ async function loadExpectedDelivery(connection, purchaseOrderId, userId, lock = 
         s.id AS supplierId, s.name AS supplier, s.email AS supplierEmail,
         s.phone AS supplierPhone, s.contact_name AS supplierContactName,
         officer.name AS procurementOfficer, officer.id AS procurementOfficerId,
-        r.id AS requisitionId, r.reference AS requisitionReference
+        r.id AS requisitionId, r.reference AS requisitionReference,
+        ${REQUISITION_DISPLAY_SQL}
      FROM purchase_orders p
      JOIN suppliers s ON s.id = p.supplier_id
      LEFT JOIN users officer ON officer.id = p.created_by
@@ -1237,6 +1245,8 @@ async function loadExpectedDelivery(connection, purchaseOrderId, userId, lock = 
   ) : [[]];
   return {
     ...order,
+    requisitionDisplayReference: order.requisitionId
+      ? requisitionDisplayReference(order) : null,
     supplierContact: order.supplierContact || null,
     supplierAddress: order.supplierAddress || null,
     deliveryInformation: [order.type, order.supplierContact, order.supplierAddress]
@@ -1565,6 +1575,7 @@ router.get('/issue-requests', async (req, res, next) => {
           r.submitted_at AS submittedAt, r.forwarded_at AS forwardedAt,
           r.routing_comments AS supervisorComments, r.status AS requisitionStatus, su.name AS supervisorName,
           sr.department_id AS departmentId, d.name AS department,
+          ${REQUISITION_DISPLAY_SQL},
           u.id AS requesterId, u.name AS requester, u.email AS requesterEmail,
           sri.id AS storeRequestItemId, sri.item_id AS itemId,
           COALESCE(i.name, sri.requested_item_name) AS itemName,
@@ -1621,6 +1632,7 @@ router.get('/routed-requests', async (req, res, next) => {
           (SELECT v.supervisor_response FROM stock_verifications v WHERE v.store_request_id = sr.id
             ORDER BY v.round DESC, v.id DESC LIMIT 1) AS verificationSupervisorResponse,
           su.name AS supervisorName, d.name AS department,
+          ${REQUISITION_DISPLAY_SQL},
           u.id AS requesterId, u.name AS requester, u.email AS requesterEmail,
           sri.id AS storeRequestItemId, sri.item_id AS itemId,
           COALESCE(i.name, sri.requested_item_name) AS itemName,
@@ -1677,7 +1689,8 @@ router.post('/requests/:id/decision', async (req, res, next) => {
       `SELECT sr.id, sr.reference, sr.requisition_id AS requisitionId,
           sr.department_id AS departmentId, sr.status,
           sr.stockkeeper_decision AS previousDecision,
-          r.reference AS requisitionReference, r.status AS requisitionStatus,
+          r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
+          r.status AS requisitionStatus,
           r.supervisor_id AS supervisorId, u.id AS requesterId, u.name AS requesterName
        FROM store_requests sr
        JOIN requisitions r ON r.id = sr.requisition_id
@@ -1741,7 +1754,7 @@ router.post('/requests/:id/decision', async (req, res, next) => {
     await writeAudit(connection, req.user.id, decision === 'Accepted' ? 'stock_request_accepted' : 'stock_request_rejected',
       'store_request', id, { decision, comments, reason: decision === 'Rejected' ? reason : null, affected });
     const title = decision === 'Accepted' ? 'Stock Keeper accepted request' : 'Stock request rejected';
-    const body = `${req.user.name} ${decision === 'Accepted' ? 'accepted' : 'rejected'} ${request.requisitionReference}. ${affected}. ${decision === 'Rejected' ? `Reason: ${reason}.` : ''} ${comments ? `Comments: ${comments}` : ''}`.trim();
+    const body = `${req.user.name} ${decision === 'Accepted' ? 'accepted' : 'rejected'} ${requisitionDisplayReference(request)}. ${affected}. ${decision === 'Rejected' ? `Reason: ${reason}.` : ''} ${comments ? `Comments: ${comments}` : ''}`.trim();
     const link = `#/supervisor/Approvals?request=${request.requisitionId}`;
     await notifySupervisor(connection, request, title, body, link, 'stock_request_decision');
     await notifyUsers(connection, [request.requesterId], title, body,
@@ -1784,6 +1797,7 @@ router.get('/routed-requests/:id', async (req, res, next) => {
            r.budget_code AS budgetCode, r.priority,
            r.status AS requisitionStatus, r.required_by AS requiredBy,
            r.submitted_at AS submittedAt, r.forwarded_at AS forwardedAt,
+           ${REQUISITION_DISPLAY_SQL},
            r.routing_comments AS supervisorComments, r.routing_destination AS routingDestination,
            (SELECT v.outcome FROM stock_verifications v WHERE v.store_request_id = sr.id
              ORDER BY v.round DESC, v.id DESC LIMIT 1) AS verificationOutcome,
@@ -1970,7 +1984,8 @@ router.post('/routed-requests/:id/return-shortage', async (req, res, next) => {
     const [requests] = await connection.execute(
       `SELECT sr.id, sr.reference, sr.requisition_id AS requisitionId,
            sr.department_id AS departmentId, sr.status,
-           r.reference AS requisitionReference, r.supervisor_id AS supervisorId,
+           r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
+           r.supervisor_id AS supervisorId,
            u.name AS requesterName
         FROM store_requests sr
         JOIN requisitions r ON r.id = sr.requisition_id
@@ -2069,11 +2084,11 @@ router.post('/routed-requests/:id/return-shortage', async (req, res, next) => {
     );
     for (const supervisor of supervisors) {
       await createNotification(connection, supervisor.id, 'Stock shortage returned for routing',
-        `${req.user.name} reported ${unavailableQuantity} ${line.itemName} unavailable for ${request.requisitionReference}. Review and route the shortfall.`,
+        `${req.user.name} reported ${unavailableQuantity} ${line.itemName} unavailable for ${requisitionDisplayReference(request)}. Review and route the shortfall.`,
         `#/supervisor/Approvals?request=${request.requisitionId}&return=${returnId}`, 'stock_return');
     }
     await createNotification(connection, request.requesterId, 'Stock shortage reported',
-      `${unavailableQuantity} ${line.itemName} for ${request.requisitionReference} was unavailable in physical stock. Your Supervisor will review the shortfall.`,
+      `${unavailableQuantity} ${line.itemName} for ${requisitionDisplayReference(request)} was unavailable in physical stock. Your Supervisor will review the shortfall.`,
       `#/requester/My%20Procurement%20Requests?request=${request.requisitionId}`, 'stock_return');
     await connection.commit();
     return res.status(201).json({
@@ -2123,7 +2138,8 @@ router.post('/routed-requests/:id/verification', async (req, res, next) => {
     const [requests] = await connection.execute(
       `SELECT sr.id, sr.reference, sr.requisition_id AS requisitionId,
           sr.department_id AS departmentId, sr.stockkeeper_decision AS stockkeeperDecision,
-          r.reference AS requisitionReference, r.status AS requisitionStatus,
+          r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
+          r.status AS requisitionStatus,
           r.supervisor_id AS supervisorId, u.id AS requesterId, u.name AS requesterName
        FROM store_requests sr
        JOIN requisitions r ON r.id = sr.requisition_id
@@ -2323,8 +2339,8 @@ router.post('/routed-requests/:id/verification', async (req, res, next) => {
     const title = outcome === 'Clarification Requested' ? 'Stock verification clarification'
       : `Stock verification: ${outcome}`;
     const body = outcome === 'Clarification Requested'
-      ? `${req.user.name} needs clarification for ${request.requisitionReference}: ${comments}`
-      : `${req.user.name} verified ${request.requisitionReference} as ${outcome}. ${itemSummary}${comments ? ` Comments: ${comments}` : ''}`;
+      ? `${req.user.name} needs clarification for ${requisitionDisplayReference(request)}: ${comments}`
+      : `${req.user.name} verified ${requisitionDisplayReference(request)} as ${outcome}. ${itemSummary}${comments ? ` Comments: ${comments}` : ''}`;
     await notifySupervisor(connection, request, title, body,
       `#/supervisor/Approvals?request=${request.requisitionId}`, 'stock_verification');
     await notifyUsers(connection, [request.requesterId], title, body,
@@ -2341,12 +2357,12 @@ router.post('/routed-requests/:id/verification', async (req, res, next) => {
       statusLabel: statusLabel(nextStatus),
       items: records,
       message: outcome === 'Fully Available'
-        ? `Stock verification submitted for ${request.requisitionReference}: all requested items are fully available.`
+        ? `Stock verification submitted for ${requisitionDisplayReference(request)}: all requested items are fully available.`
         : outcome === 'Partially Available'
-          ? `Stock verification submitted for ${request.requisitionReference}: some requested items are partially available. The Supervisor can review and escalate any shortfall.`
+          ? `Stock verification submitted for ${requisitionDisplayReference(request)}: some requested items are partially available. The Supervisor can review and escalate any shortfall.`
           : outcome === 'Not Available'
-            ? `Stock verification submitted for ${request.requisitionReference}: no requested stock is available. The Supervisor can review and escalate the shortfall.`
-            : `Clarification request sent to the Supervisor for ${request.requisitionReference}.`
+            ? `Stock verification submitted for ${requisitionDisplayReference(request)}: no requested stock is available. The Supervisor can review and escalate the shortfall.`
+            : `Clarification request sent to the Supervisor for ${requisitionDisplayReference(request)}.`
     });
   } catch (error) {
     await connection.rollback();
@@ -2386,7 +2402,8 @@ router.post('/transactions/stock-out', async (req, res, next) => {
     const [[request]] = await connection.execute(
       `SELECT sr.id, sr.reference, sr.requester_id AS requesterId, sr.department_id AS departmentId,
            sr.requisition_id AS requisitionId, sr.purpose, r.status AS requisitionStatus,
-           r.reference AS requisitionReference, r.supervisor_id AS supervisorId,
+           r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
+           r.supervisor_id AS supervisorId,
            u.name AS requesterName, d.name AS departmentName
        FROM store_requests sr
        LEFT JOIN requisitions r ON r.id = sr.requisition_id
@@ -2584,7 +2601,8 @@ router.post('/requests/:id/issue', async (req, res, next) => {
       `SELECT sr.id, sr.reference, sr.requester_id AS requesterId, sr.department_id AS departmentId,
           sr.requisition_id AS requisitionId, sr.purpose, sr.status AS requestStatus,
           sr.stockkeeper_decision AS stockkeeperDecision, r.status AS requisitionStatus,
-          r.reference AS requisitionReference, r.routing_destination AS routingDestination,
+          r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
+          r.routing_destination AS routingDestination,
           r.supervisor_id AS supervisorId, u.name AS requesterName, d.name AS departmentName
        FROM store_requests sr
        JOIN requisitions r ON r.id = sr.requisition_id

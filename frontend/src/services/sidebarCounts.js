@@ -15,7 +15,7 @@ const MODULE_READ_PAGES = new Set([
   'Approvals', 'Procurement Requests', 'Notifications',
   'My Procurement Requests', 'Requests from Supervisors', 'Stock Overview',
   'Stock In', 'Stock Out', 'Inventory Reports', 'Bin Card',
-  'Payment Requests', 'Requests from Supervisors', 'Instructions', 'Payment Records',
+  'Payment Requests', 'Requests from Supervisors', 'Instructions', 'Emergency Requests', 'Payment Records',
   'All Documents', 'Reports', 'Ledger'
 ]);
 

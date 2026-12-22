@@ -33,6 +33,7 @@ const createdPricingResponseIds = [];
 const createdGmailMessageIds = [];
 const createdNotificationIds = [];
 const createdMessageIds = [];
+let createdLegacyRequestorRoleId = null;
 
 function tokenFor(user) {
   return jwt.sign({ id: user.id }, process.env.JWT_SECRET);
@@ -216,6 +217,23 @@ async function createMovementInDepartment(itemId, departmentId, suffix) {
 
 before(async () => {
   await applySchemaMigrations();
+  const [[requestorRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'requestor' LIMIT 1");
+  let requestorRoleId = requestorRole?.id;
+  if (!requestorRoleId) {
+    const [insertedRole] = await pool.execute(
+      "INSERT INTO roles (slug, name, description) VALUES ('requestor', 'Requester', 'Legacy requester role used by portal API test fixtures.')"
+    );
+    requestorRoleId = Number(insertedRole.insertId);
+    createdLegacyRequestorRoleId = requestorRoleId;
+  }
+  await pool.execute(
+    `INSERT IGNORE INTO role_permissions (role_id, permission_id, granted_by)
+     SELECT ?, rp.permission_id, rp.granted_by
+       FROM role_permissions rp
+       JOIN roles supervisor ON supervisor.id = rp.role_id
+      WHERE supervisor.slug = 'supervisor'`,
+    [requestorRoleId]
+  );
   server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}/api`;
@@ -360,6 +378,10 @@ after(async () => {
   if (createdUserIds.length) {
     await pool.execute(`DELETE FROM audit_logs WHERE entity_type = 'user' AND entity_id IN (${createdUserIds.map(() => '?').join(',')})`, createdUserIds.map(String));
     await pool.execute(`DELETE FROM users WHERE id IN (${createdUserIds.map(() => '?').join(',')})`, createdUserIds);
+  }
+  if (createdLegacyRequestorRoleId) {
+    await pool.execute('DELETE FROM role_permissions WHERE role_id = ?', [createdLegacyRequestorRoleId]);
+    await pool.execute('DELETE FROM roles WHERE id = ?', [createdLegacyRequestorRoleId]);
   }
   if (createdDepartmentIds.length) {
     await pool.execute(`DELETE FROM audit_logs WHERE entity_type = 'department' AND entity_id IN (${createdDepartmentIds.map(() => '?').join(',')})`, createdDepartmentIds.map(String));
@@ -2895,7 +2917,12 @@ function normalizedMessage(raw) {
 function linksIn(message) {
   return [...normalizedMessage(message).matchAll(/https?:\/\/[^\s"<>']+/g)]
     .map((match) => match[0])
-    .filter((link) => link.includes('/supplier/RFQ?token='));
+    .map((link) => link.replace(/[),.;]+$/, ''))
+    .filter((link) => /\/supplier\/rfq\/shared\//i.test(link));
+}
+
+function sharedTokenFrom(link) {
+  return /\/supplier\/rfq\/shared\/([^/?#\s"']+)/i.exec(link)?.[1] || '';
 }
 
 function purchaseOrderLinksIn(message) {
@@ -3343,37 +3370,105 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(duplicate.data.duplicate, true);
     assert.equal(duplicate.data.id, rfq.data.id);
     assert.equal(relay.messages.length, 3, 'a duplicate submission must not send another RFQ email');
+    const sharedLink = await request(`/rfqs/${rfq.data.id}/shared-link`, {
+      method: 'POST', user: users.procurement
+    });
+    assert.equal(sharedLink.response.status, 200, sharedLink.data.message);
+    assert.equal(sharedLink.data.responseLink, rfq.data.emailDelivery.responseLink);
 
     const deliveryResponse = await request(`/rfqs/${rfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.equal(deliveryResponse.response.status, 200);
     assert.equal(deliveryResponse.data.deliveries.length, 3);
     assert.equal(deliveryResponse.data.summary['Accepted by Email Provider'], 3);
     assert.equal(deliveryResponse.data.summary.Delivered, 0, 'SMTP acceptance must never be reported as Delivered');
-    const tokens = [];
+    const sharedTokens = [];
     relay.messages.forEach((message, index) => {
       const supplier = [supplierA, supplierB, supplierC][index];
       const links = linksIn(message);
       // Multipart HTML + plain text legitimately repeat the same URL.
       assert.equal(new Set(links).size, 1,
-        `each email must contain only one distinct Supplier-specific link: ${[...new Set(links)].map((link) => {
+        `each email must contain only one distinct shared RFQ link: ${[...new Set(links)].map((link) => {
           const index = normalizedMessage(message).indexOf(link);
           const context = normalizedMessage(message).slice(Math.max(0, index - 100), index);
           return `${context.includes('href=') ? 'HTML' : 'text'} ${link.split('?')[0]}?token=[redacted]`;
         }).join(', ')}`);
-      assert.ok(links[0].startsWith(`${expectedPublicBase.replace(/\/+$/, '')}/#/supplier/RFQ?token=`));
-      tokens.push(tokenFrom(links[0]));
-      assert.ok(tokens[index], 'RFQ link must contain a token');
+      assert.ok(links[0].startsWith(`${expectedPublicBase.replace(/\/+$/, '')}/supplier/rfq/shared/`));
+      sharedTokens.push(sharedTokenFrom(links[0]));
+      assert.ok(sharedTokens[index], 'RFQ link must contain a token');
       assert.match(normalizedMessage(message), /HHR\/\d{2}\/\d{2}\/\d{4}/);
       assert.ok(!normalizedMessage(message).includes(rfq.data.reference), 'supplier email uses the requisition reference, not the internal RFQ reference');
       assert.ok(normalizedMessage(message).includes('QA item EMAIL3'));
+      assert.match(normalizedMessage(message), /enter your supplier name in the quotation form/i);
       assert.ok(!/Unit price|Estimated unit price|GRAND TOTAL/i.test(normalizedMessage(message)));
       const others = [supplierA, supplierB, supplierC].filter((entry) => entry.id !== supplier.id);
       for (const other of others) assert.ok(!normalizedMessage(message).includes(other.email));
     });
-    assert.equal(new Set(tokens).size, 3, 'each Supplier must receive a unique link');
+    assert.equal(new Set(sharedTokens).size, 1, 'all invited Suppliers must receive the same RFQ link');
+    assert.equal(rfq.data.emailDelivery.responseLink, linksIn(relay.messages[0])[0]);
 
+    const sharedToken = sharedTokens[0];
+    const sharedPage = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(sharedToken)}`);
+    assert.equal(sharedPage.status, 200);
+    const sharedPageData = await sharedPage.json();
+    assert.equal(sharedPageData.rfq.reference, rfq.data.reference);
+    assert.ok(Array.isArray(sharedPageData.rfq.items));
+    assert.equal(Object.hasOwn(sharedPageData, 'suppliers'), false);
+    assert.equal(sharedPageData.rfq.supplier, null);
+    assert.equal(sharedPageData.rfq.quotation, null);
+    const externalSupplierName = `QA External Supplier ${stamp}`;
+    const externalSupplierCompany = `QA External Company ${stamp}`;
+    const externalSupplierSelection = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(sharedToken)}/select-supplier`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supplierName: externalSupplierName, company: externalSupplierCompany })
+    });
+    const externalSupplier = await externalSupplierSelection.json();
+    assert.equal(externalSupplierSelection.status, 200, externalSupplier.message);
+    const externalSupplierPage = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(externalSupplier.supplierToken)}`);
+    assert.equal(externalSupplierPage.status, 200);
+    const externalSupplierDocument = await externalSupplierPage.json();
+    assert.equal(externalSupplierDocument.rfq.supplier.name, externalSupplierName);
+    assert.equal(externalSupplierDocument.rfq.supplier.company, externalSupplierCompany);
+    const [[externalSupplierRecord]] = await pool.execute(
+      'SELECT id FROM suppliers WHERE name = ? AND company = ? ORDER BY id DESC LIMIT 1',
+      [externalSupplierName, externalSupplierCompany]
+    );
+    assert.ok(externalSupplierRecord);
+    createdSupplierIds.push(Number(externalSupplierRecord.id));
+    const externalItems = externalSupplierDocument.rfq.items.map((item) => ({
+      requisitionItemId: item.requisitionItemId,
+      unitPrice: 125
+    }));
+    const externalQuote = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(externalSupplier.supplierToken)}/quotation`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        company: externalSupplierCompany,
+        deliveryDays: 5,
+        items: externalItems
+      })
+    });
+    assert.equal(externalQuote.status, 200, await externalQuote.text());
+    const [[externalSupplierCounts]] = await pool.execute(
+      `SELECT COUNT(DISTINCT fs.supplier_id) AS supplierCount, COUNT(DISTINCT q.id) AS quotationCount
+         FROM rfq_suppliers fs
+         LEFT JOIN quotations q ON q.rfq_id = fs.rfq_id AND q.supplier_id = fs.supplier_id
+        WHERE fs.rfq_id = ? AND fs.supplier_id = ?`,
+      [rfq.data.id, externalSupplierRecord.id]
+    );
+    assert.equal(Number(externalSupplierCounts.supplierCount), 1);
+    assert.equal(Number(externalSupplierCounts.quotationCount), 1);
+
+    const tokens = [];
     for (let index = 0; index < 3; index += 1) {
       const supplier = [supplierA, supplierB, supplierC][index];
+      const selection = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(sharedToken)}/select-supplier`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ supplierName: supplier.name })
+      });
+      const selected = await selection.json();
+      assert.equal(selection.status, 200, selected.message);
+      tokens.push(selected.supplierToken);
+      assert.ok(tokens[index]);
+
       const opened = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[index])}`);
       assert.equal(opened.status, 200);
       const document = await opened.json();
@@ -3399,6 +3494,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       });
       assert.equal(quote.status, 200, await quote.text());
     }
+    assert.equal(new Set(tokens).size, 3, 'supplier selection must issue a supplier-specific form token');
     await pool.execute(
       'UPDATE rfq_link_tokens SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 SECOND) WHERE token_hash = ?',
       [hashRfqToken(tokens[1])]
@@ -3408,32 +3504,30 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.match((await expiredLink.json()).message, /expired/i);
 
     const supplierADelivery = deliveryResponse.data.deliveries.find((row) => Number(row.supplierId) === supplierA.id);
+    const messagesBeforeResend = relay.messages.length;
     const replacement = await request(
       `/rfqs/${rfq.data.id}/email-deliveries/${supplierADelivery.id}/resend`,
       { method: 'POST', user: users.procurement }
     );
     assert.equal(replacement.response.status, 200, replacement.data.message);
-    assert.equal(relay.messages.length, 4);
-    const replacementToken = tokenFrom(linksIn(relay.messages[3])[0]);
+    assert.equal(relay.messages.length, messagesBeforeResend + 1);
+    const replacementToken = sharedTokenFrom(linksIn(relay.messages[relay.messages.length - 1])[0]);
     assert.ok(replacementToken);
-    assert.notEqual(replacementToken, tokens[0]);
-    const revokedLink = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[0])}`);
-    assert.equal(revokedLink.status, 410);
-    assert.match((await revokedLink.json()).message, /revoked/i);
-    const replacementLink = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(replacementToken)}`);
+    assert.equal(replacementToken, sharedToken, 'resending to a supplier must reuse the shared link');
+    const replacementLink = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(replacementToken)}`);
     assert.equal(replacementLink.status, 200);
 
     const quotes = await request(`/rfqs/${rfq.data.id}/quotations`, { user: users.procurement });
-    assert.equal(quotes.data.quotations.length, 3);
+    assert.equal(quotes.data.quotations.length, 4);
     const openedStatus = await request(`/rfqs/${rfq.data.id}/email-deliveries`, { user: users.procurement });
-    assert.equal(openedStatus.data.summary.Opened, 4);
+    assert.equal(openedStatus.data.summary.Opened, 3);
 
     const noFailedRetry = await request(`/rfqs/${rfq.data.id}/emails/retry-failed`, { method: 'POST', user: users.procurement });
     assert.equal(noFailedRetry.data.result.accepted, 0, 'retry must not resend to Suppliers already accepted');
-    assert.equal(relay.messages.length, 4);
 
     const singleSupplier = await makeSupplier(`QA Email Single Supplier ${stamp}`, `qa.supplier.single.${stamp}@example.test`);
     const singleRequisition = await forwardedRequest('EMAIL1');
+    const messagesBeforeSingleRfq = relay.messages.length;
     const singleRfq = await request('/rfqs', {
       method: 'POST', user: users.procurement,
       body: { requisitionId: singleRequisition.id, supplierIds: [singleSupplier.id], dueDate: futureBusinessDate() }
@@ -3442,16 +3536,17 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     createdRfqIds.push(singleRfq.data.id);
     assert.equal(singleRfq.data.emailDelivery.accepted, 1);
     assert.equal(singleRfq.data.emailDelivery.failed, 0);
-    assert.equal(relay.messages.length, 5);
+    assert.equal(relay.messages.length, messagesBeforeSingleRfq + 1);
+    assert.equal(linksIn(relay.messages[relay.messages.length - 1]).length > 0, true);
     const singleDeliveries = await request(`/rfqs/${singleRfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.equal(singleDeliveries.data.deliveries.length, 1);
     assert.equal(singleDeliveries.data.deliveries[0].recipientEmail, singleSupplier.email);
     assert.equal(singleDeliveries.data.deliveries[0].status, 'Accepted by Email Provider');
-    assert.equal(linksIn(relay.messages[4]).length > 0, true);
 
     const invalidSupplier = await makeSupplier(`QA Invalid Email ${stamp}`, 'not-an-email');
     const validSupplier = await makeSupplier(`QA Valid Email ${stamp}`, `qa.valid.${stamp}@example.test`);
     const secondRequisition = await forwardedRequest('EMAILINV');
+    const messagesBeforeInvalidRfq = relay.messages.length;
     const invalidRfq = await request('/rfqs', {
       method: 'POST', user: users.procurement,
       body: { requisitionId: secondRequisition.id, supplierIds: [invalidSupplier.id, validSupplier.id], dueDate: futureBusinessDate() }
@@ -3459,7 +3554,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(invalidRfq.response.status, 201, invalidRfq.data.message);
     createdRfqIds.push(invalidRfq.data.id);
     assert.equal(invalidRfq.data.emailDelivery.failed, 1);
-    assert.equal(relay.messages.length, 6);
+    assert.equal(relay.messages.length, messagesBeforeInvalidRfq + 1);
     const invalidDeliveries = await request(`/rfqs/${invalidRfq.data.id}/email-deliveries`, { user: users.procurement });
     const invalidRecord = invalidDeliveries.data.deliveries.find((row) => row.supplierId === invalidSupplier.id);
     assert.equal(invalidRecord.status, 'Failed');
@@ -3480,7 +3575,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(failedRfq.response.status, 201, failedRfq.data.message);
     createdRfqIds.push(failedRfq.data.id);
     assert.equal(failedRfq.data.emailDelivery.failed, 2);
-    assert.equal(relay.messages.length, 6, 'a provider failure must not produce a queued message');
+    assert.equal(relay.messages.length, messagesBeforeInvalidRfq + 1, 'a provider failure must not produce a queued message');
     const failedDeliveries = await request(`/rfqs/${failedRfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.equal(failedDeliveries.data.summary.Failed, 2);
     assert.ok(failedDeliveries.data.deliveries.every((row) => row.errorDetails?.message));
