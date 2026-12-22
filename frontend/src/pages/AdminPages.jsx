@@ -1,7 +1,7 @@
 import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, Download, Eye,
+  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, Eye,
   FileSpreadsheet, KeyRound, LoaderCircle, MoreHorizontal, Pencil, Plus, RefreshCw,
   Search, Trash2, Upload, Users, X
 } from 'lucide-react';
@@ -9,7 +9,7 @@ import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.js
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel } from '../utils/format.js';
-import { csvRowsToUsers, downloadCsv, parseCsv } from '../utils/csv.js';
+import { csvRowsToUsers, parseCsv } from '../utils/csv.js';
 import { departmentDependencyText, requiresDepartmentReassignment } from '../utils/deletePolicy.js';
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 import { userCan } from '../utils/ability.js';
@@ -154,7 +154,6 @@ function DepartmentPicker({ departments, value, onChange }) {
     </div>}
   </div>;
 }
-const TEMPLATE_HEADERS = ['First Name', 'Last Name', 'Email', 'Role', 'Department', 'Phone Number'];
 const USERS_PAGE_SIZE = 8;
 const primaryActionClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-black bg-reference px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2';
 const secondaryActionClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-3.5 py-2 text-xs font-semibold text-black transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2';
@@ -400,13 +399,6 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  function downloadTemplate() {
-    downloadCsv('procurement-users-template.csv', [
-      TEMPLATE_HEADERS,
-      ['Jane', 'Doe', 'jane.doe@example.org', 'supervisor', defaultDepartment?.name || departments[0]?.name || 'Procurement', '+250 700 000 000']
-    ]);
-  }
-
   async function handleFile(event) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -437,36 +429,20 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
     finally { setBusy(false); }
   }
 
-  function downloadErrors() {
-    downloadCsv('procurement-users-import-errors.csv', [
-      ['Row', 'Name', 'Email', 'Role', 'Department', 'Errors'],
-      ...report.rows.filter((row) => !row.valid).map((row) => [row.row, row.name, row.email, row.role, row.department, row.errors.join('; ')])
-    ]);
-  }
-
-  function downloadCredentials() {
-    downloadCsv('procurement-users-credentials.csv', [
-      ['Row', 'Name', 'Email', 'Temporary password'],
-      ...summary.imported.map((row) => [row.row, row.name, row.email, row.temporaryPassword])
-    ]);
-  }
-
   return <Modal title="Add users by template" onClose={onClose}>
     <div className="space-y-4">
       {!summary && <>
         <div className="flex flex-wrap gap-2">
-          <button onClick={downloadTemplate} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold"><Download size={14} />Download CSV template</button>
           <button onClick={() => inputRef.current?.click()} className="flex items-center gap-2 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Upload size={14} />Choose completed file</button>
           <input ref={inputRef} type="file" accept=".csv,text/csv" onChange={handleFile} className="hidden" />
         </div>
-        <p className="text-xs text-black">CSV opens in Excel. Required columns: First Name, Last Name, Email, Role, Department. Phone Number is optional. A secure temporary password is generated for every imported account.{defaultDepartment?.name ? ` Rows with a blank Department will be assigned to ${defaultDepartment.name}.` : ''}</p>
+        <p className="text-xs text-black">Upload a comma-separated file with First Name, Last Name, Email, Role, and Department columns. Phone Number is optional. A secure temporary password is generated for every imported account.{defaultDepartment?.name ? ` Rows with a blank Department will be assigned to ${defaultDepartment.name}.` : ''}</p>
         <ErrorMessage>{error}</ErrorMessage>
         {busy && <p className="text-xs text-black">Validating file…</p>}
         {report && <div className="space-y-3">
           <div className="flex flex-wrap gap-3 text-xs font-bold">
             <span className="text-black">{report.validCount} valid</span>
             <span className="text-black">{report.invalidCount} invalid</span>
-            {report.invalidCount > 0 && <button onClick={downloadErrors} className="flex items-center gap-1 text-black underline"><FileSpreadsheet size={13} />Download error report</button>}
           </div>
           <div className="max-h-64 overflow-auto rounded-lg border border-brand">
             <table className="w-full min-w-[560px] text-left text-xs">
@@ -482,10 +458,18 @@ function BulkImportDialog({ departments, defaultDepartment, onValidate, onImport
       </>}
       {summary && <div className="space-y-4">
         <div className="rounded-lg bg-white px-3 py-3 text-xs text-black"><strong>{summary.imported.length} user(s) imported.</strong> {summary.failed.length ? `${summary.failed.length} row(s) failed validation and were skipped.` : 'All rows were imported.'}</div>
-        <div className="flex flex-wrap gap-2">
-          {summary.imported.length > 0 && <button onClick={downloadCredentials} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold"><Download size={14} />Download temporary passwords</button>}
-          {summary.failed.length > 0 && <button onClick={downloadErrors} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold"><FileSpreadsheet size={14} />Download error report</button>}
-        </div>
+        {summary.imported.length > 0 && <div className="max-h-56 overflow-auto rounded-lg border border-brand">
+          <table className="w-full min-w-[560px] text-left text-xs">
+            <thead className="bg-white text-[10px] uppercase text-black"><tr>
+              {['Name', 'Email', 'Temporary password'].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}
+            </tr></thead>
+            <tbody className="divide-y">{summary.imported.map((row) => <tr key={row.row}>
+              <td className="px-3 py-2">{row.name}</td>
+              <td className="px-3 py-2">{row.email}</td>
+              <td className="px-3 py-2 font-mono">{row.temporaryPassword || 'Password supplied by administrator'}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
         {summary.failed.length > 0 && <div className="max-h-40 overflow-auto rounded-lg border border-brand text-xs">{summary.failed.map((row) => <div key={row.row} className="border-b px-3 py-2 last:border-0">Row {row.row} · {row.email || '—'} · {row.errors.join(', ')}</div>)}</div>}
         <div className="flex justify-end"><button onClick={onClose} className="rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black">Done</button></div>
       </div>}

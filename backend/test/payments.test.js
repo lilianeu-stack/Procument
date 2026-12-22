@@ -502,22 +502,19 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   assert.equal(hodDetail.status, 200);
   assert.equal(hodDetail.data.request.payments[1].momoIdentificationType, null);
   assert.equal(hodDetail.data.request.payments[1].momoIdentificationValue, null);
-  const reportResponse = await fetch(`${baseUrl}/exports/pettyCashPayments/csv`, {
+  const reportResponse = await fetch(`${baseUrl}/exports/pettyCashPayments/rows`, {
     headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` }
   });
   assert.equal(reportResponse.status, 200);
-  const reportCsv = await reportResponse.text();
-  assert.ok(reportCsv.includes('PHONE_NUMBER: +250 788 123 456'));
-  assert.ok(reportCsv.includes('MOMO_CODE:   *182*8#  '));
+  const reportData = await reportResponse.json();
+  const reportText = JSON.stringify(reportData.rows);
+  assert.ok(reportText.includes('PHONE_NUMBER: +250 788 123 456'));
+  assert.ok(reportText.includes('MOMO_CODE:   *182*8#  '));
   const confirmationResponse = await fetch(
     `${baseUrl}/exports/record/pettyCashInstruction/${instructionId}/csv`,
     { headers: { Authorization: `Bearer ${tokenFor(pettyCash)}` } }
   );
-  assert.equal(confirmationResponse.status, 200);
-  const confirmationCsv = await confirmationResponse.text();
-  assert.ok(confirmationCsv.includes('MoMo identification type'));
-  assert.ok(confirmationCsv.includes('+250 788 123 456'));
-  assert.ok(confirmationCsv.includes('  *182*8#  '));
+  assert.equal(confirmationResponse.status, 400);
   for (const format of ['pdf', 'xlsx']) {
     const confirmationResponse = await fetch(
       `${baseUrl}/exports/record/pettyCashInstruction/${instructionId}/${format}`,

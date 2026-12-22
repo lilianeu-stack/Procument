@@ -332,6 +332,9 @@ function requisitionQuery(where = '') {
       r.department_id AS departmentId, d.name AS department,
       r.requester_id AS requesterId, u.name AS requester, u.email AS requesterEmail,
       u.phone AS requesterPhone,
+      r.revision AS revision, r.last_edited_at AS lastEditedAt,
+      r.last_edited_by AS lastEditedBy, editor.name AS lastEditedByName,
+      r.edit_locked_at AS editLockedAt,
       r.supervisor_id AS supervisorId, su.name AS supervisorName,
       r.supervisor_decision AS supervisorDecision,
       r.supervisor_decision_at AS supervisorDecisionAt,
@@ -354,6 +357,7 @@ function requisitionQuery(where = '') {
     LEFT JOIN users hod ON hod.id = r.hod_id
     LEFT JOIN users finfwd ON finfwd.id = r.finance_forwarded_by
     LEFT JOIN users finrev ON finrev.id = r.finance_reviewed_by
+    LEFT JOIN users editor ON editor.id = r.last_edited_by
     LEFT JOIN departments fwd_d ON fwd_d.id = fwd.department_id
     LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
     LEFT JOIN requisition_attachments ra ON ra.requisition_id = r.id
@@ -371,6 +375,9 @@ function mapRequisition(row) {
     attachmentCount: Number(row.attachmentCount) || 0,
     departmentId: row.departmentId ?? null,
     requesterId: Number(row.requesterId),
+    revision: Number(row.revision) || 0,
+    lastEditedBy: row.lastEditedBy == null ? null : Number(row.lastEditedBy),
+    editLockedAt: row.editLockedAt || null,
     supervisorId: row.supervisorId ?? null,
     forwardedBySupervisor: row.forwardedBySupervisor == null ? null : Number(row.forwardedBySupervisor),
     routedBySupervisor: row.routedBySupervisor == null ? null : Number(row.routedBySupervisor),
@@ -461,6 +468,15 @@ function requesterVisibleActivity(entry) {
   }
   if (entry.action === 'hod_approved' && ['Procurement', 'Finance'].includes(source.destination)) {
     details.destination = source.destination;
+  }
+  if (entry.action === 'requisition_edited') {
+    details.fields = source.fields || [];
+    details.changedFields = source.changedFields || [];
+    details.revision = source.revision;
+    details.previousRevision = source.previousRevision;
+    details.editedBy = source.editedBy || entry.actor || null;
+    details.editedAt = source.editedAt || entry.createdAt || null;
+    details.itemChanges = source.itemChanges || null;
   }
   return { ...entry, details };
 }
@@ -815,6 +831,26 @@ async function submitRequisition(connection, requisition, req, response = '', at
 
 const ROUTE_DESTINATIONS = ['Stock Keeper', 'Head of Department'];
 const REQUEST_TYPES = ['GOODS', 'SERVICE'];
+
+// A Supervisor/requester may correct a request until the HOD decides on it.
+// The explicit edit_locked_at marker is authoritative after approval; the
+// status list covers older records and every downstream workflow state.
+const EDITABLE_REQUEST_STATUSES = [
+  REQUISITION_STATUS.DRAFT,
+  REQUISITION_STATUS.SUBMITTED,
+  REQUISITION_STATUS.PENDING,
+  'Pending Supervisor Approval',
+  REQUISITION_STATUS.INFORMATION,
+  REQUISITION_STATUS.FORWARDED_TO_HOD,
+  REQUISITION_STATUS.PENDING_HOD_REVIEW,
+  REQUISITION_STATUS.RETURNED_BY_HOD
+];
+
+function requisitionIsEditable(row) {
+  return Boolean(row)
+    && !row.editLockedAt
+    && EDITABLE_REQUEST_STATUSES.includes(row.status);
+}
 
 function normalizeRouteDestination(value) {
   const destination = text(value, 30);
@@ -1326,51 +1362,163 @@ router.post('/requester/requisitions', allowRoles('requestor', 'supervisor'), as
   } catch (error) { return next(error); }
 });
 
-// Drafts can be corrected in place. Reference, status, Department, ownership
-// and activity history are deliberately untouched: this is an edit, not a new
-// submission and never a workflow transition.
+const EDIT_FIELD_LABELS = {
+  title: 'Title',
+  location: 'Location',
+  justification: 'Justification',
+  budgetCode: 'Budget code',
+  requiredBy: 'Requested date',
+  priority: 'Priority',
+  requestedDestination: 'Destination',
+  requestType: 'Request Type',
+  items: 'Items'
+};
+
+function itemSnapshot(items) {
+  return (items || []).map((item) => ({
+    id: item.id == null ? null : Number(item.id),
+    itemName: item.itemName || '',
+    description: item.description || '',
+    remarks: item.remarks || '',
+    quantity: Number(item.quantity) || 0,
+    unit: item.unit || 'unit'
+  }));
+}
+
+function buildEditDetails(before, after, beforeItems, afterItems, revision) {
+  const oldItems = itemSnapshot(beforeItems);
+  const newItems = itemSnapshot(afterItems);
+  const fields = [];
+  for (const key of Object.keys(EDIT_FIELD_LABELS)) {
+    if (key === 'items') continue;
+    const oldValue = before[key] ?? '';
+    const newValue = after[key] ?? '';
+    if (String(oldValue) !== String(newValue)) {
+      fields.push({ field: key, label: EDIT_FIELD_LABELS[key], old: oldValue, new: newValue });
+    }
+  }
+  if (JSON.stringify(oldItems) !== JSON.stringify(newItems)) {
+    fields.push({ field: 'items', label: EDIT_FIELD_LABELS.items, old: oldItems, new: newItems });
+  }
+  return {
+    action: 'edit',
+    reference: before.reference,
+    previousRevision: Number(before.revision) || 0,
+    revision: Number(revision),
+    fields,
+    changedFields: fields.map((field) => field.field),
+    itemChanges: fields.some((field) => field.field === 'items') ? { before: oldItems, after: newItems } : null,
+    editedBy: before.editedBy || null,
+    editedAt: before.editedAt || null
+  };
+}
+
+function parseExpectedRevision(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const revision = Number(value);
+  if (!Number.isInteger(revision) || revision < 0) {
+    throw httpError(400, 'The expected request revision is invalid.');
+  }
+  return revision;
+}
+
+async function lockRequisitionForEdit(connection, id) {
+  const [rows] = await connection.execute(
+    `SELECT r.id, r.reference, r.status, r.revision, r.requester_id AS requesterId,
+        r.supervisor_id AS supervisorId, r.hod_id AS hodId,
+        r.forwarded_to_hod_at AS forwardedToHodAt, r.edit_locked_at AS editLockedAt
+       FROM requisitions r WHERE r.id = ? FOR UPDATE`,
+    [id]
+  );
+  return rows[0] || null;
+}
+
+// Supervisors (and requesters) may correct their own request while it is still
+// waiting for HOD approval, or after the HOD returned it for clarification.
+// Reference, Department, ownership and status are preserved. Each save creates
+// a revision, an audit record with old/new values, and a HOD notification when
+// a pending request is revised. Approval sets edit_locked_at permanently.
 router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'), async (req, res, next) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
   try {
     const department = await assignedDepartment(req, res);
     if (!department) return;
+    const expectedRevision = parseExpectedRevision(
+      req.body.expectedRevision ?? req.body.revision
+    );
     return await transaction(async (connection) => {
-      const existing = await loadRequisition(connection, id, req, 'requestor');
-      if (existing.status !== REQUISITION_STATUS.DRAFT) {
-        throw httpError(409, 'Only draft requests can be edited.');
+      const locked = await lockRequisitionForEdit(connection, id);
+      if (!locked) throw httpError(404, 'Request not found or you do not have access to it.');
+      if (Number(locked.requesterId) !== Number(req.user.id)) {
+        throw httpError(403, 'Only the requester who created this request may edit it.');
       }
-      const requestType = normalizeRequestType(req.body.requestType);
-      const effectiveType = requestType || normalizeRequestType(existing.requestType);
-      const items = parseItems(req.body.items, { allowEmpty: effectiveType === 'SERVICE' });
-      const title = text(req.body.title, 180);
-      const location = text(req.body.location, 255);
-      const justification = text(req.body.justification, 5000);
-      const budgetCode = text(req.body.budgetCode, 60);
-      const requiredBy = /^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null;
-      const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority) ? req.body.priority : 'Medium';
-      const requestedDestination = normalizeRouteDestination(req.body.destination);
 
-      const [currentRows] = await connection.execute(
-        'SELECT id FROM requisition_items WHERE requisition_id = ?',
+      if (!requisitionIsEditable(locked)) {
+        throw httpError(409, locked.editLockedAt
+          ? 'This request was approved by the Head of Department and can no longer be edited.'
+          : 'This request is no longer awaiting approval and cannot be edited.');
+      }
+      if (expectedRevision !== null && expectedRevision !== Number(locked.revision || 0)) {
+        throw httpError(409, 'This request was revised after you opened it. Reopen it and try again.');
+      }
+      const existing = await loadRequisition(connection, id, req, 'requestor');
+
+      const [beforeRows] = await connection.execute(
+        `SELECT id, item_name AS itemName, description, remarks, quantity, unit
+           FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
         [id]
       );
-      const currentIds = new Set(currentRows.map((row) => Number(row.id)));
-      for (const item of items) {
-        if (item.id !== null && !currentIds.has(item.id)) {
-          throw httpError(400, 'An item does not belong to this draft.');
-        }
+      const beforeItems = beforeRows.map((item) => ({ ...item, id: Number(item.id), quantity: Number(item.quantity) }));
+      const requestType = normalizeRequestType(req.body.requestType);
+      const effectiveType = requestType || normalizeRequestType(existing.requestType);
+      const items = req.body.items === undefined
+        ? beforeItems
+        : parseItems(req.body.items, { allowEmpty: effectiveType === 'SERVICE' });
+      if (!items.length && effectiveType !== 'SERVICE') {
+        throw httpError(400, 'Add at least one item to the request.');
+      }
+      const title = text(req.body.title, 180) || existing.title || '';
+      const location = text(req.body.location, 255) || existing.location || '';
+      const justification = text(req.body.justification, 5000) || existing.justification || '';
+      const budgetCode = text(req.body.budgetCode, 60) || existing.budgetCode || '';
+      const requiredBy = req.body.requiredBy === undefined
+        ? existing.requiredBy || null
+        : (/^\d{4}-\d{2}-\d{2}$/.test(req.body.requiredBy || '') ? req.body.requiredBy : null);
+      const priority = ['Low', 'Medium', 'High', 'Urgent'].includes(req.body.priority)
+        ? req.body.priority : existing.priority || 'Medium';
+      // Once the HOD has the request, the destination stays with the HOD; a
+      // late correction must never silently divert it back to the Stock Keeper.
+      const requestedDestination = locked.forwardedToHodAt
+        ? 'Head of Department'
+        : (normalizeRouteDestination(req.body.destination) || existing.requestedDestination || null);
+      if (effectiveType === 'SERVICE' && requestedDestination === 'Stock Keeper') {
+        throw httpError(400, 'Service requests must be sent to the Head of Department for approval.');
+      }
+      if (existing.status !== REQUISITION_STATUS.DRAFT && (!title || !location || !justification)) {
+        throw httpError(400, 'Complete the title, location, and justification before saving a submitted request.');
       }
 
-      await connection.execute(
+      const currentIds = new Set(beforeItems.map((row) => Number(row.id)));
+      for (const item of items) {
+        if (item.id !== null && !currentIds.has(item.id)) {
+          throw httpError(400, 'An item does not belong to this request.');
+        }
+      }
+      const nextRevision = Number(locked.revision || 0) + 1;
+      const [updateResult] = await connection.execute(
         `UPDATE requisitions
             SET title = ?, location = ?, justification = ?, budget_code = ?,
-              required_by = ?, priority = ?, requested_destination = COALESCE(?, requested_destination),
-              request_type = COALESCE(?, request_type)
-          WHERE id = ? AND status = ?`,
+              required_by = ?, priority = ?, requested_destination = ?, request_type = ?,
+              revision = ?, last_edited_at = NOW(), last_edited_by = ?
+          WHERE id = ? AND revision = ? AND edit_locked_at IS NULL`,
         [title || null, location || null, justification, budgetCode, requiredBy, priority,
-          requestedDestination, requestType, id, REQUISITION_STATUS.DRAFT]
+          requestedDestination, effectiveType, nextRevision, req.user.id,
+          id, Number(locked.revision || 0)]
       );
+      if (updateResult.affectedRows !== 1) {
+        throw httpError(409, 'This request was revised after you opened it. Reopen it and try again.');
+      }
 
       const keptIds = [];
       for (const item of items) {
@@ -1395,24 +1543,64 @@ router.patch('/requester/requisitions/:id', allowRoles('requestor', 'supervisor'
           keptIds.push(Number(inserted.insertId));
         }
       }
-      const placeholders = keptIds.map(() => '?').join(',');
-      await connection.execute(
-        `DELETE FROM requisition_items WHERE requisition_id = ? AND id NOT IN (${placeholders})`,
-        [id, ...keptIds]
+      if (keptIds.length) {
+        await connection.execute(
+          `DELETE FROM requisition_items WHERE requisition_id = ? AND id NOT IN (${keptIds.map(() => '?').join(',')})`,
+          [id, ...keptIds]
+        );
+      } else {
+        await connection.execute('DELETE FROM requisition_items WHERE requisition_id = ?', [id]);
+      }
+
+      const afterValues = {
+        title: title || null, location: location || null, justification,
+        budgetCode: budgetCode || null, requiredBy, priority,
+        requestedDestination, requestType: effectiveType
+      };
+      const beforeValues = {
+        title: existing.title, location: existing.location, justification: existing.justification,
+        budgetCode: existing.budgetCode, requiredBy: existing.requiredBy,
+        priority: existing.priority, requestedDestination: existing.requestedDestination,
+        requestType: normalizeRequestType(existing.requestType)
+      };
+      const detail = buildEditDetails(
+        { ...beforeValues, reference: existing.reference, revision: locked.revision,
+          editedBy: req.user.name, editedAt: new Date().toISOString() },
+        afterValues, beforeItems, items, nextRevision
       );
+      await recordActivity(connection, id, req.user.id, 'requisition_edited', detail,
+        { previousStatus: existing.status, newStatus: existing.status });
+
+      if (HOD_ACTIVE_STATUSES.includes(existing.status) && locked.hodId) {
+        const hodLink = `#/hod/Requests%20from%20Supervisors?request=${id}`;
+        await createNotification(
+          connection, Number(locked.hodId), 'Purchase request revised',
+          `${requisitionDisplayReference(existing)} was revised by ${req.user.name} while awaiting your review. `
+            + `You are approving revision ${nextRevision}. Open the request again before deciding.`,
+          hodLink, 'department_approval',
+          {
+            type: 'information', module: 'Department approval',
+            relatedRecordId: String(id), actionUrl: hodLink,
+            recommendedAction: 'Review the latest revision', requestId: String(existing.reference)
+          }
+        );
+      }
 
       const updated = await loadRequisition(connection, id, req, 'requestor');
+      const parts = await loadRequisitionParts(connection, id, 'requestor');
       return {
         body: {
           id,
           reference: existing.reference,
           status: existing.status,
           statusLabel: statusLabel(existing.status),
-          message: 'Draft updated.',
-          requisition: {
-            ...requesterVisibleRequisition(updated),
-            ...await loadRequisitionParts(connection, id, 'requestor')
-          }
+          revision: nextRevision,
+          editLockedAt: null,
+          canEdit: requisitionIsEditable({ ...locked, revision: nextRevision }),
+          message: existing.status === REQUISITION_STATUS.DRAFT
+            ? 'Draft updated.'
+            : 'Request updated. The latest revision is saved.',
+          requisition: { ...requesterVisibleRequisition(updated), ...parts }
         }
       };
     }, res, next);
@@ -1894,7 +2082,7 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
       const [rows] = await connection.execute(
         `SELECT r.id, r.reference, r.title, r.status, r.department_id AS departmentId,
            r.requester_id AS requesterId, r.supervisor_id AS supervisorId,
-           r.request_type AS requestType,
+           r.request_type AS requestType, r.revision AS revision, r.edit_locked_at AS editLockedAt,
            r.forwarded_to_hod_by AS forwardedToHodBy, r.forwarded_to_hod_at AS forwardedToHodAt,
            r.hod_id AS hodId, r.required_by AS requiredBy, u.name AS requesterName, su.name AS supervisorName,
            d.name AS departmentName, r.justification AS justification, ${REQUISITION_DISPLAY_SQL}
@@ -1914,6 +2102,13 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
       }
       if (!HOD_ACTIVE_STATUSES.includes(requisition.status)) {
         throw httpError(409, 'This request is not waiting for Head of Department review.');
+      }
+      if (requisition.editLockedAt) {
+        throw httpError(409, 'This request was already approved and is permanently locked against edits.');
+      }
+      const expectedRevision = parseExpectedRevision(req.body.expectedRevision ?? req.body.revision);
+      if (expectedRevision !== null && expectedRevision !== Number(requisition.revision || 0)) {
+        throw httpError(409, 'This request was revised after you opened it. Reopen the latest version before deciding.');
       }
       if (requisition.hodId != null && Number(requisition.hodId) !== Number(req.user.id)) {
         // A second HOD may act only if they are also explicitly responsible for
@@ -1941,9 +2136,9 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
                     hod_comments = ?, hod_rejection_reason = NULL, hod_destination = 'Procurement',
                     routing_destination = 'Procurement',
                     forwarded_by_supervisor = NULL,
-                    forwarded_at = NOW()
-              WHERE id = ?`,
-            [status, req.user.id, reason || null, id]
+                    forwarded_at = NOW(), edit_locked_at = NOW()
+              WHERE id = ? AND edit_locked_at IS NULL AND revision = ?`,
+            [status, req.user.id, reason || null, id, Number(requisition.revision || 0)]
           );
         } else {
           status = REQUISITION_STATUS.HOD_APPROVED_FINANCE;
@@ -1955,9 +2150,9 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
                     finance_review_status = 'Pending', finance_reviewed_by = NULL,
                     finance_reviewed_at = NULL, finance_notes = NULL,
                     forwarded_by_supervisor = NULL,
-                    forwarded_at = NOW()
-              WHERE id = ?`,
-            [status, req.user.id, reason || null, req.user.id, id]
+                    forwarded_at = NOW(), edit_locked_at = NOW()
+              WHERE id = ? AND edit_locked_at IS NULL AND revision = ?`,
+            [status, req.user.id, reason || null, req.user.id, id, Number(requisition.revision || 0)]
           );
 
           const amount = '0.00';
@@ -1982,7 +2177,8 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
         await recordActivity(connection, id, req.user.id, 'hod_approved', {
           decision, destination, requestType, reason: reason || null, reference: requisition.reference,
           department: requisition.departmentName, requesterName: requisition.requesterName,
-          supervisorName: requisition.supervisorName
+          supervisorName: requisition.supervisorName,
+          revision: Number(requisition.revision || 0), expectedRevision
         }, { previousStatus: requisition.status, newStatus: status });
         await notifyRoles(connection, destination === 'Finance' ? ['admin', 'finance'] : ['admin', 'procurement'],
           destination === 'Finance' ? 'HOD approved request for Finance' : 'HOD approved request for Procurement',
@@ -2004,17 +2200,18 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
           `UPDATE requisitions
               SET status = ?, hod_id = ?, hod_decision = ?, hod_decision_at = NOW(),
                   hod_comments = ?, hod_rejection_reason = ?
-            WHERE id = ?`,
+            WHERE id = ? AND edit_locked_at IS NULL AND revision = ?`,
           [status, req.user.id,
             decision === 'Reject' ? 'Rejected' : 'Returned for Clarification',
-            reason, reason, id]
+            reason, reason, id, Number(requisition.revision || 0)]
         );
         await recordActivity(connection, id, req.user.id,
           decision === 'Reject' ? 'hod_rejected' : 'returned_by_hod',
           {
             decision, reason, requestType: normalizeRequestType(requisition.requestType),
             reference: requisition.reference,
-            department: requisition.departmentName
+            department: requisition.departmentName,
+            revision: Number(requisition.revision || 0), expectedRevision
           }, { previousStatus: requisition.status, newStatus: status });
         const title = decision === 'Reject'
           ? 'Request rejected by Head of Department' : 'Request returned for clarification';
@@ -2035,6 +2232,8 @@ router.post('/hod/requisitions/:id/decision', allowRoles('approver'), async (req
           destination: decision === 'Approve' ? destination : null,
           status,
           statusLabel: statusLabel(status),
+          revision: Number(requisition.revision || 0),
+          editLockedAt: decision === 'Approve' ? new Date().toISOString() : null,
           message: decision === 'Approve'
             ? `Request approved and sent to ${destination}.`
             : decision === 'Reject' ? 'Request rejected.' : 'Request returned to the Requester for clarification.'

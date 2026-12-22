@@ -24,6 +24,7 @@ const DESTINATION_OPTIONS = [
   }
 ];
 import { isDraft } from '../../utils/status.js';
+import { canEditRequisition, isHodApproved } from '../../utils/requisitionEdit.js';
 
 const UNITS = ['unit', 'box', 'kg', 'litre', 'hour', 'day', 'set', 'piece'];
 
@@ -48,10 +49,17 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   const [busy, setBusy] = useState('');
   const [department, setDepartment] = useState(user.department || user.departmentName || '');
   const [editingId, setEditingId] = useState(null);
+  const [editingStatus, setEditingStatus] = useState('');
+  const [revision, setRevision] = useState(0);
+  const [destinationLocked, setDestinationLocked] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const [pendingNavigate, setPendingNavigate] = useState(null);
   const [loadingDraft, setLoadingDraft] = useState(Boolean(query.request));
 
   const draftId = Number(query.request);
   const hasDraftId = Number.isInteger(draftId) && draftId > 0;
+  const backPage = query.back || 'My Procurement Requests';
   const today = toDateInputValue();
 
   useEffect(() => {
@@ -75,14 +83,12 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
       .then((response) => {
         const request = response.requisition || response;
         if (!active) return;
-        if (!isDraft(request?.status)) {
-          setError('Only draft requests can be edited. Submitted requests are read-only.');
-          return;
-        }
-        setEditingId(draftId);
         setDepartment(request.department || user.department || '');
         setDestination(request.requestedDestination || '');
         setRequestType(normalizeRequestType(request.requestType));
+        setRevision(Number(request.revision) || 0);
+        setEditingStatus(request.status || '');
+        setDestinationLocked(Boolean(request.forwardedToHodAt));
         const requestedDate = request.requiredBy ? toDateInputValue(request.requiredBy) : '';
         setForm({
           title: request.title || '',
@@ -100,9 +106,23 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
               remarks: item.remarks || ''
             }))
           : [emptyItem()]);
+        if (isHodApproved(request)) {
+          setLocked(true);
+          setError('The Head of Department has approved this request. Editing is permanently locked.');
+          return;
+        }
+        if (!canEditRequisition(request, user)) {
+          setLocked(true);
+          setError('This request is no longer in an editable status, or it belongs to another requester.');
+          return;
+        }
+        setEditingId(draftId);
       })
       .catch((exception) => {
-        if (active) setError(exception.message || 'This draft could not be opened.');
+        if (active) {
+          setLocked(true);
+          setError(exception.message || 'This request could not be opened for editing.');
+        }
       })
       .finally(() => { if (active) setLoadingDraft(false); });
     return () => { active = false; };
@@ -112,6 +132,9 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   }, [portalApi, hasDraftId, draftId]);
 
   const isService = requestType === 'SERVICE';
+  const submittedEdit = Boolean(editingId && !isDraft(editingStatus));
+  const hodPending = ['Forwarded to Head of Department', 'Pending HOD Review'].includes(editingStatus);
+  const saveLabel = submittedEdit ? 'Save revision' : editingId ? 'Save changes' : 'Save draft';
   const itemsOptional = isService;
   const itemsVisible = !itemsOptional || showItems;
   // Blank rows are ignored on a Service request; a Goods request needs at
@@ -144,8 +167,8 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
 
   function cancelRequest() {
     if (busy) return;
-    if (hasUnsavedChanges && !window.confirm('Discard this unsaved request and return to My Procurement Requests?')) return;
-    navigate('My Procurement Requests');
+    if (hasUnsavedChanges && !window.confirm('Discard this unsaved request and go back?')) return;
+    navigate(backPage);
   }
 
   function updateItem(index, key, value) {
@@ -193,12 +216,14 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
         unit: item.unit || 'unit',
         remarks: item.remarks.trim()
       })),
+      expectedRevision: revision,
       action
     };
   }
 
   async function save(action) {
     setError('');
+    setFeedback(null);
     if (action === 'submit') {
       const problem = validate();
       if (problem) { setError(problem); setStep(1); return; }
@@ -211,32 +236,103 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
     try {
       const payload = payloadFor(action);
       let result;
-      if (editingId) {
+      if (submittedEdit) {
+        // Submitted requests are corrected in place. Status, reference and HOD
+        // assignment stay untouched; only a new revision is recorded.
+        result = await portalApi.updateRequesterRequest(editingId, { ...payload, action: 'draft' });
+        if (result?.revision) setRevision(Number(result.revision));
+        setFeedback({
+          type: 'success',
+          message: hodPending
+            ? `Changes saved as revision ${result?.revision || revision + 1}. The Head of Department has been notified to review the latest version.`
+            : `Changes saved as revision ${result?.revision || revision + 1}. The reference and current status are unchanged.`
+        });
+      } else if (editingId) {
         // Draft edits use PATCH so the reference, status and history are kept.
         result = await portalApi.updateRequesterRequest(editingId, { ...payload, action: 'draft' });
-        if (action === 'submit') result = await portalApi.submitRequesterRequest(editingId, { destination: destination || undefined });
+        if (result?.revision) setRevision(Number(result.revision));
+        if (action === 'submit') {
+          result = await portalApi.submitRequesterRequest(editingId, { destination: destination || undefined });
+        }
+        setFeedback({
+          type: 'success',
+          message: action === 'submit' ? 'Request submitted successfully.' : 'Draft updated successfully.'
+        });
       } else {
         result = await portalApi.createRequesterRequest(payload);
+        setFeedback({
+          type: 'success',
+          message: action === 'submit' ? 'Request submitted successfully.' : 'Draft saved successfully.'
+        });
       }
-      navigate('My Procurement Requests', { request: result.id || editingId });
+      setPendingNavigate({ page: backPage, query: { request: result.id || editingId } });
     } catch (exception) {
-      setError(exception.message || 'The request could not be saved.');
+      const message = exception.message || 'The request could not be saved.';
+      setError(message);
+      setFeedback({ type: 'error', message });
     } finally {
       setBusy('');
     }
   }
 
+  const feedbackNode = feedback ? <div className="no-print fixed inset-0 z-[120] grid place-items-center bg-black/40 p-4">
+    <div role={feedback.type === 'error' ? 'alert' : 'status'} className="w-full max-w-md rounded-xl border border-brand bg-white p-6 text-center shadow-xl">
+      <div className={`mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full ${feedback.type === 'error' ? 'bg-white text-black' : 'bg-brand text-black'}`}>
+        {feedback.type === 'error' ? <AlertTriangle size={22} /> : <Check size={22} />}
+      </div>
+      <p className="text-sm font-bold text-black">{feedback.type === 'error' ? 'The request could not be saved' : 'Request saved'}</p>
+      <p className="mt-2 text-xs leading-5 text-black">{feedback.message}</p>
+      <button type="button" onClick={() => {
+        const target = feedback.type === 'error' ? null : pendingNavigate;
+        setFeedback(null);
+        setPendingNavigate(null);
+        if (target) navigate(target.page, target.query);
+      }} className={`mt-4 ${primaryButtonClass()}`}>
+        {feedback.type === 'error' ? 'Back to editing' : 'Done'}
+      </button>
+    </div>
+  </div> : null;
+
   if (loadingDraft) return <>
-    {!inModal && <button type="button" onClick={() => navigate('My Procurement Requests')} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} />Back to My Procurement Requests
+    {!inModal && <button type="button" onClick={() => navigate(backPage)} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
+      <ArrowLeft size={14} />Back to {backPage}
     </button>}
-    <LoadingState label="Opening draft request…" />
+    <LoadingState label="Opening request…" />
+  </>;
+
+  if (locked) return <>
+    {!inModal && <button type="button" onClick={() => navigate(backPage)} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
+      <ArrowLeft size={14} />Back to {backPage}
+    </button>}
+    <PageCard title="Editing locked">
+      <div className="space-y-4 p-5 text-xs leading-5 text-black">
+        <div className="flex items-start gap-3 rounded-lg border border-brand bg-white p-4">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-black" />
+          <div>
+            <p className="font-bold text-black">This request can no longer be edited</p>
+            <p className="mt-1">{error || 'The request is not in an editable status.'}</p>
+          </div>
+        </div>
+        <p>Once the Head of Department approves a request, it is permanently locked. Its reference and approval history stay unchanged. Contact your Head of Department if a change is needed.</p>
+        <button type="button" onClick={() => navigate(backPage)} className={primaryButtonClass()}>
+          Back to {backPage}
+        </button>
+      </div>
+    </PageCard>
   </>;
 
   return <>
     {!inModal && <button type="button" onClick={cancelRequest} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} />Back to My Procurement Requests
+      <ArrowLeft size={14} />Back to {backPage}
     </button>}
+
+    {feedbackNode}
+
+    {submittedEdit && <div className="mb-4 rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black">
+      <Info size={14} className="mb-1 text-black" />
+      You are correcting a submitted request (revision {revision}). Saving records revision {revision + 1} and keeps the reference and status unchanged.
+      {hodPending && ' The Head of Department will be notified to review the latest version.'}
+    </div>}
 
     {needsAdministrator && <div className="mb-4 rounded-xl border border-brand bg-white p-4">
       <div className="flex items-start gap-3">
@@ -245,7 +341,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           <p className="text-sm font-bold text-black">Submission is blocked for your Department</p>
           <p className="mt-1 text-xs leading-5 text-black">{error}</p>
           <p className="mt-2 text-xs font-bold text-black">Next step: contact an Administrator to assign an active Department Supervisor, then try again.</p>
-          <button type="button" onClick={() => navigate('My Procurement Requests')} className="mt-3 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black">
+          <button type="button" onClick={() => navigate(backPage)} className="mt-3 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black">
             View my requests
           </button>
         </div>
@@ -300,13 +396,15 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
 
           <label className="block text-xs font-bold">
             Send this request to *
-            <select required value={destination} onChange={(event) => setDestination(event.target.value)} className="field">
+            <select required value={destination} disabled={destinationLocked} onChange={(event) => setDestination(event.target.value)} className="field disabled:bg-white">
               <option value="">Select recipient</option>
               {DESTINATION_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.title}</option>)}
             </select>
             <span className="mt-1 block text-[10px] font-normal leading-4 text-black">
-              {DESTINATION_OPTIONS.find((option) => option.value === destination)?.description
-                || 'Choose one recipient. The request is delivered only to the portal you select. Service requests must be sent to the Head of Department.'}
+              {destinationLocked
+                ? 'This request is already with the Head of Department, so the destination stays there while you correct it.'
+                : DESTINATION_OPTIONS.find((option) => option.value === destination)?.description
+                  || 'Choose one recipient. The request is delivered only to the portal you select. Service requests must be sent to the Head of Department.'}
             </span>
           </label>
 
@@ -379,7 +477,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           Cancel
         </button>
         <button type="button" onClick={() => save('draft')} disabled={Boolean(busy)} className={secondaryButtonClass()}>
-          <Save size={14} />{busy === 'draft' ? 'Saving…' : editingId ? 'Save changes' : 'Save draft'}
+          <Save size={14} />{busy === 'draft' ? 'Saving…' : saveLabel}
         </button>
         <button type="button" onClick={goToReview} className={primaryButtonClass()}>
           Review request <ArrowRight size={14} />
@@ -413,6 +511,10 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           </table>
         </TableScroll>}
       </PageCard>
+      {submittedEdit && <div className="rounded-lg border border-brand bg-white p-3 text-[11px] leading-5 text-black">
+        <Info size={14} className="mb-1 text-black" />
+        Saving this correction records revision {revision + 1}, notifies the Head of Department, and leaves the current status and reference unchanged. There is no second submission.
+      </div>}
       <ErrorState message={error} />
       <div className="flex flex-wrap justify-between gap-2">
         <button type="button" onClick={() => { setStep(1); setError(''); }} className={secondaryButtonClass()}>
@@ -422,12 +524,12 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           <button type="button" onClick={cancelRequest} disabled={Boolean(busy)} className={secondaryButtonClass()}>
             Cancel
           </button>
-          <button type="button" disabled={Boolean(busy)} onClick={() => save('draft')} className={secondaryButtonClass()}>
-            <Save size={14} />{busy === 'draft' ? 'Saving…' : editingId ? 'Save changes' : 'Save draft'}
+          <button type="button" disabled={Boolean(busy)} onClick={() => save('draft')} className={submittedEdit ? primaryButtonClass() : secondaryButtonClass()}>
+            <Save size={14} />{busy === 'draft' ? 'Saving…' : saveLabel}
           </button>
-          <button type="button" disabled={Boolean(busy)} onClick={() => save('submit')} className={primaryButtonClass()}>
+          {!submittedEdit && <button type="button" disabled={Boolean(busy)} onClick={() => save('submit')} className={primaryButtonClass()}>
             <Send size={14} />{busy === 'submit' ? 'Submitting…' : 'Submit request'}
-          </button>
+          </button>}
         </div>
       </div>
     </div>}

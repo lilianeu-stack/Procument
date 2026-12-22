@@ -129,6 +129,7 @@ export default function PageContent({
       portalApi={portalApi}
       query={query}
       userId={data.user?.id}
+      userRole={data.user?.role}
       navigate={navigate}
       initial={data.portalExtras?.conversations}
     />;

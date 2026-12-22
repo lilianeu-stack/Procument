@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { abilityForPermissions, hasPermission, loadAuthorization } from '../src/lib/authorization.js';
 import { hasApiPermission, permissionsForApiRequest } from '../src/lib/route-permissions.js';
 import { rolePermissions } from '../src/seeds/role_permissions.js';
@@ -154,6 +155,13 @@ test('notification self-service is scoped to the authenticated user', () => {
   assert.equal(hasApiPermission([
     { action: 'create', subject: 'Notification', ownUserOnly: true }
   ], createRules), true);
+});
+
+test('supervisors can clear notification counts for Stock Overview', () => {
+  const apiSource = readFileSync(new URL('../src/routes/api.js', import.meta.url), 'utf8');
+  const supervisorPages = apiSource.split("if (role === 'supervisor') {")[1]?.split('\n  }')[0] || '';
+  assert.ok(supervisorPages.includes('SIDEBAR_PAGES.stockOverview'));
+  assert.ok(apiSource.includes("n.link LIKE '#/supervisor/Stock%20Overview%'"));
 });
 
 test('Auditor role grants read-only access to the audit log endpoint', () => {

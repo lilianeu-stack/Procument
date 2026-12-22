@@ -72,7 +72,7 @@ const ENUMS = {
   week_start: ['Monday', 'Sunday'],
   default_currency: ['RWF'],
   document_page_size: ['A4', 'Letter'],
-  default_export_format: ['xlsx', 'csv', 'pdf']
+  default_export_format: ['xlsx', 'pdf']
 };
 
 let cache = null;

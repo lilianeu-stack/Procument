@@ -18,6 +18,17 @@ import { rolesForUser } from '../../utils/access.js';
 import {
   isDraft, isInformationRequired, isPendingApproval, isReturnedByHod
 } from '../../utils/status.js';
+import { canEditRequisition, isHodApproved } from '../../utils/requisitionEdit.js';
+
+function formatEditValue(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  if (Array.isArray(value)) {
+    if (!value.length) return 'None';
+    return `${value.length} item${value.length === 1 ? '' : 's'}: ${value.map((item) => item.itemName).filter(Boolean).join(', ')}`;
+  }
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
 
 function DetailSection({ title, children }) {
   return <section className="rounded-xl border border-gray-300 bg-white">
@@ -77,6 +88,8 @@ export default function RequestDetail({
     .filter((entry) => ['stock_request_accepted', 'stock_request_rejected'].includes(entry.action));
   const stockIssuances = (requisition.activity || [])
     .filter((entry) => entry.action === 'stock_issued');
+  const requisitionEdits = (requisition.activity || [])
+    .filter((entry) => entry.action === 'requisition_edited');
 
   async function run(handler, successMessage) {
     setBusy(true); setError(''); setNotice('');
@@ -159,19 +172,23 @@ export default function RequestDetail({
         <button type="button" onClick={() => setShowOfficial(true)} className={secondaryButtonClass()}>
           <FileText size={14} />Official form
         </button>
-        {!isSupervisor && isDraft(status) && onEdit && <button type="button" onClick={onEdit} className={secondaryButtonClass()}>
-          <Pencil size={14} />Edit official form
+        {onEdit && canEditRequisition(requisition, user) && <button type="button" onClick={onEdit} className={secondaryButtonClass()}>
+          <Pencil size={14} />{isDraft(status) ? 'Edit official form' : 'Correct request'}
         </button>}
         <PrintButton label="Print Request" />
-        <DownloadButton type="requisition" id={requisition.id} format="pdf" label="PDF" />
-        <DownloadButton type="requisition" id={requisition.id} format="xlsx" label="Excel" />
-        <DownloadButton type="requisition" id={requisition.id} format="csv" label="CSV" />
+        <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download PDF" />
+        <DownloadButton type="requisition" id={requisition.id} format="xlsx" label="Download Excel" />
       </div>}
     />
 
     {(error || notice) && <div className="mb-4 space-y-2">
       {error && <p role="alert" className="rounded-lg bg-white px-3 py-2 text-xs text-black">{error}</p>}
       {notice && <p className="rounded-lg bg-white px-3 py-2 text-xs text-black">{notice}</p>}
+    </div>}
+
+    {isHodApproved(requisition) && <div className="mb-4 flex items-start gap-2 rounded-lg border border-brand bg-white p-3 text-xs leading-5 text-black">
+      <Info size={14} className="mt-0.5 shrink-0" />
+      <span>The Head of Department has approved this request. It is permanently locked against edits; the reference and approval history remain unchanged.</span>
     </div>}
 
     <div className="grid gap-4 lg:grid-cols-2">
@@ -185,6 +202,10 @@ export default function RequestDetail({
           <KeyValue label="Destination">{requisition.requestedDestination || requisition.routingDestination || '—'}</KeyValue>
           <KeyValue label="Requested At">{dateTimeLabel(requestedAt)}</KeyValue>
           <KeyValue label="Supervisor">{requisition.supervisorName || '—'}</KeyValue>
+          <KeyValue label="Revision">{Number(requisition.revision) || 0}</KeyValue>
+          <KeyValue label="Last revised">{requisition.lastEditedAt
+            ? `${requisition.lastEditedByName || 'Requester'} · ${dateTimeLabel(requisition.lastEditedAt)}`
+            : '—'}</KeyValue>
         </dl>
         {requisition.supervisorNotes && <p className="mt-4 rounded-lg bg-white p-3 text-xs leading-5 text-black">
           <strong>Supervisor note:</strong> {requisition.supervisorNotes}
@@ -215,6 +236,24 @@ export default function RequestDetail({
         </TableScroll> : <p className="text-xs text-black">No items recorded.</p>}
       </DetailSection>
     </div>
+
+    {requisitionEdits.length > 0 && <DetailSection title="Revision history">
+      <div className="space-y-3">
+        {requisitionEdits.map((entry) => <div key={entry.id} className="rounded-lg border border-gray-300 bg-white p-3 text-xs text-black">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <p className="font-bold">Revision {entry.details?.revision ?? '—'}</p>
+            <p>{entry.actor || 'Requester'} · {dateTimeLabel(entry.createdAt) || '—'}</p>
+          </div>
+          {(entry.details?.fields || []).length > 0 ? <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+            {entry.details.fields.map((field, index) => <div key={`${field.field}-${index}`} className="rounded-md border border-gray-200 px-3 py-2">
+              <dt className="font-bold">{field.label}</dt>
+              <dd className="mt-1">From: {formatEditValue(field.old)}</dd>
+              <dd>To: {formatEditValue(field.new)}</dd>
+            </div>)}
+          </dl> : <p className="mt-2">No field values changed in this revision.</p>}
+        </div>)}
+      </div>
+    </DetailSection>}
 
     {!isSupervisor && (isDraft(status) || needsResponse) && <DetailSection title={isDraft(status) ? 'Submit this request' : 'Respond and resubmit'}>
       <div className="space-y-4">
@@ -475,7 +514,7 @@ export default function RequestDetail({
     {showOfficial && <Modal title="Official material request form" size="xl" onClose={() => setShowOfficial(false)}>
       <div className="no-print mb-4 flex flex-wrap justify-end gap-2">
         <PrintButton label="Print official form" />
-        <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download official PDF" />
+        <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download PDF" />
       </div>
       <div className="max-h-[65vh] overflow-auto rounded-lg border border-brand bg-white p-3">
         <MaterialRequestDocument requisition={requisition} />

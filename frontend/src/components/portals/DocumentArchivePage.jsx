@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, CalendarDays, ChevronRight, ClipboardCheck, Download, FileSearch,
-  FolderArchive, Inbox, Plus, Printer, Search, Send, Share2, Trash2, X
+  FolderArchive, Inbox, Plus, Search, Send, Share2, Trash2, X
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
+import { exportActionClass } from '../ui/exportActionStyle.js';
 import ProcurementReviewDocument from './ProcurementReviewDocument.jsx';
 import { api } from '../../services/api.js';
 import { downloadBinary, previewBinary } from '../../utils/attachments.js';
@@ -21,6 +22,15 @@ const MONTH_FALLBACK = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
+function ArchiveDownloadButton({ format, busy = false, onClick }) {
+  const label = format === 'xlsx' ? 'Download Excel' : 'Download PDF';
+  return <button type="button" disabled={busy} onClick={onClick} title={label}
+    className={`no-print ${exportActionClass}`}>
+    <Download size={16} aria-hidden="true" />
+    {busy ? 'Preparing…' : label}
+  </button>;
+}
+
 function periodLabel(year, monthName) {
   return monthName ? `${monthName} ${year}` : String(year || '');
 }
@@ -32,6 +42,52 @@ function dayLabel(entry) {
   return new Intl.DateTimeFormat('en-GB', {
     day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'
   }).format(date);
+}
+
+function dateLabel(value, options = { day: 'numeric', month: 'long', year: 'numeric' }) {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return String(value || '');
+  return new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(date);
+}
+
+function weekRangeLabel(entry) {
+  return `${dateLabel(entry.startDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} – ${dateLabel(entry.endDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`;
+}
+
+function weekStartForDate(value) {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return null;
+  const mondayOffset = (date.getUTCDay() + 6) % 7;
+  date.setUTCDate(date.getUTCDate() - mondayOffset);
+  return date.toISOString().slice(0, 10);
+}
+
+function weekEndForDate(startDate) {
+  const date = new Date(`${startDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 6);
+  return date.toISOString().slice(0, 10);
+}
+
+function groupDaysIntoWeeks(days) {
+  const groups = new Map();
+  for (const day of days) {
+    const startDate = weekStartForDate(day.date);
+    if (!startDate) continue;
+    const group = groups.get(startDate) || {
+      startDate,
+      endDate: weekEndForDate(startDate),
+      total: 0
+    };
+    group.total += Number(day.total) || 0;
+    groups.set(startDate, group);
+  }
+  return [...groups.values()]
+    .sort((left, right) => left.startDate.localeCompare(right.startDate))
+    .map((week, index) => ({ ...week, week: index + 1 }));
+}
+
+function dayName(value) {
+  return dateLabel(value, { weekday: 'long' });
 }
 
 function documentKey(row) {
@@ -115,6 +171,55 @@ function MonthCard({ entry, onOpen, onSelectAll, selectBusy }) {
   </div>;
 }
 
+function WeekCard({ entry, onOpen }) {
+  return <button type="button" onClick={() => onOpen(entry)}
+    className="flex min-h-32 flex-col justify-between rounded-xl border border-brand bg-white p-4 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
+    <span className="flex items-start justify-between gap-2">
+      <span>
+        <span className="block text-sm font-extrabold text-black">Week {entry.week}</span>
+        <span className="mt-1 block text-[11px] leading-5 text-black">{weekRangeLabel(entry)}</span>
+        <span className="mt-1 block text-[11px] font-bold text-black">
+          {entry.total} document{entry.total === 1 ? '' : 's'}
+        </span>
+      </span>
+      <CalendarDays size={18} className="shrink-0 text-black" aria-hidden="true" />
+    </span>
+    <span className="mt-4 inline-flex items-center gap-1 text-[10px] font-bold text-black">
+      Open week <ChevronRight size={12} />
+    </span>
+  </button>;
+}
+
+function DayCard({ entry, onOpen }) {
+  return <button type="button" onClick={() => onOpen(entry)}
+    className="flex min-h-28 flex-col justify-between rounded-xl border border-brand bg-white p-4 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
+    <span className="flex items-start justify-between gap-2">
+      <span>
+        <span className="block text-sm font-extrabold text-black">{dayName(entry.date)}</span>
+        <span className="mt-1 block text-[11px] text-black">{dateLabel(entry.date)}</span>
+        <span className="mt-1 block text-[11px] font-bold text-black">
+          {entry.total} document{entry.total === 1 ? '' : 's'}
+        </span>
+      </span>
+      <CalendarDays size={18} className="shrink-0 text-black" aria-hidden="true" />
+    </span>
+    <span className="mt-4 inline-flex items-center gap-1 text-[10px] font-bold text-black">
+      Open day <ChevronRight size={12} />
+    </span>
+  </button>;
+}
+
+function ArchiveBreadcrumbs({ entries }) {
+  return <nav aria-label="Archive breadcrumb" className="flex flex-wrap items-center gap-1 text-[11px]">
+    {entries.map((entry, index) => <span key={`${entry.label}-${index}`} className="inline-flex items-center gap-1">
+      {index > 0 && <ChevronRight size={12} className="text-black" aria-hidden="true" />}
+      {entry.onClick
+        ? <button type="button" onClick={entry.onClick} className="font-semibold text-black hover:underline">{entry.label}</button>
+        : <span aria-current="page" className="font-extrabold text-black">{entry.label}</span>}
+    </span>)}
+  </nav>;
+}
+
 function SelectionBar({
   selected, onClear, onShare, onRemoveMonth, onRemoveYear
 }) {
@@ -165,6 +270,12 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   const [monthsLoading, setMonthsLoading] = useState(false);
   const [monthsError, setMonthsError] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(null);
+  const [weeks, setWeeks] = useState([]);
+  const [weeksLoading, setWeeksLoading] = useState(false);
+  const [weeksError, setWeeksError] = useState('');
+  const [weeksRetry, setWeeksRetry] = useState(0);
+  const [selectedWeek, setSelectedWeek] = useState(null);
+  const [days, setDays] = useState([]);
   const [selectedDay, setSelectedDay] = useState(null);
   const [listing, setListing] = useState(null);
   const [listingLoading, setListingLoading] = useState(false);
@@ -223,7 +334,14 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     if (!Number.isInteger(year) || year < 1900) return;
     setSelectedYear(year);
     if (Number.isInteger(month) && month >= 1 && month <= 12) setSelectedMonth(month);
-    if (Number.isInteger(day) && day >= 1 && day <= 31) setSelectedDay(day);
+    if (Number.isInteger(day) && day >= 1 && day <= 31 && Number.isInteger(month) && month >= 1 && month <= 12) {
+      const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const parsed = new Date(`${date}T00:00:00Z`);
+      if (parsed.toISOString().slice(0, 10) === date) {
+        setSelectedDay(day);
+        setSelectedWeek(weekStartForDate(date));
+      }
+    }
   }, [query.year, query.month, query.day]);
 
   useEffect(() => {
@@ -245,7 +363,24 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   }, [selectedYear]);
 
   useEffect(() => {
-    if (!selectedYear || !selectedMonth) { setListing(null); return undefined; }
+    if (!selectedYear || !selectedMonth) { setWeeks([]); setDays([]); return undefined; }
+    let active = true;
+    setWeeksLoading(true);
+    setWeeksError('');
+    api(`/documents/archive/years/${selectedYear}/months/${selectedMonth}/days`)
+      .then((response) => {
+        if (!active) return;
+        const monthDays = response.days || [];
+        setDays(monthDays);
+        setWeeks(groupDaysIntoWeeks(monthDays));
+      })
+      .catch((exception) => { if (active) setWeeksError(exception.message || 'The weekly archive could not be loaded.'); })
+      .finally(() => { if (active) setWeeksLoading(false); });
+    return () => { active = false; };
+  }, [selectedYear, selectedMonth, weeksRetry]);
+
+  useEffect(() => {
+    if (!selectedYear || !selectedMonth || !selectedDay) { setListing(null); return undefined; }
     let active = true;
     const timer = window.setTimeout(() => {
       setListingLoading(true);
@@ -254,9 +389,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
       for (const [key, value] of Object.entries(filters)) {
         if (value !== '' && value !== null && value !== undefined) params.set(key, String(value));
       }
-      const path = selectedDay
-        ? `/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents`
-        : `/documents/archive/years/${selectedYear}/months/${selectedMonth}/documents`;
+      const path = `/documents/archive/years/${selectedYear}/months/${selectedMonth}/days/${selectedDay}/documents`;
       api(`${path}?${params}`)
         .then((response) => { if (active) setListing(response); })
         .catch((exception) => { if (active) setListingError(exception.message || 'The documents for this day could not be loaded.'); })
@@ -276,8 +409,15 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     () => months.find((entry) => entry.month === selectedMonth)?.name || MONTH_FALLBACK[selectedMonth - 1] || '',
     [months, selectedMonth]
   );
+  const selectedWeekEntry = weeks.find((entry) => entry.startDate === selectedWeek) || null;
+  const weekDays = selectedWeek
+    ? days.filter((entry) => entry.date >= selectedWeek && entry.date <= weekEndForDate(selectedWeek))
+    : [];
   const selectedDayEntry = selectedDay
-    ? { day: selectedDay, month: selectedMonth, year: selectedYear }
+    ? days.find((entry) => entry.day === selectedDay) || {
+      day: selectedDay, month: selectedMonth, year: selectedYear,
+      date: `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`
+    }
     : null;
 
   function showFeedback(type, message) {
@@ -287,6 +427,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   function openYear(year) {
     setSelectedYear(year);
     setSelectedMonth(null);
+    setSelectedWeek(null);
     setSelectedDay(null);
     setListing(null);
     setListingError('');
@@ -296,7 +437,25 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
 
   function openMonth(month) {
     setSelectedMonth(month);
+    setSelectedWeek(null);
     setSelectedDay(null);
+    setListing(null);
+    setListingError('');
+    setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
+    setNotice('');
+  }
+
+  function openWeek(week) {
+    setSelectedWeek(week.startDate);
+    setSelectedDay(null);
+    setListing(null);
+    setListingError('');
+    setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
+    setNotice('');
+  }
+
+  function openDay(day) {
+    setSelectedDay(day.day);
     setListing(null);
     setListingError('');
     setFilters({ search: '', category: '', department: '', createdBy: '', status: '', page: 1 });
@@ -429,6 +588,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
         if (Number(selectedYear) === year) {
           setSelectedYear(null);
           setSelectedMonth(null);
+          setSelectedWeek(null);
           setSelectedDay(null);
         }
       }
@@ -476,15 +636,16 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     }
   }
 
-  async function download(row) {
+  async function download(row, format = 'pdf') {
     setDownloadBusy(`${row.sourceKey}-${row.recordId}`);
     setNotice('');
     try {
+      const fileName = `${row.reference || 'document'}.${format}`;
       await downloadBinary(
-        `/documents/archive/documents/${row.sourceKey}/${row.recordId}/pdf`,
-        `${row.reference || 'document'}.pdf`
+        `/documents/archive/documents/${row.sourceKey}/${row.recordId}/${format}`,
+        fileName
       );
-      setNotice(`Downloaded ${row.reference || 'document'}.pdf`);
+      showFeedback('success', `Saved ${fileName}`);
     } catch (exception) {
       showFeedback('error', exception.message || 'The document could not be downloaded.');
     } finally {
@@ -501,7 +662,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
         `/documents/archive/documents/${row.sourceKey}/${row.recordId}/review/pdf`,
         fileName
       );
-      setNotice(`Downloaded ${fileName}`);
+      showFeedback('success', `Saved ${fileName}`);
     } catch (exception) {
       showFeedback('error', exception.message || 'The procurement review could not be downloaded.');
     } finally {
@@ -617,15 +778,17 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                 <Plus size={14} />Archive Document
               </button>
               <PrintButton label="Print" />
-              <button type="button"
-                onClick={() => (detail.review ? downloadReview(detail.document) : download(detail.document))}
-                disabled={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
+              <ArchiveDownloadButton
+                format="pdf"
+                busy={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
                   || downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}-review`}
-                className={secondaryButtonClass('disabled:opacity-50')}>
-                <Download size={14} />{(downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`
-                  || downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}-review`)
-                  ? 'Preparing…' : detail.review ? 'Download Review PDF' : 'Download PDF'}
-              </button>
+                onClick={() => (detail.review ? downloadReview(detail.document) : download(detail.document, 'pdf'))}
+              />
+              {!detail.review && <ArchiveDownloadButton
+                format="xlsx"
+                busy={downloadBusy === `${detail.document.sourceKey}-${detail.document.recordId}`}
+                onClick={() => download(detail.document, 'xlsx')}
+              />}
             </div>
           </div>
           {detailTab === 'document'
@@ -749,6 +912,7 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     </>;
   } else if (!selectedMonth) {
     content = <>
+      <ArchiveBreadcrumbs entries={[{ label: String(selectedYear) }]} />
       <button type="button" onClick={() => setSelectedYear(null)}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
         <ArrowLeft size={14} />All archive years
@@ -783,12 +947,77 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
           </div> : <EmptyState title="No months available"
             description={`No documents have been filed under ${selectedYear} yet. Months appear only when documents exist.`} />}
     </>;
-  } else {
-    const archivePeriod = selectedDay ? dayLabel(selectedDayEntry) : periodLabel(selectedYear, monthName);
+  } else if (!selectedWeek) {
     content = <>
-      <button type="button" onClick={() => { setSelectedMonth(null); setSelectedDay(null); }}
+      <ArchiveBreadcrumbs entries={[
+        { label: String(selectedYear), onClick: () => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); } },
+        { label: periodLabel(selectedYear, monthName) }
+      ]} />
+      <button type="button" onClick={() => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); }}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
         <ArrowLeft size={14} />All months of {selectedYear}
+      </button>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Monthly archive</p>
+          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{periodLabel(selectedYear, monthName)}</h1>
+          <p className="mt-2 text-xs leading-5 text-black">Weeks are Monday through Sunday. Documents are grouped by their actual date within this month.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {canShare && <button type="button" disabled={bulkBusy === `month-${selectedYear}-${selectedMonth}`}
+            onClick={() => selectAllInMonth({ year: selectedYear, month: selectedMonth, name: monthName })}
+            className={secondaryButtonClass('disabled:opacity-40')}>Select All in Month</button>}
+          {sharedActions}
+        </div>
+      </header>
+      {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</p>}
+      {selectionNode}
+      {weeksLoading ? <LoadingState label={`Loading weeks for ${monthName} ${selectedYear}…`} />
+        : weeksError ? <ErrorState message={weeksError} onRetry={() => setWeeksRetry((current) => current + 1)} />
+          : weeks.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+            {weeks.map((entry) => <WeekCard key={entry.startDate} entry={entry} onOpen={openWeek} />)}
+          </div> : <EmptyState title="No weeks available"
+            description={`No accessible documents were found in ${monthName} ${selectedYear}.`} />}
+    </>;
+  } else if (!selectedDay) {
+    const weekLabel = selectedWeekEntry ? `Week ${selectedWeekEntry.week}` : `Week of ${dateLabel(selectedWeek)}`;
+    content = <>
+      <ArchiveBreadcrumbs entries={[
+        { label: String(selectedYear), onClick: () => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); } },
+        { label: periodLabel(selectedYear, monthName), onClick: () => { setSelectedWeek(null); setSelectedDay(null); } },
+        { label: weekLabel }
+      ]} />
+      <button type="button" onClick={() => { setSelectedWeek(null); setSelectedDay(null); }}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
+        <ArrowLeft size={14} />Weeks in {monthName} {selectedYear}
+      </button>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Weekly archive</p>
+          <h1 className="display-font mt-1 text-2xl font-extrabold tracking-tight text-black">{weekLabel}</h1>
+          <p className="mt-2 text-xs leading-5 text-black">{selectedWeekEntry ? weekRangeLabel(selectedWeekEntry) : ''}</p>
+          <p className="mt-1 text-xs leading-5 text-black">Days below include only documents dated in {monthName} {selectedYear}.</p>
+        </div>
+        {sharedActions}
+      </header>
+      {weekDays.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        {weekDays.map((entry) => <DayCard key={entry.date} entry={entry} onOpen={openDay} />)}
+      </div> : <EmptyState title="No days available"
+        description={`No accessible documents were found for ${weekLabel} in ${monthName} ${selectedYear}.`} />}
+    </>;
+  } else {
+    const archivePeriod = dayLabel(selectedDayEntry);
+    const weekLabel = selectedWeekEntry ? `Week ${selectedWeekEntry.week}` : `Week of ${dateLabel(selectedWeek)}`;
+    content = <>
+      <ArchiveBreadcrumbs entries={[
+        { label: String(selectedYear), onClick: () => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); } },
+        { label: periodLabel(selectedYear, monthName), onClick: () => { setSelectedWeek(null); setSelectedDay(null); } },
+        { label: weekLabel, onClick: () => setSelectedDay(null) },
+        { label: archivePeriod }
+      ]} />
+      <button type="button" onClick={() => setSelectedDay(null)}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
+        <ArrowLeft size={14} />Days in {weekLabel}
       </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -903,15 +1132,13 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
                           className="inline-flex items-center gap-1 border border-brand bg-brand px-2 py-1 text-[10px] font-bold text-black hover:bg-accent-tint">
                           <ClipboardCheck size={12} />Review
                         </button>
-                        <button type="button" disabled={downloadBusy === `${row.sourceKey}-${row.recordId}`} onClick={() => download(row)}
-                          title="Download PDF"
-                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover disabled:opacity-50">
-                          <Download size={12} />{downloadBusy === `${row.sourceKey}-${row.recordId}` ? 'Preparing…' : 'PDF'}
-                        </button>
-                        <button type="button" onClick={() => openDetail(row, 'document', true)} title="Print"
-                          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-                          <Printer size={12} />Print
-                        </button>
+                        <ArchiveDownloadButton format="pdf"
+                          busy={downloadBusy === `${row.sourceKey}-${row.recordId}`}
+                          onClick={() => download(row, 'pdf')} />
+                        <ArchiveDownloadButton format="xlsx"
+                          busy={downloadBusy === `${row.sourceKey}-${row.recordId}`}
+                          onClick={() => download(row, 'xlsx')} />
+                        <PrintButton label="Print" onClick={() => openDetail(row, 'document', true)} />
                         {canArchiveRow(row) && <button type="button" onClick={() => openArchiveForm(row)} title="Archive this document"
                           className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
                           <FolderArchive size={12} />Archive

@@ -14,16 +14,17 @@ import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
 
 const MESSAGE_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-  'approver', 'finance', 'petty_cash'
+  'approver', 'finance', 'petty_cash', 'committee'
 ]);
 const ADMIN_PORTAL_ROLES = new Set([
   'admin', 'procurement', 'finance', 'committee', 'petty_cash'
 ]);
 const CONTACT_ROLES = {
-  admin: ['admin', 'procurement', 'supervisor', 'storekeeper',
+  admin: ['admin', 'procurement', 'supervisor', 'storekeeper', 'committee',
     'approver', 'finance', 'petty_cash'],
-  procurement: ['admin', 'procurement', 'supervisor', 'storekeeper',
+  procurement: ['admin', 'procurement', 'supervisor', 'storekeeper', 'committee',
     'approver', 'finance'],
+  committee: ['procurement', 'committee'],
   // Supervisors now also act as their Department's requester, so they can
   // message every department-side colleague: peers, Stock Keepers and Approvers.
   supervisor: ['supervisor', 'storekeeper', 'approver', 'procurement', 'finance', 'admin'],
@@ -86,6 +87,7 @@ function conversationKey(kind, id) {
 }
 
 const MANAGER_ROLES = new Set(['admin', 'procurement']);
+const PROCUREMENT_NETWORK_ROLES = new Set(['admin', 'procurement', 'committee']);
 
 // A pair is legal if either side is allowed to initiate it and the data scope
 // of both roles agrees. This is symmetric: once a privileged user has started
@@ -97,7 +99,9 @@ function pairAllowed(user, row, scope) {
   const otherRole = row.role;
   const departmentId = parseId(row.departmentId);
   const parentId = parseId(row.parentId);
+  if (viewerRole === 'committee' && otherRole === 'admin') return false;
   if (viewerRole === 'admin' || otherRole === 'admin') return true;
+  if (PROCUREMENT_NETWORK_ROLES.has(viewerRole) && PROCUREMENT_NETWORK_ROLES.has(otherRole)) return true;
   if (MANAGER_ROLES.has(viewerRole) && MANAGER_ROLES.has(otherRole)) return true;
   // Finance communicates with Procurement about purchase requests, quotations,
   // purchase orders and invoices, and with the HOD and Petty Cash about payment

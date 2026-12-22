@@ -20,13 +20,6 @@ export function parseCsv(text) {
   return rows.filter((entry) => entry.some((cell) => String(cell ?? '').trim() !== ''));
 }
 
-export function toCsv(rows) {
-  return rows.map((row) => row.map((cell) => {
-    const value = String(cell ?? '');
-    return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
-  }).join(',')).join('\r\n');
-}
-
 const CANONICAL_HEADERS = {
   'first name': 'firstName', firstname: 'firstName', first_name: 'firstName',
   'last name': 'lastName', lastname: 'lastName', last_name: 'lastName',
@@ -46,16 +39,4 @@ export function csvRowsToUsers(rows) {
   return rows.slice(1).map((cells) => Object.fromEntries(
     headers.map((header, index) => [CANONICAL_HEADERS[header] || header, cells[index] ?? ''])
   ));
-}
-
-export function downloadCsv(filename, rows) {
-  const blob = new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }

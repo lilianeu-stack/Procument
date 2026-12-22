@@ -4,7 +4,6 @@ import {
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import Modal from '../ui/Modal.jsx';
-import PrintButton from '../ui/PrintButton.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
@@ -372,7 +371,10 @@ export default function StockKeeperBinCards({
       <>
         {notice && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</div>}
         <ErrorState message={error} onRetry={() => portalApi.getBinCard(selectedId).then(setCard).catch((exception) => setError(exception.message))} />
-        <div className="no-print mb-2 flex justify-end"><PrintButton label="Print Bin Card" /></div>
+        <div className="mb-2 flex justify-end">
+          <ReportToolbar report={BIN_CARD_REPORT} params={{ itemId: selectedId }}
+            reference={card.itemName || card.item?.name || 'Bin Card'} showDateFilter={false} />
+        </div>
         <BinCardDetails card={card} onDownload={downloadDocument} onError={setError} />
       </> : error ? <ErrorState message={error} onRetry={() => portalApi.getBinCard(selectedId).then(setCard).catch((exception) => setError(exception.message))} /> :
       <EmptyState title="Bin Card unavailable" description="The item may have been removed or is no longer available." /> :

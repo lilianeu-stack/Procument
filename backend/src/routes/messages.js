@@ -12,7 +12,7 @@ import {
 const router = Router();
 const MESSAGE_ROLES = [
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
-  'approver', 'finance', 'petty_cash'
+  'approver', 'finance', 'petty_cash', 'committee'
 ];
 
 async function transaction(handler, res, next) {

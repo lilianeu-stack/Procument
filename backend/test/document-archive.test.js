@@ -326,3 +326,12 @@ test('the review route is protected by the Document Archive permission', async (
   const requirements = permissionsForApiRequest('GET', '/documents/archive/documents/requisition/1/review');
   assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
 });
+
+test('archive Excel downloads use the archive-scoped record lookup and permission', async () => {
+  const { permissionsForApiRequest } = await import('../src/lib/route-permissions.js');
+  const route = readFileSync(new URL('../src/routes/document-archive.js', import.meta.url), 'utf8');
+  assert.match(route, /router\.get\('\/documents\/archive\/documents\/:source\/:recordId\/xlsx'/);
+  assert.match(route, /archiveDocumentRecord\(req\.user, req\.params\.source, req\.params\.recordId\)[\s\S]*?renderRecordXlsx\(record\)/);
+  const requirements = permissionsForApiRequest('GET', '/documents/archive/documents/requisition/1/xlsx');
+  assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
+});

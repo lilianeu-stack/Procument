@@ -1206,7 +1206,7 @@ test('QA E - Inventory Reports and PDF/Excel/CSV exports share filtered rows and
   }
   const invalid = await request('/portal/stockkeeper/inventory-report?type=not-a-report', { user: stockkeeper });
   assert.equal(invalid.status, 400);
-  const forbidden = await request('/exports/requisitions/csv', { user: stockkeeper });
+  const forbidden = await request('/exports/requisitions/rows', { user: stockkeeper });
   assert.equal(forbidden.status, 403);
 
   const query = `type=stockkeeperStockMovement&itemId=${reportItem.id}`;
@@ -1224,32 +1224,32 @@ test('QA E - Inventory Reports and PDF/Excel/CSV exports share filtered rows and
   assert.equal(xlsx.status, 200);
   assert.match(xlsx.contentType, /spreadsheetml/);
   assert.equal(xlsx.buffer.subarray(0, 2).toString(), 'PK');
-  const csv = await rawRequest(`/exports/stockkeeperStockMovement/csv?${query}&reference=Stock%20Movement`);
-  assert.equal(csv.status, 200);
-  assert.match(csv.contentType, /text\/csv/);
-  const csvText = csv.buffer.toString('utf8');
-  assert.ok(csvText.startsWith('\uFEFF'), 'CSV must carry a UTF-8 BOM');
-  assert.match(csvText, /Totals: Total Stock in:/);
-  assert.match(csvText, new RegExp(reportItem.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  const printRows = await request(`/exports/stockkeeperStockMovement/rows?${query}`, { user: stockkeeper });
+  assert.equal(printRows.status, 200);
+  assert.ok(JSON.stringify(printRows.data.rows).includes(reportItem.name));
+  assert.ok(printRows.data.summary.some((total) => total.column === 'Stock in'));
 
   const outQuery = `type=stockkeeperStockOut&itemId=${issueItem.id}`;
   const outReport = await request(`/portal/stockkeeper/inventory-report?${outQuery}`, { user: stockkeeper });
   assert.ok(outReport.data.rows.length >= 2, 'issue movements must be present');
-  const outCsv = (await rawRequest(`/exports/stockkeeperStockOut/csv?${outQuery}&reference=Stock%20Out`)).buffer.toString('utf8');
-  const outOccurrences = outCsv.split(issueItem.name).length - 1;
-  assert.ok(outOccurrences >= outReport.data.rows.length, 'print/download output must contain every filtered row');
-  assert.match(outCsv, /Totals: Total Quantity:/);
+  const outRows = await request(`/exports/stockkeeperStockOut/rows?${outQuery}`, { user: stockkeeper });
+  assert.equal(outRows.status, 200);
+  assert.ok(outRows.data.rows.filter((row) => row.Item === issueItem.name).length >= outReport.data.rows.length,
+    'print data must contain every filtered row');
+  assert.ok(outRows.data.summary.some((total) => total.column === 'Quantity'));
 
   const damaged = await request(
     `/portal/stockkeeper/inventory-report?type=stockkeeperDamagedGoods&itemId=${reportItem.id}`,
     { user: stockkeeper }
   );
   assert.equal(Number(damaged.data.rows[0]['Damaged/rejected quantity']), 2);
-  const damagedCsv = (await rawRequest(
-    `/exports/stockkeeperDamagedGoods/csv?type=stockkeeperDamagedGoods&itemId=${reportItem.id}&reference=Damaged%20Goods`
-  )).buffer.toString('utf8');
-  assert.match(damagedCsv, /Damaged\/rejected quantity/);
-  assert.match(damagedCsv, /Total Damaged\/rejected quantity: 2/);
+  const damagedRows = await request(
+    `/exports/stockkeeperDamagedGoods/rows?type=stockkeeperDamagedGoods&itemId=${reportItem.id}`,
+    { user: stockkeeper }
+  );
+  assert.equal(damagedRows.status, 200);
+  assert.equal(Number(damagedRows.data.rows[0]['Damaged/rejected quantity']), 2);
+  assert.ok(damagedRows.data.summary.some((total) => total.column === 'Damaged/rejected quantity'));
 });
 
 test('Critical regression - unmatched free-text request forwards to the Stock Keeper for physical verification', async () => {

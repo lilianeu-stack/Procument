@@ -294,7 +294,14 @@ label:hover:where(:has(input, select, textarea), [class*='hover:bg-'], [class*='
 
   .print-only { display: block !important; }
   .print-header { display: flex !important; align-items: center; gap: 12px; border-bottom: 1px solid var(--pims-border); padding-bottom: 10px; margin-bottom: 14px; }
-  .print-header img { width: 46px; height: 46px; object-fit: contain; }
+  .print-header-logo {
+    width: 46px;
+    height: 46px;
+    flex: none;
+    object-fit: contain;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
   .print-header strong { display: block; font-size: 14pt; }
   .print-header span { display: block; font-size: 9pt; color: var(--text-primary); }
 

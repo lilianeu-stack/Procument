@@ -77,7 +77,7 @@ function Field({ name, value, onChange }) {
     week_start: [['Monday','Monday'],['Sunday','Sunday']],
     default_currency: [['RWF','Rwandan Franc (RWF)']],
     document_page_size: [['A4','A4'],['Letter','US Letter']],
-    default_export_format: [['xlsx','Excel (.xlsx)'],['csv','CSV (.csv)'],['pdf','PDF (.pdf)']],
+    default_export_format: [['xlsx','Excel (.xlsx)'],['pdf','PDF (.pdf)']],
   };
   if (selectOptions[name]) return <label className="block rounded-xl border border-brand bg-white p-4 transition-colors hover:border-black/20">
     <span className="block text-xs font-bold text-black">{label}</span>

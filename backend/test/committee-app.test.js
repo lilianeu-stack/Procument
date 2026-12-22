@@ -1222,13 +1222,14 @@ test('exports are scoped by portal role and require authentication', async () =>
   const anonymous = await request('/exports/available');
   assert.equal(anonymous.response.status, 401);
 
-  for (const format of ['pdf', 'xlsx', 'csv']) {
+  for (const format of ['pdf', 'xlsx']) {
     const report = await binaryRequest(`/exports/requisitions/${format}`, admin);
     assert.equal(report.response.status, 200, `${format} report`);
     assert.match(report.response.headers.get('content-disposition') || '', /attachment; filename=/);
     if (format === 'pdf') assert.equal(report.buffer.subarray(0, 5).toString(), '%PDF-');
     if (format === 'xlsx') assert.equal(report.buffer.subarray(0, 2).toString(), 'PK');
   }
+  assert.equal((await request('/exports/requisitions/csv', { user: admin })).response.status, 400);
 });
 
 test('portal requisition exports only return rows the user can see', async () => {
@@ -1245,23 +1246,20 @@ test('portal requisition exports only return rows the user can see', async () =>
     ['requester B', users.requesterB, rowB.reference, rowA.reference],
     ['supervisor B', users.supervisorB, rowB.reference, rowA.reference]
   ]) {
-    const result = await binaryRequest('/exports/portalRequisitions/csv', user);
+    const result = await request('/exports/portalRequisitions/rows', { user });
     assert.equal(result.response.status, 200, label);
-    assert.match(result.response.headers.get('content-type') || '', /text\/csv/);
-    assert.match(result.response.headers.get('content-disposition') || '', /attachment; filename=/);
-    const text = result.buffer.toString('utf8');
+    const text = JSON.stringify(result.data.rows);
     assert.ok(text.includes(included), `${label} should see ${included}`);
     assert.ok(!text.includes(excluded), `${label} should not see ${excluded}`);
   }
 
-  const invalid = await request('/exports/portalRequisitions/csv?from=2026-02-01&to=2026-01-01', { user: users.requesterA });
+  const invalid = await request('/exports/portalRequisitions/rows?from=2026-02-01&to=2026-01-01', { user: users.requesterA });
   assert.equal(invalid.response.status, 400);
 });
 
 test('record exports are role-scoped and render the requested formats', async () => {
   const created = await submitRequest(users.requesterA, 'EXPORT-RECORD');
   assert.equal(created.response.status, 201);
-  const [[row]] = await pool.execute('SELECT reference FROM requisitions WHERE id = ?', [created.data.id]);
   const path = `/exports/record/requisition/${created.data.id}`;
 
   const forbiddenRequester = await binaryRequest(`${path}/pdf`, users.requesterB);
@@ -1276,9 +1274,7 @@ test('record exports are role-scoped and render the requested formats', async ()
   assert.equal(xlsx.response.status, 200);
   assert.equal(xlsx.buffer.subarray(0, 2).toString(), 'PK');
   const csv = await binaryRequest(`${path}/csv`, users.supervisorA);
-  assert.equal(csv.response.status, 200);
-  assert.ok(csv.buffer.toString('utf8').includes(row.reference));
-  assert.match(csv.response.headers.get('content-disposition') || '', new RegExp(row.reference.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(csv.response.status, 400);
 });
 
 test('supervisor decision filters and activity include status transitions', async () => {

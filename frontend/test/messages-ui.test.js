@@ -70,3 +70,9 @@ test('every applicable portal routes to the shared Messages page', () => {
   assert.ok(!stockSidebar.includes('Messages: MessageSquare'));
   assert.ok(access.includes("'Messages'"), 'Stock Keeper message access should remain available');
 });
+
+test('Committee users do not receive the Administrator account as a messaging contact', () => {
+  const service = read('../../backend/src/services/message-service.js');
+  assert.ok(service.includes("committee: ['procurement', 'committee']"));
+  assert.ok(service.includes("if (viewerRole === 'committee' && otherRole === 'admin') return false"));
+});

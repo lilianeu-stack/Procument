@@ -391,6 +391,30 @@ test('Requester request register keeps controls without descriptive text above t
   assert.doesNotMatch(toolbar, /Filter the report, then print or download/);
 });
 
+test('Requester request status filter offers only the three requested statuses', () => {
+  const requests = source('../src/components/portals/RequesterRequests.jsx');
+  const options = requests.match(/const REQUESTER_STATUS_OPTIONS = \[([\s\S]*?)\n\];/);
+
+  assert.ok(options);
+  assert.deepEqual(
+    [...options[1].matchAll(/\{ value: '([^']+)'/g)].map((match) => match[1]),
+    ['Pending HOD Review', 'Payment in Progress', 'Payment Completed']
+  );
+  assert.match(requests, /<option value="">All statuses<\/option>/);
+  assert.match(requests, /REQUESTER_STATUS_OPTIONS\.some\(\(option\) => option\.value === requestedStatus\)/);
+});
+
+test('Committee Messages identifies Committee and Procurement contacts', () => {
+  const messages = source('../src/components/portals/PortalMessages.jsx');
+  const page = source('../src/pages/PageContent.jsx');
+  const access = source('../src/utils/access.js');
+
+  assert.match(page, /userRole=\{data\.user\?\.role\}/);
+  assert.match(messages, /const isCommittee = userRole === 'committee'/);
+  assert.match(messages, /Active Committee accounts and Procurement staff will appear here/);
+  assert.match(access, /assignedRole === 'committee'.*'Messages'/);
+});
+
 test('My Department hides the heading above department cards', () => {
   const app = source('../src/App.jsx');
   const overview = source('../src/components/portals/SupervisorOverview.jsx');
@@ -576,7 +600,7 @@ test('received-request and RFQ registers keep their tools without top summary ca
   assert.doesNotMatch(received, /Submission \/ forwarding/);
   assert.match(received, /DownloadButton exportKey=\{report\.exportKey\} format="pdf"/);
   assert.match(received, /DownloadButton exportKey=\{report\.exportKey\} format="xlsx"/);
-  assert.match(received, /DownloadButton exportKey=\{report\.exportKey\} format="csv"/);
+  assert.doesNotMatch(received, /format="csv"|Download CSV/);
   assert.doesNotMatch(rfqs, /SUMMARY_CARDS|currentStats/);
   assert.match(rfqs, /Create RFQ/);
   assert.match(rfqs, /Filter by response/);

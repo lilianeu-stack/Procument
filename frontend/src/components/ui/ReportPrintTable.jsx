@@ -1,5 +1,5 @@
 // Print-only register rendered from the same full filtered dataset used by the
-// PDF, Excel and CSV downloads. ReportToolbar fetches the rows on demand.
+// PDF, Excel and print output share the same full filtered dataset.
 export default function ReportPrintTable({
   report,
   columns = [],
@@ -30,7 +30,7 @@ export default function ReportPrintTable({
       </thead>
       <tbody>
         {rows.length ? rows.map((row, index) => <tr key={index}>
-          {row.map((cell, cellIndex) => <td key={cellIndex}>{cell || '—'}</td>)}
+          {row.map((cell, cellIndex) => <td key={cellIndex}>{cell == null || cell === '' ? '—' : cell}</td>)}
         </tr>) : <tr><td colSpan={headingColumns.length}>No records match the active filters.</td></tr>}
       </tbody>
     </table>

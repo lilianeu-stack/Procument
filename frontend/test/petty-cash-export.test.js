@@ -6,10 +6,15 @@ const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf
 const workspace = read('../src/components/portals/PaymentWorkspace.jsx');
 const exportsService = read('../../backend/src/services/exports.js');
 
-test('Petty Cash payment records can be downloaded as PDF or Excel', () => {
+test('Petty Cash instructions, payment records and ledger use the shared export actions', () => {
   assert.ok(workspace.includes("import DownloadButton from '../ui/DownloadButton.jsx';"));
   assert.ok(workspace.includes('<DownloadButton type="pettyCashInstruction" id={detail.id} format="pdf" label="Download PDF" />'));
   assert.ok(workspace.includes('<DownloadButton type="pettyCashInstruction" id={detail.id} format="xlsx" label="Download Excel" />'));
+  assert.ok(workspace.includes('<ReportToolbar report={PETTY_CASH_INSTRUCTIONS_REPORT}'));
+  assert.ok(workspace.includes('<ReportToolbar report={PETTY_CASH_PAYMENT_RECORDS_REPORT}'));
+  assert.ok(workspace.includes('<ReportToolbar report={PETTY_CASH_LEDGER_REPORT}'));
+  assert.ok(exportsService.includes('pettyCashPaymentRecords: {'));
+  assert.ok(exportsService.includes('pettyCashLedger: {'));
 });
 
 test('the Petty Cash export shows the item details and when the payment was confirmed', () => {

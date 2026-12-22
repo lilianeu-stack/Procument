@@ -113,7 +113,7 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (role === 'committee') return [SIDEBAR_PAGES.rfqs];
+  if (role === 'committee') return [SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages];
   if (role === 'finance') return [
     SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
@@ -129,7 +129,8 @@ function sidebarPagesForRole(role) {
   if (role === 'supervisor') {
     return [
       SIDEBAR_PAGES.supervisorApprovals, SIDEBAR_PAGES.supervisorRequests,
-      SIDEBAR_PAGES.requesterRequests, SIDEBAR_PAGES.departmentMessages, SIDEBAR_PAGES.notifications
+      SIDEBAR_PAGES.requesterRequests, SIDEBAR_PAGES.stockOverview,
+      SIDEBAR_PAGES.departmentMessages, SIDEBAR_PAGES.notifications
     ];
   }
   if (role === 'requestor') {
@@ -206,7 +207,8 @@ const MODULE_NOTIFICATION_CONDITIONS = {
     OR (n.link LIKE '#/requester/Messages%request=%' AND n.link NOT LIKE '%message=%'))`,
   [SIDEBAR_PAGES.stockRequests]: `(n.link LIKE '#/stockkeeper/Requests%20from%20Supervisors%'
     OR n.link LIKE '#/stockkeeper/Requests%20to%20Issue%')`,
-  [SIDEBAR_PAGES.stockOverview]: `n.link LIKE '#/stockkeeper/Stock%20Overview%'`,
+  [SIDEBAR_PAGES.stockOverview]: `(n.link LIKE '#/stockkeeper/Stock%20Overview%'
+    OR n.link LIKE '#/supervisor/Stock%20Overview%')`,
   [SIDEBAR_PAGES.stockIn]: `n.link LIKE '#/stockkeeper/Stock%20In%'`,
   [SIDEBAR_PAGES.stockOut]: `n.link LIKE '#/stockkeeper/Stock%20Out%'`,
   [SIDEBAR_PAGES.displayBeforeDelivery]: `n.link LIKE '#/stockkeeper/Display%20before%20delivery%'`,
@@ -332,7 +334,8 @@ router.get('/sidebar-counts', async (req, res, next) => {
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Display%20before%20delivery%' THEN 1 ELSE 0 END), 0) AS displayBeforeDelivery,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Requests%20from%20Supervisors%'
            OR n.link LIKE '#/stockkeeper/Requests%20to%20Issue%' THEN 1 ELSE 0 END), 0) AS stockRequests,
-         COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20Overview%' THEN 1 ELSE 0 END), 0) AS stockOverview,
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20Overview%'
+           OR n.link LIKE '#/supervisor/Stock%20Overview%' THEN 1 ELSE 0 END), 0) AS stockOverview,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20In%' THEN 1 ELSE 0 END), 0) AS stockIn,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20Out%' THEN 1 ELSE 0 END), 0) AS stockOut,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Inventory%20Reports%' THEN 1 ELSE 0 END), 0) AS inventoryReports,

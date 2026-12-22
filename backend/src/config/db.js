@@ -406,6 +406,13 @@ export async function applySchemaMigrations() {
     { table: 'users', column: 'signature', ddl: 'ALTER TABLE users ADD COLUMN signature MEDIUMTEXT NULL AFTER profile_photo' },
     { table: 'suppliers', column: 'updated_at', ddl: 'ALTER TABLE suppliers ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at' },
     { table: 'requisitions', column: 'updated_at', ddl: 'ALTER TABLE requisitions ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at' },
+    // Revision and edit-lock metadata let a Supervisor correct a submitted
+    // request while it is still awaiting HOD approval, and make a stale HOD
+    // approval fail safely. Once HOD approval succeeds the lock is permanent.
+    { table: 'requisitions', column: 'revision', ddl: 'ALTER TABLE requisitions ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 0 AFTER updated_at' },
+    { table: 'requisitions', column: 'last_edited_at', ddl: 'ALTER TABLE requisitions ADD COLUMN last_edited_at DATETIME NULL AFTER revision' },
+    { table: 'requisitions', column: 'last_edited_by', ddl: 'ALTER TABLE requisitions ADD COLUMN last_edited_by INT UNSIGNED NULL AFTER last_edited_at' },
+    { table: 'requisitions', column: 'edit_locked_at', ddl: 'ALTER TABLE requisitions ADD COLUMN edit_locked_at DATETIME NULL AFTER last_edited_by' },
     { table: 'requisitions', column: 'procurement_decision_at', ddl: 'ALTER TABLE requisitions ADD COLUMN procurement_decision_at DATETIME NULL AFTER forwarded_by_supervisor' },
     { table: 'requisitions', column: 'completed_at', ddl: 'ALTER TABLE requisitions ADD COLUMN completed_at DATETIME NULL AFTER procurement_decision_at' },
     { table: 'requisition_attachments', column: 'updated_at', ddl: 'ALTER TABLE requisition_attachments ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at' },
@@ -588,6 +595,30 @@ export async function applySchemaMigrations() {
     await pool.query("INSERT INTO schema_migrations (name) VALUES ('supervisor-approval-procurement-backfill')");
   }
 
+  if (!(await migrationApplied('requisition-edit-lock-v1'))) {
+    // Historical approvals predate the explicit lock column. Mark them once so
+    // a Supervisor can never reopen a request that was already approved. The
+    // status guard remains in the API for databases with incomplete history.
+    await pool.query(`
+      UPDATE requisitions
+         SET edit_locked_at = COALESCE(hod_decision_at, forwarded_at, updated_at, NOW())
+       WHERE edit_locked_at IS NULL
+         AND (
+           hod_decision = 'Approved'
+           OR status IN (
+             'HOD Approved - Sent to Procurement', 'HOD Approved - Sent to Finance',
+             'Forwarded to Procurement', 'Under Procurement Review', 'Under Finance Review',
+             'Pending Finance Review', 'Finance Approved', 'Finance Rejected',
+             'Sent to Petty Cash', 'Pending Petty Cash Acceptance', 'Petty Cash Accepted',
+             'Payment in Progress', 'Partially Paid', 'Payment Completed', 'Petty Cash Rejected',
+             'Procurement Approved', 'Procurement Rejected', 'Processing',
+             'Awaiting Stock Issue', 'Partially Issued', 'Completed'
+           )
+         )
+    `);
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('requisition-edit-lock-v1')");
+  }
+
   const foreignKeys = [
     { table: 'rfq_committee_reviews', name: 'fk_rfq_committee_review_supplier', ddl: 'ALTER TABLE rfq_committee_reviews ADD CONSTRAINT fk_rfq_committee_review_supplier FOREIGN KEY (recommended_supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL' },
     { table: 'departments', name: 'fk_departments_parent', ddl: 'ALTER TABLE departments ADD CONSTRAINT fk_departments_parent FOREIGN KEY (parent_id) REFERENCES departments(id) ON DELETE RESTRICT' },
@@ -599,6 +630,7 @@ export async function applySchemaMigrations() {
     { table: 'requisitions', name: 'fk_req_hod', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_hod FOREIGN KEY (hod_id) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'requisitions', name: 'fk_req_finance_forwarded_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_finance_forwarded_by FOREIGN KEY (finance_forwarded_by) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'requisitions', name: 'fk_req_finance_reviewed_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_finance_reviewed_by FOREIGN KEY (finance_reviewed_by) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'requisitions', name: 'fk_req_last_edited_by', ddl: 'ALTER TABLE requisitions ADD CONSTRAINT fk_req_last_edited_by FOREIGN KEY (last_edited_by) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'store_requests', name: 'fk_store_request_requisition', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_requisition FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE SET NULL' },
     { table: 'store_requests', name: 'fk_store_request_routed_by', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_routed_by FOREIGN KEY (routed_by_supervisor) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'store_requests', name: 'fk_store_request_decided_by', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_decided_by FOREIGN KEY (stockkeeper_decision_by) REFERENCES users(id) ON DELETE SET NULL' },

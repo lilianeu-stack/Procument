@@ -1,5 +1,3 @@
-import { parseCsv } from './csv.js';
-
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 function filenameFromDisposition(header) {
@@ -39,23 +37,23 @@ function withQuery(path, params = {}) {
   return query ? `${path}?${query}` : path;
 }
 
-// Print registers use the same unrestricted report query as the download
-// actions. The backend CSV is the shared source of truth, so a printed table
-// always contains every filtered row and never just the current page.
+// Print registers use the same authorized, unrestricted report query as the
+// PDF and Excel downloads, not only the rows on the current page.
 export async function fetchReportRows({ key, params = {}, reference = '' }) {
-  const response = await fetchExport(withQuery(`/exports/${encodeURIComponent(key)}/csv`, {
+  const response = await fetchExport(withQuery(`/exports/${encodeURIComponent(key)}/rows`, {
     ...params,
     ...(reference ? { reference } : {})
   }));
-  const table = parseCsv(await response.text());
-  const headerIndex = table.findIndex((row, index) => index >= 2 && row.length > 1);
-  if (headerIndex < 0) {
-    return { columns: [], rows: [], metadata: table.map((cells) => cells[0] || '') };
-  }
+  const report = await response.json();
+  const columns = report.rows?.length ? Object.keys(report.rows[0]) : [];
   return {
-    columns: table[headerIndex],
-    rows: table.slice(headerIndex + 1).filter((row) => row.length === table[headerIndex].length),
-    metadata: table.slice(0, headerIndex).map((cells) => cells[0] || '')
+    columns,
+    rows: (report.rows || []).map((row) => columns.map((column) => row[column] ?? '—')),
+    metadata: [
+      `Applied filters: ${report.filters || 'None'}`,
+      `Generated ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC`,
+      ...(report.summary || []).map((item) => `${item.label}: ${item.value}`)
+    ]
   };
 }
 

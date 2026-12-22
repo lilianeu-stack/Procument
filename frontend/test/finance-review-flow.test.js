@@ -35,12 +35,13 @@ test('every Finance decision requires a comment and presents the requested actio
   assert.match(paymentRoutes, /if \(!reason\) return res\.status\(400\)\.json\(\{ message: 'A comment is required for every Finance decision\.'/);
 });
 
-test('Finance detail hides the decision and instruction dates and offers PDF and Excel downloads', () => {
+test('Finance detail hides internal dates and exposes the report toolbar for payment exports', () => {
   assert.doesNotMatch(workspace, /label: 'Finance decision date'|label: 'Instruction received'/);
   assert.match(workspace, /<DownloadButton type="paymentRequest" id=\{detail\.id\} format="pdf"/);
   assert.match(workspace, /<DownloadButton type="paymentRequest" id=\{detail\.id\} format="xlsx"/);
-  assert.match(workspace, /<DownloadButton exportKey="financePayments" format="pdf"/);
-  assert.match(workspace, /<DownloadButton exportKey="financePayments" format="xlsx"/);
+  assert.match(workspace, /<PrintButton label="Print" \/>/);
+  assert.match(workspace, /exportKey: 'financePayments'/);
+  assert.match(workspace, /<ReportToolbar report=\{report\} showDateFilter=\{false\} \/>/);
   // Finance has no All Documents page any more.
   assert.match(workspace, /page === 'All Documents' && portal !== 'finance'/);
   assert.doesNotMatch(workspace, /Supplier invoice amount/);

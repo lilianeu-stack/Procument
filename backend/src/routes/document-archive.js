@@ -5,7 +5,7 @@ import {
   deleteArchiveYear, documentShareDetail, listDocumentShares, searchLinkableDocuments, shareRecipients
 } from '../services/document-archive.js';
 import { procurementReview } from '../services/procurement-review.js';
-import { renderProcurementReviewPdf, renderRecordPdf } from '../services/exports.js';
+import { renderProcurementReviewPdf, renderRecordPdf, renderRecordXlsx } from '../services/exports.js';
 
 const router = Router();
 
@@ -216,6 +216,20 @@ router.get('/documents/archive/documents/:source/:recordId/pdf', async (req, res
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.send(pdf);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/documents/:source/:recordId/xlsx', async (req, res, next) => {
+  try {
+    const record = await archiveDocumentRecord(req.user, req.params.source, req.params.recordId);
+    if (!record) return res.status(404).json({ message: 'Document not found in your archive scope.' });
+    const workbook = await renderRecordXlsx(record);
+    const fileName = `${safeFileName(record.reference || record.label)}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Length', workbook.length);
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(workbook);
   } catch (error) { return next(error); }
 });
 

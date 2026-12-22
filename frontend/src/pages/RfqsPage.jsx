@@ -6,6 +6,7 @@ import {
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
+import PrintButton from '../components/ui/PrintButton.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
 import CommitteeReviewModal from './CommitteeReviewModal.jsx';
 import SignatureUpload from '../components/ui/SignatureUpload.jsx';
@@ -542,9 +543,9 @@ export default function RfqsPage({
       <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-3">
         <span className="text-[10px] font-bold uppercase tracking-wider text-black">{detailRfq.reference} · RFQ record</span>
         <div className="flex flex-wrap items-center gap-2">
-          <DownloadButton type="rfq" id={detailRfq.id} format="pdf" label="PDF" />
-          <DownloadButton type="rfq" id={detailRfq.id} format="xlsx" label="Excel" />
-          <DownloadButton type="rfq" id={detailRfq.id} format="csv" label="CSV" />
+          <PrintButton label="Print" />
+          <DownloadButton type="rfq" id={detailRfq.id} format="pdf" label="Download PDF" />
+          <DownloadButton type="rfq" id={detailRfq.id} format="xlsx" label="Download Excel" />
         </div>
       </div>
         {responsesLoading ? <div role="status" className="p-5 text-sm text-black">Loading RFQ and supplier response details…</div> :

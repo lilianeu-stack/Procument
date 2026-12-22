@@ -9,7 +9,7 @@ import { dateQueryForFilter } from '../../utils/reportFields.js';
 
 // One toolbar for every printable/downloadable dataset. Callers supply only
 // the module-specific date fields and the filters already applied to the list.
-// Print, PDF, Excel and CSV all use the same filter query and full result set.
+// Print, PDF and Excel use the same filter query and full result set.
 export default function ReportToolbar({
   report,
   dateFilter = {},
@@ -25,9 +25,11 @@ export default function ReportToolbar({
   scope = 'matching records',
   renderPrintTable = true,
   dateFilterFromToOnly = false,
-  dateFilterContent = null
+  dateFilterContent = null,
+  showDateFilter = true
 }) {
   const [printRows, setPrintRows] = useState([]);
+  const [printColumns, setPrintColumns] = useState([]);
   const [printMetadata, setPrintMetadata] = useState([]);
   const [fetching, setFetching] = useState(false);
   const [printError, setPrintError] = useState('');
@@ -49,6 +51,11 @@ export default function ReportToolbar({
     setPrintError('');
     try {
       const result = await fetchReportRows({ key: report.exportKey, params: query, reference });
+      if (!result.rows.length) {
+        setPrintError('No records match the current filters, so there is nothing to print.');
+        return;
+      }
+      setPrintColumns(result.columns);
       setPrintRows(result.rows);
       setPrintMetadata(result.metadata);
       await new Promise((resolve) => {
@@ -67,8 +74,8 @@ export default function ReportToolbar({
     <PrintHeader title={report.title} reference={reference} dates={generated} />
     {renderPrintTable && <ReportPrintTable
       report={report}
-      columns={printRows.length ? Object.keys(printRows[0]) : []}
-      rows={printRows.map((row) => Object.values(row))}
+      columns={printColumns}
+      rows={printRows}
       metadata={printMetadata}
       user={user}
       department={department}
@@ -77,25 +84,20 @@ export default function ReportToolbar({
     <div className="no-print mb-4 space-y-3">
       <div className="flex flex-wrap items-center justify-end gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <PrintButton
-            label={printLabel || (busy ? 'Preparing…' : 'Print Register')}
-            tone="toolbar"
-            disabled={busy}
-            onClick={handlePrint}
-          />
+          <PrintButton label={printLabel || 'Print'} tone="toolbar" disabled={busy} onClick={handlePrint} />
           <DownloadButton exportKey={report.exportKey} format="pdf" params={query} reference={reference} label="Download PDF" tone="toolbar" />
           <DownloadButton exportKey={report.exportKey} format="xlsx" params={query} reference={reference} label="Download Excel" tone="toolbar" />
-          <DownloadButton exportKey={report.exportKey} format="csv" params={query} reference={reference} label="Download CSV" tone="toolbar" />
         </div>
       </div>
+      {busy && <p role="status" className="text-right text-xs text-black">Preparing report…</p>}
       {printError && <p role="alert" className="rounded-lg border border-brand bg-white px-3 py-2 text-xs text-black">{printError}</p>}
-      <DateRangeFilter
+      {showDateFilter && <DateRangeFilter
         fromToOnly={dateFilterFromToOnly}
         value={value}
         fields={report.fields}
         onChange={onDateFilterChange}
         label={report.title}
-      >{dateFilterContent}</DateRangeFilter>
+      >{dateFilterContent}</DateRangeFilter>}
     </div>
   </>;
 }

@@ -1,4 +1,6 @@
-import { ClipboardCheck, Download, Eye, Printer } from 'lucide-react';
+import { ClipboardCheck, Download, Eye } from 'lucide-react';
+import PrintButton from '../ui/PrintButton.jsx';
+import { exportActionClass } from '../ui/exportActionStyle.js';
 import RecordDocument from '../documents/RecordDocument.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
 
@@ -66,13 +68,11 @@ function DocumentCard({ document: entry, index, onViewDocument, onDownloadDocume
           <Eye size={12} />View
         </button>}
         {entry.source && <button type="button" onClick={() => onDownloadDocument?.(entry.source)} title="Download this document as PDF"
-          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-          <Download size={12} />PDF
+          className={`no-print ${exportActionClass}`}>
+          <Download size={16} />Download PDF
         </button>}
-        {entry.source && <button type="button" onClick={() => onPrintDocument?.(entry.source)} title="Print this document"
-          className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-          <Printer size={12} />Print
-        </button>}
+        {entry.source && <PrintButton label="Print" title="Print this document"
+          onClick={() => onPrintDocument?.(entry.source)} />}
       </div>
     </header>
     <div className="space-y-4 p-4">
