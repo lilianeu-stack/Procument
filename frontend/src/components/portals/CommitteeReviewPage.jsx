@@ -115,7 +115,7 @@ export default function CommitteeReviewPage({ token }) {
           <p className="mt-1 text-sm text-black">{review.title || 'Supplier response review'}</p>
           <div className="mt-5 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border p-3"><span className="block text-black">Committee member</span><strong className="mt-1 block">{review.recipientName || '—'}</strong></div>
-            <div className="rounded-lg border p-3"><span className="block text-black">Requisition</span><strong className="mt-1 block">{review.requisitionDisplayReference || review.requisitionReference || '—'}</strong></div>
+            <div className="rounded-lg border p-3"><span className="block text-black">Requisition</span><strong className="mt-1 block">{review.requisitionDisplayReference || '—'}</strong></div>
             <div className="rounded-lg border p-3"><span className="block text-black">Department</span><strong className="mt-1 block">{review.department || '—'}</strong></div>
             <div className="rounded-lg border p-3"><span className="block text-black">Requested on</span><strong className="mt-1 block">{review.requestedAt ? dateTimeLabel(review.requestedAt) : '—'}</strong></div>
           </div>

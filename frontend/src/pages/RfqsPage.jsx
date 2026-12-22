@@ -261,7 +261,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
           onClick={() => { setSelectedReviewId(review.id); setError(''); }}
           className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50">
           <span>
-            <span className="block text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionDisplayReference || review.requisitionReference}</span>
+            <span className="block text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</span>
             <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
             <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || '—'}</strong> · {review.department || 'Department not specified'}</span>
           </span>
@@ -279,7 +279,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
         onClose={() => setSelectedReviewId(null)}>
         <div className="max-h-[75vh] space-y-5 overflow-y-auto pr-1">
           <section className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[['Requisition', review.requisitionDisplayReference || review.requisitionReference],
+            {[['Requisition', review.requisitionDisplayReference || '—'],
               ['Request title', review.title], ['Department', review.department],
               ['RFQ issued', dateTimeLabel(review.issuedAt)], ['Quotation deadline', dateTimeLabel(review.dueDate)],
               ['Procurement contact', review.recipientName]].map(([label, value]) => <div key={label}>
@@ -690,7 +690,7 @@ export default function RfqsPage({
         <td className="px-5 py-4 font-bold">
           <button type="button" onClick={() => viewQuotes(rfq)} className="text-black hover:underline">{rfq.reference}</button>
         </td>
-        <td className="px-5 py-4">{rfq.requisitionDisplayReference || rfq.requisition}</td>
+        <td className="px-5 py-4">{rfq.requisitionDisplayReference || '—'}</td>
         <td className="px-5 py-4">{dateTimeLabel(rfq.dueDate)}</td>
         <td className="px-5 py-4">{rfq.invitedSuppliers}</td>
         <td className="px-5 py-4">{rfq.quotations}</td>
@@ -726,7 +726,7 @@ export default function RfqsPage({
           loadedResponseDetails ? <>
             <DocumentSheet label="Official request for quotation">
               <DocumentHeader meta={[
-                loadedResponseDetails.rfq.requisitionDisplayReference || loadedResponseDetails.rfq.requisitionReference,
+                loadedResponseDetails.rfq.requisitionDisplayReference || '—',
                 loadedResponseDetails.rfq.status,
                 dateTimeLabel(loadedResponseDetails.rfq.issuedAt)
               ]} />
@@ -734,7 +734,7 @@ export default function RfqsPage({
 
               <DocumentInfo>
                 <DocumentField label="RFQ reference" value={loadedResponseDetails.rfq.reference} />
-                <DocumentField label="Requisition" value={loadedResponseDetails.rfq.requisitionDisplayReference || loadedResponseDetails.rfq.requisitionReference} />
+                <DocumentField label="Requisition" value={loadedResponseDetails.rfq.requisitionDisplayReference || '—'} />
                 <DocumentField label="Request title" value={loadedResponseDetails.rfq.title} />
                 <DocumentField label="Department" value={loadedResponseDetails.rfq.department || '—'} />
                 <DocumentField label="Sent" value={dateTimeLabel(loadedResponseDetails.rfq.issuedAt)} />

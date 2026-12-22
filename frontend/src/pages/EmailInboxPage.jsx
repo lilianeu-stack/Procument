@@ -222,8 +222,8 @@ export default function EmailInboxPage({ actions, query = {} }) {
                   </span>
                   {message.unread && <span className="text-[10px] font-bold text-black">New</span>}
                 </span>
-                {message.requisitionReference && <span className="mt-1 inline-block rounded bg-brand-light px-2 py-0.5 text-[10px] font-bold text-black">
-                  Comment · {message.requisitionDisplayReference || message.requisitionReference}
+                {message.requisitionDisplayReference && <span className="mt-1 inline-block rounded bg-brand-light px-2 py-0.5 text-[10px] font-bold text-black">
+                  Comment · {message.requisitionDisplayReference}
                 </span>}
                 <span className="mt-1 block line-clamp-2 text-[11px] text-black">{message.snippet}</span>
                 <span className="mt-2 block text-[10px] text-black">{displayDate(message.receivedAt)}</span>
@@ -248,7 +248,7 @@ export default function EmailInboxPage({ actions, query = {} }) {
           </dl>
           {selected.comment && <div className="mt-4 rounded-lg border border-emerald-100 bg-emerald-50 p-3">
             <div className="text-[11px] font-extrabold text-black">
-              Recipient comment linked to {selected.requisitionDisplayReference || selected.requisitionReference || 'a request'}
+              Recipient comment linked to {selected.requisitionDisplayReference || 'a request'}
             </div>
             <p className="mt-1 whitespace-pre-wrap text-xs leading-6 text-black">{selected.comment}</p>
           </div>}

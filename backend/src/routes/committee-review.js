@@ -122,6 +122,7 @@ function reviewPayload(review) {
     requisitionDisplayReference: requisitionDisplayReference({
       submittedAt: review.requisitionSubmittedAt,
       createdAt: review.requisitionCreatedAt,
+      department: review.department,
       departmentSequence: review.departmentSequence
     }),
     title: review.title,

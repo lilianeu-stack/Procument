@@ -767,7 +767,7 @@ router.post('/finance/requests/:id/decision', allowRoles(...FINANCE_ROLES), asyn
     const title = decision === 'Approved' ? 'Payment request accepted by Finance'
       : decision === 'Rejected' ? 'Payment request rejected by Finance' : 'Payment request returned for clarification';
     const bodyDecision = decision === 'Approved' ? 'accepted' : decision.toLowerCase();
-    const body = `${row.reference} (${row.originalDocumentRef || row.reference}) was ${bodyDecision} by ${req.user.name}.${reason ? ` ${reason}` : ''}`;
+    const body = `${row.reference} (${row.requisitionDisplayReference || row.originalDocumentRef || row.reference}) was ${bodyDecision} by ${req.user.name}.${reason ? ` ${reason}` : ''}`;
     const destination = `#/hod/Payment%20Requests?request=${requestId}`;
     await notifyUser(connection, row.hodId, title, body, destination, requestId);
     await notifyUser(connection, row.supervisorId, title, body, `#/supervisor/Procurement%20Requests?request=${row.requisitionId}`, requestId);
@@ -858,7 +858,7 @@ router.post('/finance/requests/:id/complete', allowRoles(...FINANCE_ROLES), asyn
     await writeAudit(connection, req.user.id, 'payment_completed_bank_transfer', 'payment_request', requestId,
       { bankName: row.bankName, bankTransferNumber: row.bankTransferNumber, amount: amountFromCents(amountCents) },
       { previousStatus: row.status, newStatus });
-    const body = `${row.reference} (${row.originalDocumentRef || row.reference}) was paid by bank transfer ${row.bankTransferNumber} via ${row.bankName}.`;
+    const body = `${row.reference} (${row.requisitionDisplayReference || row.originalDocumentRef || row.reference}) was paid by bank transfer ${row.bankTransferNumber} via ${row.bankName}.`;
     await notifyUser(connection, row.requesterId, 'Payment completed by bank transfer', body,
       `#/requester/My%20Procurement%20Requests?request=${row.requisitionId}`, `${requestId}-bank`);
     await notifyUser(connection, row.hodId, 'Payment completed by bank transfer', body,
@@ -1513,7 +1513,7 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
     const title = isComplete ? 'Petty Cash payment awaiting your confirmation' : 'Partial Petty Cash payment awaiting your confirmation';
     const paidText = `${amountFromCents(amountCents)} ${row.currency} via ${methodDetails}`;
     const body = isComplete
-      ? `${req.user.name} recorded payment of ${paidText} for ${row.paymentReference} (${row.originalDocumentRef || row.paymentReference}) to ${confirmationRecipientName}. Confirm it from the secure form to close the request.`
+      ? `${req.user.name} recorded payment of ${paidText} for ${row.paymentReference} (${row.requisitionDisplayReference || row.originalDocumentRef || row.paymentReference}) to ${confirmationRecipientName}. Confirm it from the secure form to close the request.`
       : `${req.user.name} recorded a partial payment of ${paidText} for ${row.paymentReference}. ${amountFromCents(totalCents - newPaid)} ${row.currency} remains. Confirm this payment from the secure form.`;
     await notifyUser(connection, row.requesterId, title, body, confirmationLink, paymentId);
     await notifyUser(connection, row.financeId, title, body, `#/finance/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);

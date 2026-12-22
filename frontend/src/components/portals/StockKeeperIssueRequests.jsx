@@ -21,7 +21,7 @@ function groupRequests(rows) {
     if (!groups.has(key)) {
       groups.set(key, {
         requestId: key,
-        reference: row.requisitionReference || row.reference,
+        reference: row.requisitionDisplayReference || '—',
         storeReference: row.reference,
         requester: row.requester,
         department: row.department,
@@ -106,7 +106,7 @@ export default function StockKeeperIssueRequests({ portalApi, query = {}, initia
       itemId: line.itemId,
       itemName: line.itemName,
       unit: line.unit,
-      reference: line.requisitionReference || line.reference,
+      reference: detail?.request?.requisitionDisplayReference || '—',
       quantity: String(Math.max(1, Math.min(outstanding, available))),
       date: new Date().toISOString().slice(0, 10),
       receivedBy: line.requester || '',
@@ -122,7 +122,7 @@ export default function StockKeeperIssueRequests({ portalApi, query = {}, initia
       storeRequestItemId: line.storeRequestItemId,
       itemName: line.itemName,
       unit: line.unit,
-      reference: line.requisitionReference || line.reference,
+      reference: detail?.request?.requisitionDisplayReference || '—',
       outstanding,
       availableQuantity: String(Math.min(outstanding, Number(line.availableBalance) || 0)),
       unavailableQuantity: String(Math.max(0, outstanding - Math.min(outstanding, Number(line.availableBalance) || 0))),
@@ -241,7 +241,7 @@ export default function StockKeeperIssueRequests({ portalApi, query = {}, initia
       {selected.supervisorComments && <p className="mt-2 text-xs text-black">{selected.supervisorComments}</p>}
     </PageCard>}
 
-    {detail && <Modal title={`Complete request · ${detail.request.requisitionReference}`} size="xl" onClose={() => setDetail(null)}>
+    {detail && <Modal title={`Complete request · ${detail.request.requisitionDisplayReference || 'Request'}`} size="xl" onClose={() => setDetail(null)}>
       {detailLoading && <LoadingState label="Loading request…" />}
       {!detailLoading && <div className="space-y-4 text-xs text-black">
         <div className="grid gap-2 sm:grid-cols-2">

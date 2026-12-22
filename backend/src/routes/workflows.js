@@ -869,6 +869,7 @@ async function rfqDetail(rfqId) {
       f.issued_at AS issuedAt, f.closed_at AS closedAt, f.created_at AS createdAt,
       f.requisition_id AS requisitionId, r.reference AS requisition, r.title AS requisitionTitle,
       r.justification, r.priority, r.required_by AS requiredBy,
+      ${REQUISITION_DISPLAY_SQL},
       d.name AS department, u.name AS createdBy,
       q.id AS selectedQuotationId, q.amount AS awardedAmount, s.name AS selectedSupplier
      FROM rfqs f
@@ -918,6 +919,7 @@ async function rfqDetail(rfqId) {
   return {
     rfq: {
       ...rfq,
+      requisitionDisplayReference: requisitionDisplayReference(rfq),
       invitedSuppliers: suppliers.length,
       quotations: quotations.length
     },

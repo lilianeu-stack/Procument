@@ -23,7 +23,7 @@ function ConversationRow({ conversation, active, onClick }) {
         {conversation.lastAt && <span className="shrink-0 text-[10px] text-black">{dateLabel(conversation.lastAt, { month: 'short', day: 'numeric' })}</span>}
       </span>
       <span className="mt-1 block truncate text-[11px] text-black">{conversation.lastBody || 'No messages yet'}</span>
-      {conversation.lastRequisitionDisplayReference || conversation.lastRequisitionReference && <span className="mt-1 block text-[10px] font-semibold text-black">Re: {conversation.lastRequisitionDisplayReference || conversation.lastRequisitionReference}</span>}
+      {conversation.lastRequisitionDisplayReference && <span className="mt-1 block text-[10px] font-semibold text-black">Re: {conversation.lastRequisitionDisplayReference}</span>}
     </span>
     {Number(conversation.unreadCount) > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full border border-brand bg-white px-1 text-[10px] font-bold text-black">{conversation.unreadCount}</span>}
   </button>;
@@ -49,8 +49,8 @@ function MessageBubble({ message, userId, onOpen, opening = false, onDelete }) {
         {mine && <Check size={11} className="text-black" />}
       </div>
       <p className="whitespace-pre-wrap break-words text-xs leading-5">{message.body || 'Document attached'}</p>
-      {message.requisitionReference && <div className="mt-2 rounded bg-slate-50 px-2 py-1 text-[10px] font-bold">
-        Related request: {message.requisitionDisplayReference || message.requisitionReference}
+      {message.requisitionDisplayReference && <div className="mt-2 rounded bg-slate-50 px-2 py-1 text-[10px] font-bold">
+        Related request: {message.requisitionDisplayReference}
       </div>}
       {Number(message.attachmentCount) > 0 && <div className="mt-2 flex items-center gap-1 text-[10px] font-semibold text-black">
         <Paperclip size={11} />{message.attachmentCount} attachment{message.attachmentCount > 1 ? 's' : ''}
@@ -243,7 +243,7 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
 
       <PageCard
         title={activeConversation ? activeConversation.name : 'Select a conversation'}
-        description={activeConversation ? `${activeConversation.email || 'Department contact'}${activeConversation.lastRequisitionReference ? ` ? Re: ${activeConversation.lastRequisitionReference}` : ''}` : 'Choose a contact on the left to start chatting.'}>
+        description={activeConversation ? `${activeConversation.email || 'Department contact'}${activeConversation.lastRequisitionDisplayReference ? ` · Re: ${activeConversation.lastRequisitionDisplayReference}` : ''}` : 'Choose a contact on the left to start chatting.'}>
         {threadLoading ? <LoadingState label="Opening conversation..." /> : threadError ? <ErrorState message={threadError} onRetry={loadThread} /> :
           !selectedId ? <EmptyState title="No conversation selected" description="Pick a person on the left, then type your message below." /> :
             <div className="flex min-h-[560px] flex-col overflow-hidden rounded-xl border border-subtle bg-white">

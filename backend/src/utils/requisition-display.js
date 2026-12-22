@@ -34,7 +34,8 @@ function departmentSegment(requisition) {
 // The stored PR-... reference is deliberately untouched so workflow links,
 // exports, audits and email reply tags keep resolving to the same record.
 export function requisitionDisplayReference(requisition = {}) {
-  if (requisition.displayReference) return requisition.displayReference;
+  const supplied = requisition.requisitionDisplayReference || requisition.displayReference;
+  if (supplied) return supplied;
   const submitted = requisition.displaySubmittedAt || requisition.submittedAt || requisition.submitted_at
     || requisition.displayCreatedAt || requisition.createdAt || requisition.created_at;
   const parts = dateParts(submitted);

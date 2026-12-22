@@ -554,7 +554,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         <TableScroll minWidth={950}><table className="w-full text-left text-xs">
           <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Original request', 'Requested by', 'Department', 'Payment date', 'Payment method / MoMo ID', 'Payment status', 'Paid by', 'Action'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
           <tbody className="divide-y divide-subtle">{filteredRows.map((item) => <tr key={item.id}>
-            <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || item.originalDocumentRef || item.paymentRequestReference}</td>
+            <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || (item.requisitionId ? requisitionDisplayReference(item) : item.paymentRequestReference)}</td>
             <td className="px-3 py-3">{item.requesterName || '—'}</td>
             <td className="px-3 py-3">{item.department || '—'}</td>
             <td className="px-3 py-3">{dateLabel(item.paymentDate)}</td>
@@ -791,17 +791,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                 { label: 'Payment status', value: <StatusBadge value={financeEmergencyPaymentDetail.paymentStatus} /> }
               ]} />
             </section>
-            <section>
-              <h3 className="mb-4 text-sm font-extrabold uppercase tracking-wide">Petty Cash processing</h3>
-              <FormGrid className="gap-x-10 gap-y-7 [&_dt]:text-xs [&_dd]:mt-2 [&_dd]:text-sm" values={[
-                { label: 'Instruction reference', value: financeEmergencyPaymentDetail.instructionReference },
-                { label: 'Payment date', value: dateLabel(financeEmergencyPaymentDetail.paidAt) },
-                { label: 'Paid by', value: financeEmergencyPaymentDetail.paidByName },
-                { label: 'Payment references', value: financeEmergencyPaymentDetail.paymentReferences },
-                { label: 'Payment method used', value: financeEmergencyPaymentDetail.paymentMethodUsed },
-                { label: 'Recipient confirmation', value: <StatusBadge value={financeEmergencyPaymentDetail.confirmationStatus || 'Pending'} /> }
-              ]} />
-            </section>
           </div>
         </Modal>}
       </Panel>;
@@ -829,12 +818,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
               ? ['Original request', 'Document title', 'Department', 'Amount', 'Received', 'Required by', 'Sent by', 'Status', 'Action']
               : isHodDepartmentQueue
               ? ['Request', 'Requester', 'Department', 'Submitted', 'Status', 'Action']
+              : portal === 'finance'
+              ? ['Reference', 'Request title', 'Department', 'Recipient', 'Status', 'Action']
               : ['Reference', 'Original request', 'Department', 'Recipient', 'Status', 'Action']).map((head) => <th key={head} className="px-3 py-3">{head}</th>)}
           </tr></thead>
           <tbody className="divide-y divide-subtle">
             {listRows.map((item) => <tr key={item.id}>
               {isPettyInstructionQueue ? <>
-                <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
+                <td className="px-3 py-3 font-bold">{item.requisitionDisplayReference || (item.requisitionId ? requisitionDisplayReference(item) : item.paymentReference)}</td>
                 <td className="px-3 py-3">{item.title || '—'}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{currency(item.amount, item.currency)}</td>
@@ -848,9 +839,15 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{dateLabel(item.submittedAt || item.createdAt)}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
+              </> : portal === 'finance' ? <>
+                <td className="px-3 py-3 font-bold">{requisitionDisplayReference(item)}</td>
+                <td className="px-3 py-3">{item.title || item.purpose || '—'}</td>
+                <td className="px-3 py-3">{item.department || '—'}</td>
+                <td className="px-3 py-3">{item.recipientName || item.requesterName || '—'}</td>
+                <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
               </> : <>
                 <td className="px-3 py-3 font-bold">{isHodDepartmentQueue ? item.reference : item.instructionReference || item.reference}</td>
-                <td className="px-3 py-3">{isHodDepartmentQueue ? item.requester : item.requisitionDisplayReference || item.originalDocumentRef || item.requisitionReference || item.paymentReference}</td>
+                <td className="px-3 py-3">{isHodDepartmentQueue ? item.requester : item.requisitionDisplayReference || (item.requisitionId ? requisitionDisplayReference(item) : item.paymentReference)}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{item.recipientName || item.requester || '—'}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status || item.instructionStatus} /></td>
@@ -880,7 +877,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   // the stored PR-... value still drives lookups and links.
   const requestReference = detailKind === 'hod-requisition'
     ? requisitionDisplayReference(detail)
-    : detail.requisitionDisplayReference || detail.originalDocumentRef || detail.requisitionReference || detail.reference;
+    : detail.requisitionDisplayReference || (detail.requisitionId ? requisitionDisplayReference(detail) : detail.reference);
   // Finance reviews the official document itself, with the decision actions
   // directly beneath it, instead of the field-by-field summary.
   const heading =detailKind === 'finance' ? `Payment request ${detail.reference}`

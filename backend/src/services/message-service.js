@@ -11,6 +11,7 @@ import { createNotification, writeAudit } from '../lib/events.js';
 import { markNotificationsRead, messageNotificationCondition } from '../lib/notification-reads.js';
 import { PORTALS, portalForRole } from '../utils/roles.js';
 import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
+import { requisitionDisplayReference, REQUISITION_DISPLAY_SQL } from '../utils/requisition-display.js';
 
 const MESSAGE_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
@@ -419,7 +420,8 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
        sender.name AS senderName, sender.profile_photo AS senderPhoto, sender.role AS senderRole,
        m.recipient_id AS recipientId, recipient.name AS recipientName,
        recipient.profile_photo AS recipientPhoto,
-       m.requisition_id AS requisitionId, rr.reference AS requisitionReference,
+       m.requisition_id AS requisitionId, r.reference AS requisitionReference,
+       ${REQUISITION_DISPLAY_SQL},
        m.reference_type AS referenceType, m.reference_id AS referenceId, m.reference_label AS referenceLabel,
        m.is_announcement AS isAnnouncement,
        CASE WHEN m.sender_id = ? THEN TRUE ELSE COALESCE(viewerReceipt.is_read, FALSE) END AS isRead,
@@ -428,7 +430,7 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
        FROM messages m
        JOIN users sender ON sender.id = m.sender_id
        LEFT JOIN users recipient ON recipient.id = m.recipient_id
-       LEFT JOIN requisitions rr ON rr.id = m.requisition_id
+       LEFT JOIN requisitions r ON r.id = m.requisition_id
        LEFT JOIN message_recipients viewerReceipt
          ON viewerReceipt.message_id = m.id AND viewerReceipt.user_id = ?
        LEFT JOIN message_recipients recipientReceipt
@@ -462,6 +464,8 @@ async function selectMessages(connection, where, params, viewerId, page, pageSiz
         recipientPhoto: row.recipientPhoto,
         requisitionId: row.requisitionId ? Number(row.requisitionId) : null,
         requisitionReference: row.requisitionReference || '',
+        requisitionDisplayReference: row.requisitionReference
+          ? requisitionDisplayReference(row) : null,
         referenceType: row.referenceType || '',
         referenceId: row.referenceId ? Number(row.referenceId) : null,
         referenceLabel: row.referenceLabel || '',

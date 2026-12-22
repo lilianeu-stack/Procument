@@ -26,6 +26,20 @@ test('requisition display reference prefers the reference supplied by the API', 
   }), 'HHR/Finance/11/26/0003');
 });
 
+test('requisition display reference accepts API aliases and display metadata', () => {
+  assert.equal(requisitionDisplayReference({
+    requisitionDisplayReference: 'HHR/Finance/01/26/0007',
+    displaySubmittedAt: '2026-01-15T23:30:00Z',
+    displayDepartment: 'Finance',
+    displayDepartmentSequence: 7
+  }), 'HHR/Finance/01/26/0007');
+  assert.equal(requisitionDisplayReference({
+    displaySubmittedAt: '2026-01-15T23:30:00Z',
+    displayDepartment: 'Finance',
+    displayDepartmentSequence: 7
+  }), 'HHR/Finance/01/26/0007');
+});
+
 test('requisition display reference falls back safely for drafts', () => {
   assert.equal(requisitionDisplayReference({
     department: 'Procurement',

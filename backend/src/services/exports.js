@@ -61,6 +61,7 @@ const EXPORT_DEFINITIONS = {
   requisitions: {
     label: 'Purchase Requisitions',
     role: ['admin'],
+    requisitionColumn: 'Reference',
     dateFields: { created: 'r.created_at', submitted: 'r.submitted_at', approved: 'r.supervisor_decision_at', forwarded: 'r.forwarded_at', required: 'r.required_by' },
     defaultField: 'submitted',
     textFilters: [
@@ -76,7 +77,8 @@ const EXPORT_DEFINITIONS = {
       status: 'r.status', submitted: 'COALESCE(r.submitted_at, r.created_at)'
     },
     sql: `
-      SELECT r.reference AS Reference, r.title AS Title, COALESCE(u.name, '—') AS Requester,
+      SELECT r.id AS requisitionId, r.reference AS Reference, ${REQUISITION_DISPLAY_SQL},
+        r.title AS Title, COALESCE(u.name, '—') AS Requester,
         COALESCE(d.name, '—') AS Department, r.status AS Status, r.priority AS Priority,
         COALESCE(r.required_by, '—') AS 'Required by',
         COALESCE(r.submitted_at, '—') AS 'Submitted at',
@@ -92,6 +94,7 @@ const EXPORT_DEFINITIONS = {
   receivedRequests: {
     label: 'Requests Received from Departments',
     role: 'procurement',
+    requisitionColumn: 'Reference',
     dateFields: {
       forwarded: 'COALESCE(r.forwarded_at, r.hod_decision_at)', submitted: 'r.submitted_at', created: 'r.created_at',
       approved: 'r.supervisor_decision_at', required: 'r.required_by'
@@ -116,7 +119,8 @@ const EXPORT_DEFINITIONS = {
       }
     ],
     sql: `
-      SELECT r.reference AS Reference, r.title AS Title,
+      SELECT r.id AS requisitionId, r.reference AS Reference, ${REQUISITION_DISPLAY_SQL},
+        r.title AS Title,
         COALESCE(d.name, '—') AS Department, u.name AS Requester,
         su.name AS 'Supervisor', COALESCE(fwd.name, routeHod.name) AS 'Forwarded by',
         r.status AS Status, COALESCE(r.submitted_at, '—') AS 'Submitted at',
@@ -135,6 +139,7 @@ const EXPORT_DEFINITIONS = {
   rfqs: {
     label: 'Requests for Quotation',
     role: 'procurement',
+    requisitionColumn: 'Requisition',
     dateFields: { issued: 'f.issued_at', due: 'f.due_date', closed: 'f.closed_at', created: 'f.created_at' },
     defaultField: 'issued',
     sortable: { reference: 'f.reference', issued: 'COALESCE(f.issued_at, f.created_at)', due: 'f.due_date', status: 'f.status' },
@@ -155,7 +160,8 @@ const EXPORT_DEFINITIONS = {
       }
     },
     sql: `
-      SELECT f.reference AS Reference, r.reference AS Requisition, f.status AS Status,
+      SELECT f.reference AS Reference, r.id AS requisitionId,
+        r.reference AS Requisition, ${REQUISITION_DISPLAY_SQL}, f.status AS Status,
         COALESCE(f.issued_at, '—') AS 'Issued at', COALESCE(f.due_date, '—') AS 'Due date',
         COALESCE(f.closed_at, '—') AS 'Closed at', COUNT(DISTINCT fs.supplier_id) AS 'Suppliers invited',
         COUNT(DISTINCT q.id) AS Quotations
@@ -168,6 +174,7 @@ const EXPORT_DEFINITIONS = {
   purchaseOrders: {
     label: 'Purchase Orders',
     role: 'procurement',
+    requisitionColumn: 'Requisition',
     dateFields: { created: 'p.created_at', approved: 'p.approved_at', delivery: 'p.delivery_date' },
     defaultField: 'created',
     groupFilters: {
@@ -185,7 +192,8 @@ const EXPORT_DEFINITIONS = {
       created: 'p.created_at', approved: 'p.approved_at'
     },
     sql: `
-      SELECT p.reference AS Reference, COALESCE(r.reference, '—') AS Requisition,
+      SELECT p.reference AS Reference, r.id AS requisitionId,
+        COALESCE(r.reference, '—') AS Requisition, ${REQUISITION_DISPLAY_SQL},
         COALESCE(f.reference, '—') AS RFQ, s.name AS Supplier,
         p.status AS Status, COALESCE(p.delivery_date, '—') AS 'Delivery date',
         COALESCE(p.approved_at, '—') AS 'Approved at', COALESCE(p.created_at, '—') AS 'Created at'
@@ -1071,11 +1079,13 @@ const RECORD_QUERIES = {
   rfq: {
     roles: ['admin', 'procurement', 'committee'],
     label: 'Request for Quotation',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT f.id, f.reference, f.status, f.due_date AS dueDate,
         f.instructions, f.terms,
         f.issued_at AS issuedAt, f.closed_at AS closedAt, f.created_at AS createdAt,
-        r.reference AS requisition, u.name AS createdBy,
+        r.id AS requisitionId, r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
+        u.name AS createdBy,
         supplier.name AS awardedSupplier
       FROM rfqs f JOIN requisitions r ON r.id = f.requisition_id
       JOIN users u ON u.id = f.created_by
@@ -1100,9 +1110,11 @@ const RECORD_QUERIES = {
   rfqQuotation: {
     roles: ['admin', 'procurement', 'committee'],
     label: 'RFQ Quotation',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT q.id, CONCAT(s.name, ' · ', f.reference) AS reference,
-        s.name AS supplier, f.reference AS rfq, r.reference AS requisition,
+        s.name AS supplier, f.reference AS rfq, r.id AS requisitionId,
+        r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
         q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
         q.quality_score AS qualityScore, q.rating_score AS ratingScore,
         q.notes, q.submitted_at AS submittedAt
@@ -1115,6 +1127,7 @@ const RECORD_QUERIES = {
   purchaseOrder: {
     roles: ['admin', 'procurement'],
     label: 'Purchase Order',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT p.id, p.reference, p.type, p.status, p.delivery_date AS deliveryDate,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
@@ -1125,7 +1138,8 @@ const RECORD_QUERIES = {
         p.total, p.amount_in_words AS amountInWords,
         s.name AS supplier, s.contact_name AS contactName, s.phone AS supplierPhone,
         s.email AS supplierEmail, s.address AS registeredAddress,
-        r.reference AS requisition, r.id AS requisitionId, f.reference AS rfq, f.id AS rfqId,
+        r.reference AS requisition, r.id AS requisitionId, ${REQUISITION_DISPLAY_SQL},
+        f.reference AS rfq, f.id AS rfqId,
         creator.name AS preparedBy, creator.name AS createdBy,
         COALESCE(reviewer.name, (SELECT ar.recipient_name FROM purchase_order_approval_requests ar
           WHERE ar.purchase_order_id = p.id AND ar.status = 'Approved' ORDER BY ar.id DESC LIMIT 1)) AS approvedBy
@@ -1180,9 +1194,11 @@ const RECORD_QUERIES = {
   supplierQuoteComparison: {
     roles: ['admin', 'procurement', 'committee', 'finance'],
     label: 'Supplier Quotation Comparison',
+    requisitionColumn: 'requisition',
     sql: `
       SELECT req.id AS requestId, req.reference, po.reference AS purchaseOrder,
-        f.reference AS rfq, r.reference AS requisition,
+        f.reference AS rfq, r.id AS requisitionId, r.reference AS requisition,
+        ${REQUISITION_DISPLAY_SQL},
         req.submission_deadline AS deadline, req.currency, req.status,
         req.awarded_at AS awardedAt, req.award_comment AS awardComment
       FROM purchase_order_pricing_requests req
@@ -1350,6 +1366,15 @@ export async function fetchRecord(type, id, user) {
     const error = new Error('This payment record is outside your assigned role scope.');
     error.status = 403;
     throw error;
+  }
+  if (definition.requisitionColumn) {
+    const requisition = row.requisitionId
+      ? requisitionDisplayReference(row) : row[definition.requisitionColumn];
+    const {
+      displaySubmittedAt, displayCreatedAt, displayDepartment,
+      displayDepartmentSequence, ...visibleRow
+    } = row;
+    row = { ...visibleRow, [definition.requisitionColumn]: requisition };
   }
   if (definition.requisitionDisplay) {
     // Show the HHR/<department>/<MM>/<YY>/<0001> number instead of the stored
@@ -2219,7 +2244,8 @@ export async function fetchPortalRequisitions(query, user) {
   const dateClause = dateFilterClause(filter, PORTAL_EXPORT_FIELDS, params);
   if (dateClause) where.push(dateClause.replace(/^ AND \(|\)$/g, ''));
 
-  let sql = `SELECT r.reference AS Reference, r.title AS Title,
+  let sql = `SELECT r.id AS requisitionId, r.reference AS Reference, ${REQUISITION_DISPLAY_SQL},
+      r.title AS Title,
       COALESCE(d.name, '—') AS Department, u.name AS Requester,
       COALESCE(su.name, '—') AS Supervisor, r.status AS Status,
       r.priority AS Priority, COALESCE(r.required_by, '—') AS 'Required by',
@@ -2233,7 +2259,8 @@ export async function fetchPortalRequisitions(query, user) {
      WHERE ${where.join(' AND ')}
      ORDER BY COALESCE(r.submitted_at, r.created_at) DESC, r.id DESC`;
   sql = applySort(sql, { sortable: PORTAL_SORTABLE }, query);
-  const [rows] = await pool.query(sql, params);
+  const [queryRows] = await pool.query(sql, params);
+  const rows = formatRequisitionReportRows(queryRows, 'Reference');
 
   const appliedFilters = [];
   if (Number.isInteger(requesterId) && requesterId > 0) appliedFilters.push(`Requester ID: ${requesterId}`);
@@ -2429,6 +2456,18 @@ function describeFilters(definition, query, filter) {
   return items.join(' · ') || 'None';
 }
 
+function formatRequisitionReportRows(rows, column) {
+  if (!column) return rows;
+  return rows.map((row) => {
+    const reference = row.requisitionId ? requisitionDisplayReference(row) : row[column];
+    const {
+      displaySubmittedAt, displayCreatedAt, displayDepartment,
+      displayDepartmentSequence, ...visibleRow
+    } = row;
+    return { ...visibleRow, [column]: reference };
+  });
+}
+
 function summaryTotals(definition, rows) {
   return (definition.summaryColumns || []).map((column) => ({
     column,
@@ -2492,7 +2531,8 @@ export async function fetchExportRows(key, query, user) {
     definition,
     query
   );
-  const [rows] = await pool.query(sql, params);
+  const [queryRows] = await pool.query(sql, params);
+  const rows = formatRequisitionReportRows(queryRows, definition.requisitionColumn);
 
   return {
     label: definition.label,

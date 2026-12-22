@@ -103,7 +103,7 @@ function ReviewCard({ review, onSubmit }) {
   return <div className="rounded-xl border border-slate-200 bg-white p-4">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <p className="text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionReference}</p>
+        <p className="text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</p>
         <h3 className="mt-1 text-sm font-extrabold">{review.title || 'Supplier recommendation review'}</h3>
         <p className="mt-1 text-xs text-black">Requested by {review.department || 'Department'} · Issued {dateTimeLabel(review.issuedAt || review.sentAt)}</p>
       </div>

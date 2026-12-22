@@ -2246,30 +2246,23 @@ async function messageRows(connection, where, params, viewerId) {
       sender.name AS senderName, sender.profile_photo AS senderPhoto,
       m.recipient_id AS recipientId, recipient.name AS recipientName,
       recipient.profile_photo AS recipientPhoto,
-      m.requisition_id AS requisitionId, rr.reference AS requisitionReference,
-      rr.submitted_at AS requisitionSubmittedAt, rr.created_at AS requisitionCreatedAt,
-      (SELECT COUNT(*) FROM requisitions req
-        WHERE req.requester_id = rr.requester_id
-          AND req.department_id <=> rr.department_id
-          AND req.id <= rr.id) AS departmentSequence,
+      m.requisition_id AS requisitionId, r.reference AS requisitionReference,
+      ${REQUISITION_DISPLAY_SQL},
       m.is_announcement AS isAnnouncement,
       CASE WHEN m.sender_id = ? THEN TRUE ELSE COALESCE(mr.is_read, FALSE) END AS isRead,
       (SELECT COUNT(*) FROM message_attachments ma WHERE ma.message_id = m.id) AS attachmentCount
      FROM messages m
      JOIN users sender ON sender.id = m.sender_id
      LEFT JOIN users recipient ON recipient.id = m.recipient_id
-     LEFT JOIN requisitions rr ON rr.id = m.requisition_id
+     LEFT JOIN requisitions r ON r.id = m.requisition_id
      LEFT JOIN message_recipients mr ON mr.message_id = m.id AND mr.user_id = ?
      WHERE ${where} ORDER BY m.created_at DESC, m.id DESC`,
     [viewerId, viewerId, ...params]
   );
   return rows.map((row) => ({
     ...row,
-    requisitionDisplayReference: row.requisitionReference ? requisitionDisplayReference({
-      submittedAt: row.requisitionSubmittedAt,
-      createdAt: row.requisitionCreatedAt,
-      departmentSequence: row.departmentSequence
-    }) : null,
+    requisitionDisplayReference: row.requisitionReference
+      ? requisitionDisplayReference(row) : null,
     isAnnouncement: Boolean(row.isAnnouncement),
     isRead: Boolean(row.isRead),
     attachmentCount: Number(row.attachmentCount) || 0
@@ -2287,12 +2280,8 @@ router.get('/messages/conversations', allowRoles('supervisor', 'requestor'), asy
           JOIN messages m ON m.id = mr.message_id
          WHERE mr.user_id = ? AND mr.is_read = FALSE AND m.sender_id = u.id AND m.is_announcement = FALSE) AS unreadCount,
         last.body AS lastBody, last.created_at AS lastAt, last.requisition_id AS lastRequisitionId,
-        rr.reference AS lastRequisitionReference,
-        rr.submitted_at AS lastRequisitionSubmittedAt, rr.created_at AS lastRequisitionCreatedAt,
-        (SELECT COUNT(*) FROM requisitions req
-          WHERE req.requester_id = rr.requester_id
-            AND req.department_id <=> rr.department_id
-            AND req.id <= rr.id) AS lastRequisitionSequence
+        r.reference AS lastRequisitionReference,
+        ${REQUISITION_DISPLAY_SQL},
        FROM users u
        LEFT JOIN messages last ON last.id = (
          SELECT m.id FROM messages m
@@ -2300,7 +2289,7 @@ router.get('/messages/conversations', allowRoles('supervisor', 'requestor'), asy
            AND ((m.sender_id = u.id AND m.recipient_id = ?) OR (m.sender_id = ? AND m.recipient_id = u.id))
          ORDER BY m.created_at DESC, m.id DESC LIMIT 1
        )
-       LEFT JOIN requisitions rr ON rr.id = last.requisition_id
+       LEFT JOIN requisitions r ON r.id = last.requisition_id
        WHERE u.department_id = ? AND u.id <> ? AND u.active = TRUE
        ORDER BY last.created_at DESC, u.name`,
       [req.user.id, department.id, req.user.id, req.user.id, department.id, req.user.id]
@@ -2321,11 +2310,8 @@ router.get('/messages/conversations', allowRoles('supervisor', 'requestor'), asy
     return res.json({
       conversations: people.map((person) => ({
         ...person,
-        lastRequisitionDisplayReference: person.lastRequisitionReference ? requisitionDisplayReference({
-          submittedAt: person.lastRequisitionSubmittedAt,
-          createdAt: person.lastRequisitionCreatedAt,
-          departmentSequence: person.lastRequisitionSequence
-        }) : null,
+        lastRequisitionDisplayReference: person.lastRequisitionReference
+          ? requisitionDisplayReference(person) : null,
         unreadCount: Number(person.unreadCount) || 0
       })),
       announcements: announcements.map((notice) => ({ ...notice, isAnnouncement: Boolean(notice.isAnnouncement), isRead: Boolean(notice.isRead) })),

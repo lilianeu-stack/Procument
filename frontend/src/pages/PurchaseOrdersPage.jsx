@@ -889,7 +889,7 @@ export default function PurchaseOrdersPage({
                   {order.supplierContact || 'No contact recorded'}{order.supplierAddress ? ` · ${order.supplierAddress}` : ''}
                 </div>
               </td>
-              <td className="break-words px-3 py-4 font-medium text-black">{order.requisitionDisplayReference || order.requisition || '—'}</td>
+              <td className="break-words px-3 py-4 font-medium text-black">{order.requisitionDisplayReference || '—'}</td>
               <td className="whitespace-pre-line break-words px-3 py-4 text-[11px] leading-5 text-black">{order.items || '—'}</td>
               <td className="whitespace-nowrap px-3 py-4 tabular-nums text-black">{dateLabel(order.deliveryDate) || '—'}</td>
               <td className="px-3 py-4">

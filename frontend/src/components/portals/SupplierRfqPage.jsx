@@ -121,7 +121,7 @@ export default function SupplierRfqPage({ token, shared = false }) {
       {!loading && rfq && <form onSubmit={submit} className="space-y-5">
         <PublicPrintToolbar
           title="View RFQ & Submit Quotation"
-          reference={`${rfq.supplierDisplayReference || rfq.requisitionReference} · RFQ ${rfq.reference}`}
+          reference={`${rfq.supplierDisplayReference || 'Request'} · RFQ ${rfq.reference}`}
           label="Print quotation form"
           note="Print the signed-link RFQ and your submitted prices for your records."
           hidePrintHeader
