@@ -50,6 +50,8 @@ test('emergency request exports require EmergencyPayment read access', () => {
   assert.equal(canExport(authorized, 'pettyCashEmergencyRequests'), true);
   assert.equal(canExport({ role: 'petty_cash' }, 'pettyCashEmergencyRequests'), false);
   assert.ok(availableExports().some(({ key }) => key === 'pettyCashEmergencyRequests'));
+  assert.match(service, /pettyCashEmergencyRequests:[\s\S]*?requisitionColumn: 'Reference',\s*displayReference: true/);
+  assert.match(service, /formatRequisitionReportRows\(queryRows, definition\.requisitionColumn, definition\.displayReference\)/);
 });
 
 test('report downloads render genuine PDF, Excel and BOM/CRLF CSV formats', async () => {

@@ -586,7 +586,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const approvalStatus = String(item.approvalStatus || 'Pending').toLowerCase();
       const term = emergencySearch.trim().toLowerCase();
       const searchableText = [
-        item.reference, item.title, item.description, item.approverName, item.approverEmail,
+        item.displayReference, item.reference, item.title, item.description, item.approverName, item.approverEmail,
         item.approvalStatus, item.status, item.requestedPaymentMethod
       ].filter(Boolean).join(' ').toLowerCase();
       return (emergencyStatusFilter === 'All' || approvalStatus === emergencyStatusFilter.toLowerCase())
@@ -628,7 +628,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                 <th key={head} className="px-3 py-3">{head}</th>)}
             </tr></thead>
             <tbody className="divide-y divide-subtle">{filteredEmergencyRows.map((item) => <tr key={item.id}>
-              <td className="px-3 py-3 font-bold">{item.reference}</td>
+              <td className="px-3 py-3 font-bold">{item.displayReference || item.reference}</td>
               <td className="px-3 py-3">{item.title}</td>
               <td className="px-3 py-3">{currency(item.amount, item.currency)}</td>
               <td className="px-3 py-3">{dateLabel(item.requestedDate)}</td>
@@ -640,14 +640,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
             </tr>)}</tbody>
           </table></TableScroll>}
       </Panel>
-      {emergencyDetail && <Modal title={`Emergency request ${emergencyDetail.reference}`} size="xl"
+      {emergencyDetail && <Modal title={`Emergency request ${emergencyDetail.displayReference || emergencyDetail.reference}`} size="xl"
         onClose={() => setEmergencyDetail(null)}>
         <div className="space-y-7">
           <section>
             <h3 className="mb-4 text-sm font-extrabold uppercase tracking-wide">Request details</h3>
             <FormGrid className="gap-x-10 gap-y-7 [&_dt]:text-xs [&_dd]:mt-2 [&_dd]:text-sm" values={[
               { label: 'Title', value: emergencyDetail.title },
-              { label: 'Reference', value: emergencyDetail.reference },
+              { label: 'Reference', value: emergencyDetail.displayReference || emergencyDetail.reference },
               { label: 'Amount', value: currency(emergencyDetail.amount, emergencyDetail.currency) },
               { label: 'Date requested', value: dateLabel(emergencyDetail.requestedDate) },
               { label: 'Description', value: emergencyDetail.description },
@@ -759,7 +759,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                   <th key={head} className="px-3 py-3">{head}</th>)}
               </tr></thead>
               <tbody className="divide-y divide-subtle">{financeEmergencyPayments.map((item) => <tr key={item.id}>
-                <td className="px-3 py-3 font-bold">{item.reference}</td>
+                <td className="px-3 py-3 font-bold">{item.displayReference || item.reference}</td>
                 <td className="px-3 py-3">{item.title || '—'}</td>
                   <td className="px-3 py-3">{currency(item.amount, item.currency)}</td>
                   <td className="px-3 py-3">{dateLabel(item.requestedDate)}</td>
@@ -771,13 +771,13 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                 <td className="px-3 py-3"><ViewButton onClick={() => setFinanceEmergencyPaymentDetail(item)}>View details</ViewButton></td>
               </tr>)}</tbody>
             </table></TableScroll>}
-        {financeEmergencyPaymentDetail && <Modal title={`Emergency payment ${financeEmergencyPaymentDetail.paymentReference || financeEmergencyPaymentDetail.reference}`}
+        {financeEmergencyPaymentDetail && <Modal title={`Emergency payment ${financeEmergencyPaymentDetail.displayReference || financeEmergencyPaymentDetail.paymentReference || financeEmergencyPaymentDetail.reference}`}
           size="xl" onClose={() => setFinanceEmergencyPaymentDetail(null)}>
           <div className="space-y-7">
             <section>
               <h3 className="mb-4 text-sm font-extrabold uppercase tracking-wide">Emergency request</h3>
               <FormGrid className="gap-x-10 gap-y-7 [&_dt]:text-xs [&_dd]:mt-2 [&_dd]:text-sm" values={[
-                { label: 'Request reference', value: financeEmergencyPaymentDetail.reference },
+                { label: 'Request reference', value: financeEmergencyPaymentDetail.displayReference || financeEmergencyPaymentDetail.reference },
                 { label: 'Title', value: financeEmergencyPaymentDetail.title },
                 { label: 'Requested by', value: financeEmergencyPaymentDetail.requesterName },
                 { label: 'Amount requested', value: currency(financeEmergencyPaymentDetail.amount, financeEmergencyPaymentDetail.currency) },

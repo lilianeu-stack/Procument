@@ -7,7 +7,7 @@ test('emergency approval email presents a colored request summary and secure rev
   const email = buildEmergencyPaymentApprovalEmail({
     recipientName: 'Alex Reviewer',
     recipientEmail: 'alex@example.test',
-    reference: 'PCER-2026-1234ABCD',
+    reference: 'HHR/Finance/12/26/0001',
     title: 'Transport & supplies',
     amount: '30000.00',
     requestedDate: '2026-12-21',
@@ -24,4 +24,6 @@ test('emergency approval email presents a colored request summary and secure rev
   assert.match(email.html, /MoMo sent to phone number \+250780123456/);
   assert.match(email.html, /https:\/\/procurement\.example\.test\/emergency-payment-approval\/secure-token/);
   assert.match(email.text, /Payment method: MoMo sent to phone number \+250780123456/);
+  assert.match(email.subject, /HHR\/Finance\/12\/26\/0001/);
+  assert.doesNotMatch(email.text, /PCER-/);
 });

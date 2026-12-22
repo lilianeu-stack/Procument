@@ -653,6 +653,7 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   assert.equal(submitted.status, 201, JSON.stringify(submitted.data));
   assert.match(submitted.data.message, /sent for approval/);
   const requestId = Number(submitted.data.requestId);
+  assert.match(submitted.data.reference, /^HHR\/[^/]+\/\d{2}\/\d{2}\/\d{4}$/);
   paymentRequestIds.push(requestId);
 
   const requesterQueue = await request('/payments/petty-cash/emergency-requests', { user: requester });
@@ -661,6 +662,8 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   assert.equal(Number(requesterQueue.data.requests[0].amount), 250.5);
   assert.equal(requesterQueue.data.requests[0].approvalStatus, 'Pending');
   assert.equal(requesterQueue.data.requests[0].status, 'Pending Finance Review');
+  assert.match(requesterQueue.data.requests[0].displayReference, /^HHR\/[^/]+\/\d{2}\/\d{2}\/\d{4}$/);
+  assert.equal(requesterQueue.data.requests[0].reference, requesterQueue.data.requests[0].displayReference);
   assert.equal(requesterQueue.data.requests[0].requestedPaymentMethod, 'MoMo (Phone: +250780123456)');
   const financeEmergencyQueue = await request('/payments/finance/emergency-payments', { user: financeUser });
   assert.equal(financeEmergencyQueue.status, 200, JSON.stringify(financeEmergencyQueue.data));
@@ -674,6 +677,7 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const approvalForm = await request(`/emergency-payment-approvals/${approvalToken}`);
   assert.equal(approvalForm.status, 200, JSON.stringify(approvalForm.data));
   assert.equal(approvalForm.data.approval.title, 'Emergency supplies');
+  assert.match(approvalForm.data.approval.reference, /^HHR\/[^/]+\/\d{2}\/\d{2}\/\d{4}$/);
   assert.equal(approvalForm.data.approval.recipient.email, 'external-approver@example.test');
   assert.equal(approvalForm.data.approval.paymentMethod, 'MoMo');
   assert.equal(approvalForm.data.approval.momoIdentificationType, 'PHONE_NUMBER');
@@ -756,6 +760,8 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
     Number(item.id) === requestId
   );
   assert.ok(financeEmergencyPayment);
+  assert.match(financeEmergencyPayment.displayReference, /^HHR\/[^/]+\/\d{2}\/\d{2}\/\d{4}$/);
+  assert.equal(financeEmergencyPayment.reference, financeEmergencyPayment.displayReference);
   assert.equal(Number(financeEmergencyPayment.amountPaid), 250.5);
   assert.match(financeEmergencyPayment.paymentReferences, new RegExp(payment.data.payment.paymentReference));
   assert.equal(financeEmergencyPayment.confirmationStatus, 'Pending');
