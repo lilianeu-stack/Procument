@@ -1,9 +1,10 @@
-import ViewButton from '../components/ui/ViewButton.jsx';
+﻿import ViewButton from '../components/ui/ViewButton.jsx';
 import { useState } from 'react';
-import { Building2, Check, Plus, X } from 'lucide-react';
+import { Building2, Check, Plus, Send, X } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import SupplierGRNForm from '../components/ui/SupplierGRNForm.jsx';
+import SendToFinancePage from './SendToFinancePage.jsx';
 import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
   DocumentSheet, DocumentTitle
@@ -44,12 +45,19 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
   const [grnOrder, setGrnOrder] = useState(null);
   const [decidingOrder, setDecidingOrder] = useState(null);
   const [error, setError] = useState('');
+  const [financeOrder, setFinanceOrder] = useState(null);
   const canCreate = ['admin', 'storekeeper', 'procurement'].includes(user?.role);
 
   function openSupplierGRN(order) {
     setSelectedSupplier(null);
     setError('');
     setGrnOrder(order);
+  }
+
+  function openSendToFinance(order) {
+    setSelectedSupplier(null);
+    setError('');
+    setFinanceOrder(order);
   }
 
   async function decide(order, decision) {
@@ -66,6 +74,10 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
     } finally {
       setDecidingOrder(null);
     }
+  }
+
+  if (financeOrder) {
+    return <SendToFinancePage order={financeOrder} onBack={() => setFinanceOrder(null)} />;
   }
 
   return <>
@@ -98,17 +110,17 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
           <tbody className="divide-y divide-subtle">
             {supplierRows(sentSuppliers).map(({ supplier, order, key }) => <tr key={key} className="align-top transition-colors hover:bg-hover">
               <td className="break-words px-3 py-4 font-extrabold leading-5 text-black">{supplier.supplierName}</td>
-              <td className="break-words px-3 py-4 text-black">{supplier.supplierContact || '—'}</td>
-              <td className="break-words px-3 py-4 tabular-nums text-black">{supplier.supplierPhone || '—'}</td>
-              <td className="break-all px-3 py-4 text-black">{supplier.supplierEmail || '—'}</td>
-              <td className="break-words px-3 py-4 text-black">{supplier.supplierAddress || '—'}</td>
+              <td className="break-words px-3 py-4 text-black">{supplier.supplierContact || 'â€”'}</td>
+              <td className="break-words px-3 py-4 tabular-nums text-black">{supplier.supplierPhone || 'â€”'}</td>
+              <td className="break-all px-3 py-4 text-black">{supplier.supplierEmail || 'â€”'}</td>
+              <td className="break-words px-3 py-4 text-black">{supplier.supplierAddress || 'â€”'}</td>
               <td className="px-3 py-4">
                 {order ? <>
                   <div className="break-words font-bold leading-5 text-black">{order.reference}</div>
                   <div className="mt-1 break-words text-[10px] leading-4 text-black">
                     {order.deliveryDate ? `Delivery ${dateLabel(order.deliveryDate)}` : 'No delivery date'}
                   </div>
-                </> : '—'}
+                </> : 'â€”'}
               </td>
               <td className="px-3 py-4">
                 <span className="inline-flex items-center gap-1 rounded-full border border-brand bg-white px-2.5 py-1 text-[10px] font-bold text-black">
@@ -136,6 +148,10 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
                     title={receivableLines(order).length ? 'Create a Good Received Note' : 'Every line has been received or rejected'}
                     onClick={() => openSupplierGRN(order)} className={rowPrimaryActionClass}>
                     <Plus size={12} aria-hidden="true" />Create GRN
+                  </button>}
+                  {canCreate && order && order.grnDecision === 'Allowed' && <button type="button"
+                    onClick={() => openSendToFinance(order)} className={rowActionClass}>
+                    <Send size={12} aria-hidden="true" />Send to Finance
                   </button>}
                 </div>
               </td>
@@ -170,19 +186,19 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
 
         <DocumentInfo>
           <DocumentField label="Supplier" value={selectedSupplier.supplierName} />
-          <DocumentField label="Contact person" value={selectedSupplier.supplierContact || '—'} />
-          <DocumentField label="Telephone" value={selectedSupplier.supplierPhone || '—'} />
-          <DocumentField label="Email" value={selectedSupplier.supplierEmail || '—'} />
-          <DocumentField label="Address" value={selectedSupplier.supplierAddress || '—'} wide />
+          <DocumentField label="Contact person" value={selectedSupplier.supplierContact || 'â€”'} />
+          <DocumentField label="Telephone" value={selectedSupplier.supplierPhone || 'â€”'} />
+          <DocumentField label="Email" value={selectedSupplier.supplierEmail || 'â€”'} />
+          <DocumentField label="Address" value={selectedSupplier.supplierAddress || 'â€”'} wide />
         </DocumentInfo>
 
         {(selectedSupplier.purchaseOrders || []).map((order) => <DocumentSection key={order.id}
           title={`Purchase order ${order.reference}`}>
           <DocumentInfo>
             <DocumentField label="Receiving department" value={order.departmentName || 'Not recorded'} />
-            <DocumentField label="Expected delivery" value={order.deliveryDate ? dateLabel(order.deliveryDate) : '—'} />
+            <DocumentField label="Expected delivery" value={order.deliveryDate ? dateLabel(order.deliveryDate) : 'â€”'} />
             <DocumentField label="Decision" value={order.grnDecision || 'Decision needed'} />
-            <DocumentField label="Decision reason" value={order.decisionReason || '—'} />
+            <DocumentField label="Decision reason" value={order.decisionReason || 'â€”'} />
           </DocumentInfo>
 
           {canCreate && <div className="no-print mb-3 flex flex-wrap items-center justify-end gap-2">
@@ -215,6 +231,13 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
             >
               <Plus size={15} aria-hidden="true" />Create GRN
             </button>
+            {order.grnDecision === 'Allowed' && <button
+              type="button"
+              onClick={() => openSendToFinance(order)}
+              className={decisionButtonClass}
+            >
+              <Send size={14} aria-hidden="true" />Send to Finance
+            </button>}
           </div>}
 
           <div className="overflow-x-auto">
@@ -229,7 +252,7 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
                   <td>{line.quantity}</td>
                   <td>{line.unit}</td>
                   <td>{line.deliveryStatus}</td>
-                  <td>{line.deliveryStatus === 'Accepted' ? line.outstandingQuantity : '—'}</td>
+                  <td>{line.deliveryStatus === 'Accepted' ? line.outstandingQuantity : 'â€”'}</td>
                 </tr>)}
               </tbody>
             </table>
@@ -247,5 +270,6 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
       onClose={() => setGrnOrder(null)}
       onSubmit={onCreateSupplierGRN}
     />}
+
   </>;
 }

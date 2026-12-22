@@ -247,7 +247,11 @@ async function paymentDetail(connection, row, { includeMomoIdentification = fals
          FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
       [row.requisitionId]
     )
-    : [[]];
+    : await connection.execute(
+      `SELECT item_name AS itemName, description, quantity, unit, NULL AS estimatedUnitCost
+         FROM payment_request_items WHERE payment_request_id = ? ORDER BY id`,
+      [row.id]
+    );
   const [documents] = await connection.execute(
     `SELECT id, instruction_id AS instructionId, payment_id AS paymentId, document_type AS documentType,
        file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
@@ -387,7 +391,7 @@ router.get('/hod/requests/:id', allowRoles('approver'), async (req, res, next) =
 router.get('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
   try {
     const [requests] = await pool.execute(
-      `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.amount,
+      `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.request_type AS requestType, pr.amount,
           pr.currency, pr.required_payment_date AS requestedDate, pr.status,
           pr.finance_decision AS financeDecision, pr.finance_reason AS financeReason,
           pr.created_at AS createdAt,
@@ -480,6 +484,29 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
   } catch (error) {
     return res.status(error.status || 400).json({ message: error.message });
   }
+  const requestType = String(req.body?.requestType || '').trim().toUpperCase();
+  const isService = requestType === 'SERVICE';
+  const isGoods = requestType === 'GOODS';
+  if (!isGoods && !isService) {
+    return res.status(400).json({ message: 'Select Goods or Service as the request type.' });
+  }
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const items = rawItems
+    .map((item) => ({
+      itemName: text(item?.itemName ?? item?.item_name ?? item?.name, 255),
+      description: text(item?.description, 2000),
+      quantity: Number(item?.quantity),
+      unit: text(item?.unit, 50) || 'unit',
+      remarks: text(item?.remarks, 500)
+    }))
+    .filter((item) => item.itemName || item.description || item.remarks || (Number.isFinite(item.quantity) && item.quantity > 0));
+  if (isGoods && items.length === 0) {
+    return res.status(400).json({ message: 'Add at least one item for a goods emergency request.' });
+  }
+  for (const [index, item] of items.entries()) {
+    if (!item.itemName) return res.status(400).json({ message: `Item ${index + 1} needs a name.` });
+    if (!Number.isFinite(item.quantity) || item.quantity < 1) return res.status(400).json({ message: `Item ${index + 1} needs a quantity of at least 1.` });
+  }
   if (!title) return res.status(400).json({ message: 'Enter a title for the emergency payment request.' });
   if (!description) return res.status(400).json({ message: 'Enter a description for the emergency payment request.' });
   if (!recipientName) return res.status(400).json({ message: 'Enter the name of the person who will approve or reject the request.' });
@@ -497,11 +524,19 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
     const [created] = await connection.execute(
       `INSERT INTO payment_requests
         (reference, original_document_ref, requester_id, finance_reviewer_id, is_emergency,
-         title, purpose, amount, currency, required_payment_date, status)
-       VALUES (?, 'Petty Cash Emergency', ?, NULL, 1, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
-      [reference, req.user.id, title, description, amountFromCents(amountCents), requestedDate]
+         title, purpose, request_type, amount, currency, required_payment_date, status)
+       VALUES (?, 'Petty Cash Emergency', ?, NULL, 1, ?, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
+      [reference, req.user.id, title, description, requestType, amountFromCents(amountCents), requestedDate]
     );
     const requestId = Number(created.insertId);
+    for (const item of items) {
+      await connection.execute(
+        `INSERT INTO payment_request_items
+          (payment_request_id, item_name, description, quantity, unit, remarks)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [requestId, item.itemName, item.description || null, item.quantity, item.unit || null, item.remarks || null]
+      );
+    }
     const [[displayData]] = await connection.execute(
       `SELECT pr.created_at AS createdAt, d.name AS displayDepartment,
           (SELECT COUNT(*) FROM payment_requests rr

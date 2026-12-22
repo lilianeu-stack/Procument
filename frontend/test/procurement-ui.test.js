@@ -267,7 +267,6 @@ test('RFQ form has only start/deadline dates and a searchable multi-supplier dro
   assert.match(purchaseOrders, /export function OrderForm/);
   assert.match(rfqs, /Invitation sent to suppliers/);
   assert.match(rfqs, /quote\.supplierEmail/);
-  assert.match(rfqs, /Overall supplier comment/);
   assert.match(rfqs, /quote\.items\.map/);
   assert.match(rfqs, /space-y-3/);
   assert.match(rfqs, /max-h-44/);
@@ -315,6 +314,23 @@ test('Send to Committee previews recipient content and stores one decision per l
   assert.match(app, /onResendCommitteeReview/);
   assert.match(app, /CommitteeReviewPage/);
   assert.doesNotMatch(app, /CommitteeDecisionPage/);
+});
+
+test('RFQ document contains the request and all supplier response details in one document', () => {
+  const rfqs = source('../src/pages/RfqsPage.jsx');
+  assert.match(rfqs, /<DocumentTitle subtitle=\{loadedResponseDetails\.rfq\.title\}>REQUEST FOR QUOTATION<\/DocumentTitle>/);
+  assert.match(rfqs, /Supplier response · \{quote\.supplier\}/);
+  assert.doesNotMatch(rfqs, /<DocumentTitle subtitle=\{detailRfq\.title\}>RFQ QUOTATION<\/DocumentTitle>/);
+  for (const field of [
+    'RFQ reference', 'Requisition', 'Request title', 'Department', 'Response deadline',
+    'Supplier contact', 'Supplier email', 'Supplier phone', 'Amount', 'Delivery days',
+    'Delivery date', 'Company', 'Quality score', 'Rating score', 'Notes', 'Submitted', 'Status'
+  ]) {
+    assert.ok(rfqs.includes(`<DocumentField label="${field}"`), `RFQ document should include ${field}`);
+  }
+  assert.match(rfqs, /<DocumentSection title="Supplier itemized prices">/);
+  assert.match(rfqs, /Items included in the invitation/);
+  assert.match(rfqs, /Supplier comment/);
 });
 
 test('Committee RFQ workspace shows pending decisions and opens full quotation details', () => {
@@ -367,6 +383,20 @@ test('Stock movements page hides its page header above the register controls', (
 
   assert.match(layout, /page !== 'Stock movements'/);
   assert.match(layout, /Review recorded receipts, issues, and inventory balance changes/);
+});
+
+test('Finance uploads can be reviewed before upload and after being saved', () => {
+  const finance = source('../src/pages/SendToFinancePage.jsx');
+
+  assert.match(finance, /function viewSelectedFile\(file, label\)/);
+  assert.match(finance, /URL\.createObjectURL\(file\)/);
+  assert.match(finance, /Review selected/);
+  assert.match(finance, /Review uploaded/);
+  assert.match(finance, /Remove selected/);
+  assert.match(finance, /async function removeUploadedFile\(file\)/);
+  assert.match(finance, /method: 'DELETE'/);
+  assert.match(finance, /Remove uploaded document/);
+  assert.match(finance, /onClick=\{\(\) => viewDocument\(file\.viewUrl/);
 });
 
 test('Goods receipts and Email Inbox hide their large page headers', () => {

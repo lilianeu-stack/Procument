@@ -172,9 +172,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [emergencyStatusFilter, setEmergencyStatusFilter] = useState('All');
   const [emergencyFormError, setEmergencyFormError] = useState('');
   const [emergencySubmitting, setEmergencySubmitting] = useState(false);
+  const emptyEmergencyItem = () => ({ itemName: '', description: '', quantity: '1', unit: 'unit' });
   const [emergencyForm, setEmergencyForm] = useState({
-    title: '', description: '', requestedDate: localDate(), amount: '',
-    recipientName: '', recipientEmail: '', paymentMethodChoice: '', paymentDetails: ''
+    title: '', description: '', requestType: '', requestedDate: localDate(), amount: '',
+    recipientName: '', recipientEmail: '', paymentMethodChoice: '', paymentDetails: '',
+    items: [emptyEmergencyItem()]
   });
   const submissionKey = useRef(idempotencyKey());
   const previewFrame = useRef(null);
@@ -250,6 +252,28 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
   async function submitEmergencyRequest(event) {
     event.preventDefault();
+    if (!emergencyForm.requestType) {
+      setEmergencyFormError('Select Goods or Service as the request type.');
+      return;
+    }
+    const isServiceRequest = emergencyForm.requestType === 'SERVICE';
+    const activeItems = isServiceRequest ? [] : (emergencyForm.items || []).filter((item) =>
+      item.itemName.trim() || item.description.trim()
+    );
+    if (!isServiceRequest && activeItems.length === 0) {
+      setEmergencyFormError('Add at least one item for a goods emergency request.');
+      return;
+    }
+    for (const [index, item] of activeItems.entries()) {
+      if (!item.itemName.trim()) {
+        setEmergencyFormError(`Item ${index + 1} needs a name.`);
+        return;
+      }
+      if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) < 1) {
+        setEmergencyFormError(`Item ${index + 1} needs a quantity of at least 1.`);
+        return;
+      }
+    }
     if (emergencyForm.paymentMethodChoice === 'PHONE_NUMBER'
         && !validMomoPhoneNumber(emergencyForm.paymentDetails.trim())) {
       setEmergencyFormError('Enter a valid MoMo phone number with 7 to 15 digits, including its country code when applicable.');
@@ -261,6 +285,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       const { paymentMethodChoice, paymentDetails, ...requestDetails } = emergencyForm;
       const result = await portalApi.createEmergencyPaymentRequest({
         ...requestDetails,
+        items: activeItems.map((item) => ({
+          itemName: item.itemName.trim(),
+          description: item.description.trim(),
+          quantity: Number(item.quantity),
+          unit: item.unit || 'unit'
+        })),
         paymentMethod: paymentMethodChoice === 'IN_HAND' ? 'In hand' : 'MoMo',
         momoIdentificationType: paymentMethodChoice === 'IN_HAND' ? null : paymentMethodChoice,
         momoIdentificationValue: paymentMethodChoice === 'IN_HAND' ? null : paymentDetails
@@ -268,8 +298,9 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       setNotice(result.message || 'Emergency payment request sent for Finance review.');
       setEmergencyFormOpen(false);
       setEmergencyForm({
-        title: '', description: '', requestedDate: localDate(), amount: '',
-        recipientName: '', recipientEmail: '', paymentMethodChoice: '', paymentDetails: ''
+        title: '', description: '', requestType: '', requestedDate: localDate(), amount: '',
+        recipientName: '', recipientEmail: '', paymentMethodChoice: '', paymentDetails: '',
+        items: [emptyEmergencyItem()]
       });
       await portalApi.reload();
     } catch (exception) {
@@ -702,67 +733,158 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           </section>
         </div>
       </Modal>}
-      {emergencyFormOpen && <Modal title="Emergency payment request" size="md"
+      {emergencyFormOpen && <Modal title="Emergency payment request" size="xl"
         onClose={() => !emergencySubmitting && setEmergencyFormOpen(false)} dismissible={!emergencySubmitting}>
-        <form onSubmit={submitEmergencyRequest} className="space-y-4">
-          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold">
+        <form onSubmit={submitEmergencyRequest} className="space-y-5">
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-black">
             Choose another user who will receive a secure approval link by email.
           </p>
-          <label className="block text-xs font-bold">Title
-            <input required maxLength={180} value={emergencyForm.title}
-              onChange={(event) => setEmergencyForm({ ...emergencyForm, title: event.target.value })}
-              className="field mt-1 w-full bg-white" />
-          </label>
-          <label className="block text-xs font-bold">Description
-            <textarea required maxLength={5000} rows={4} value={emergencyForm.description}
-              onChange={(event) => setEmergencyForm({ ...emergencyForm, description: event.target.value })}
-              className="field mt-1 h-auto w-full bg-white py-2" />
-          </label>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-bold">Date requested
-              <input required type="date" value={emergencyForm.requestedDate}
-                onChange={(event) => setEmergencyForm({ ...emergencyForm, requestedDate: event.target.value })}
-                className="field mt-1 w-full bg-white" />
+
+          <section className="space-y-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Request details</p>
+              <p className="mt-1 text-xs text-black/70">Enter the emergency request information.</p>
+            </div>
+            <label className="block text-xs font-bold">Request title
+              <input required maxLength={180} value={emergencyForm.title}
+                onChange={(event) => setEmergencyForm({ ...emergencyForm, title: event.target.value })}
+                className="field mt-1.5 w-full bg-white" placeholder="e.g. Urgent office supplies" />
             </label>
+            <label className="block text-xs font-bold">Description / justification
+              <textarea required maxLength={5000} rows={4} value={emergencyForm.description}
+                onChange={(event) => setEmergencyForm({ ...emergencyForm, description: event.target.value })}
+                className="field mt-1.5 h-auto min-h-[110px] w-full bg-white py-2.5" placeholder="Explain why this emergency payment is needed" />
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-bold">Request type
+                <select required value={emergencyForm.requestType}
+                  onChange={(event) => setEmergencyForm({ ...emergencyForm, requestType: event.target.value })}
+                  className="field mt-1.5 w-full bg-white">
+                  <option value="">Select request type</option>
+                  <option value="GOODS">Goods</option>
+                  <option value="SERVICE">Service</option>
+                </select>
+              </label>
+              <label className="block text-xs font-bold">Date requested
+                <input required type="date" value={emergencyForm.requestedDate}
+                  onChange={(event) => setEmergencyForm({ ...emergencyForm, requestedDate: event.target.value })}
+                  className="field mt-1.5 w-full bg-white" />
+              </label>
+            </div>
             <label className="block text-xs font-bold">Amount (RWF)
               <input required type="number" min="0.01" step="0.01" value={emergencyForm.amount}
                 onChange={(event) => setEmergencyForm({ ...emergencyForm, amount: event.target.value })}
-                className="field mt-1 w-full bg-white" />
+                className="field mt-1.5 w-full bg-white" placeholder="0.00" />
             </label>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-bold">Approver name
-              <input required maxLength={150} value={emergencyForm.recipientName}
-                onChange={(event) => setEmergencyForm({ ...emergencyForm, recipientName: event.target.value })}
-                className="field mt-1 w-full bg-white" />
-            </label>
-            <label className="block text-xs font-bold">Approver email
-              <input required type="email" maxLength={190} value={emergencyForm.recipientEmail}
-                onChange={(event) => setEmergencyForm({ ...emergencyForm, recipientEmail: event.target.value })}
-                className="field mt-1 w-full bg-white" />
-            </label>
-          </div>
-          <label className="block text-xs font-bold">Payment method
-            <select required value={emergencyForm.paymentMethodChoice} onChange={(event) => setEmergencyForm({
-                ...emergencyForm, paymentMethodChoice: event.target.value, paymentDetails: ''
-            })} className="field mt-1 w-full bg-white">
-                <option value="">Choose a payment method</option>
-                <option value="PHONE_NUMBER">Phone number</option>
-                <option value="IN_HAND">In hand</option>
-                <option value="MOMO_CODE">MoMo code</option>
-            </select>
-          </label>
-          {emergencyForm.paymentMethodChoice === 'PHONE_NUMBER' && <label className="block text-xs font-bold">MoMo phone number
-            <input required type="tel" inputMode="tel" autoComplete="tel" maxLength={50}
-                value={emergencyForm.paymentDetails}
-                onChange={(event) => setEmergencyForm({ ...emergencyForm, paymentDetails: event.target.value })}
-                className="field mt-1 w-full bg-white" placeholder="+250 7XX XXX XXX" />
-          </label>}
-          {emergencyForm.paymentMethodChoice === 'MOMO_CODE' && <label className="block text-xs font-bold">MoMo code
-            <input required type="text" maxLength={120} value={emergencyForm.paymentDetails}
-                onChange={(event) => setEmergencyForm({ ...emergencyForm, paymentDetails: event.target.value })}
-                className="field mt-1 w-full bg-white" />
-          </label>}
+          </section>
+
+          {emergencyForm.requestType === 'GOODS' && <section className="space-y-4 border-t border-subtle pt-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Items</p>
+                <p className="mt-1 text-xs text-black/70">Add the items needed for this goods request.</p>
+              </div>
+              <button type="button" onClick={() => setEmergencyForm((current) => ({
+                ...current,
+                items: [...(current.items || []), emptyEmergencyItem()]
+              }))} className={secondaryButtonClass()}><Plus size={14} />Add item</button>
+            </div>
+            <div className="space-y-3">
+              {(emergencyForm.items || []).map((item, index) => (
+                <div key={index} className="rounded-xl border border-slate-200 bg-white p-3">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-black">Item {index + 1}</p>
+                    {(emergencyForm.items || []).length > 1 && <button type="button"
+                      onClick={() => setEmergencyForm((current) => ({
+                        ...current,
+                        items: current.items.filter((_, i) => i !== index)
+                      }))}
+                      className="text-xs font-semibold text-red-600 hover:underline">Remove</button>}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs font-bold">Item name
+                      <input value={item.itemName}
+                        onChange={(event) => setEmergencyForm((current) => ({
+                          ...current,
+                          items: current.items.map((row, i) => i === index ? { ...row, itemName: event.target.value } : row)
+                        }))}
+                        className="field mt-1.5 w-full bg-white" placeholder="Item name" />
+                    </label>
+                    <label className="block text-xs font-bold">Quantity
+                      <input type="number" min="1" step="1" value={item.quantity}
+                        onChange={(event) => setEmergencyForm((current) => ({
+                          ...current,
+                          items: current.items.map((row, i) => i === index ? { ...row, quantity: event.target.value } : row)
+                        }))}
+                        className="field mt-1.5 w-full bg-white" />
+                    </label>
+                    <label className="block text-xs font-bold">Unit
+                      <input value={item.unit}
+                        onChange={(event) => setEmergencyForm((current) => ({
+                          ...current,
+                          items: current.items.map((row, i) => i === index ? { ...row, unit: event.target.value } : row)
+                        }))}
+                        className="field mt-1.5 w-full bg-white" placeholder="e.g. pcs, box" />
+                    </label>
+                    <label className="block text-xs font-bold">Description
+                      <input value={item.description}
+                        onChange={(event) => setEmergencyForm((current) => ({
+                          ...current,
+                          items: current.items.map((row, i) => i === index ? { ...row, description: event.target.value } : row)
+                        }))}
+                        className="field mt-1.5 w-full bg-white" placeholder="Optional description" />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>}
+
+          <section className="space-y-4 border-t border-subtle pt-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Approver &amp; payment</p>
+              <p className="mt-1 text-xs text-black/70">Select the approver and the payment method for this emergency request.</p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-bold">Approver name
+                <input required maxLength={150} value={emergencyForm.recipientName}
+                  onChange={(event) => setEmergencyForm({ ...emergencyForm, recipientName: event.target.value })}
+                  className="field mt-1.5 w-full bg-white" placeholder="Approver full name" />
+              </label>
+              <label className="block text-xs font-bold">Approver email
+                <input required type="email" maxLength={190} value={emergencyForm.recipientEmail}
+                  onChange={(event) => setEmergencyForm({ ...emergencyForm, recipientEmail: event.target.value })}
+                  className="field mt-1.5 w-full bg-white" placeholder="name@example.com" />
+              </label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-bold">Payment method
+                <select required value={emergencyForm.paymentMethodChoice} onChange={(event) => setEmergencyForm({
+                    ...emergencyForm, paymentMethodChoice: event.target.value, paymentDetails: ''
+                })} className="field mt-1.5 w-full bg-white">
+                    <option value="">Choose a payment method</option>
+                    <option value="PHONE_NUMBER">Phone number</option>
+                    <option value="IN_HAND">In hand</option>
+                    <option value="MOMO_CODE">MoMo code</option>
+                </select>
+              </label>
+              {emergencyForm.paymentMethodChoice === 'PHONE_NUMBER' && <label className="block text-xs font-bold">MoMo phone number
+                <input required type="tel" inputMode="tel" autoComplete="tel" maxLength={50}
+                    value={emergencyForm.paymentDetails}
+                    onChange={(event) => setEmergencyForm({ ...emergencyForm, paymentDetails: event.target.value })}
+                    className="field mt-1.5 w-full bg-white" placeholder="+250 7XX XXX XXX" />
+              </label>}
+              {emergencyForm.paymentMethodChoice === 'MOMO_CODE' && <label className="block text-xs font-bold">MoMo code
+                <input required type="text" maxLength={120} value={emergencyForm.paymentDetails}
+                    onChange={(event) => setEmergencyForm({ ...emergencyForm, paymentDetails: event.target.value })}
+                    className="field mt-1.5 w-full bg-white" placeholder="Enter MoMo code" />
+              </label>}
+              {emergencyForm.paymentMethodChoice === 'IN_HAND' && <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-black">
+                <span className="font-bold">In hand:</span> payment details will be confirmed during disbursement.
+              </div>}
+            </div>
+          </section>
+
           {emergencyFormError && <ErrorState message={emergencyFormError} />}
           <div className="flex justify-end gap-2 border-t border-subtle pt-4">
             <button type="button" disabled={emergencySubmitting} onClick={() => setEmergencyFormOpen(false)}
@@ -885,7 +1007,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                 <td className="px-3 py-3">{item.recipientName || item.requesterName || '—'}</td>
                 <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
               </> : <>
-                <td className="px-3 py-3 font-bold">{isHodDepartmentQueue ? item.reference : item.instructionReference || item.reference}</td>
+                <td className="px-3 py-3 font-bold">{isHodDepartmentQueue ? (item.displayReference || item.reference) : item.instructionReference || item.reference}</td>
                 <td className="px-3 py-3">{isHodDepartmentQueue ? item.requester : item.requisitionDisplayReference || (item.requisitionId ? requisitionDisplayReference(item) : item.paymentReference)}</td>
                 <td className="px-3 py-3">{item.department || '—'}</td>
                 <td className="px-3 py-3">{item.recipientName || item.requester || '—'}</td>

@@ -15,7 +15,7 @@ import {
 const links = (...items) => items.map(([name, icon, label]) => ({ name, icon, label }));
 
 const ROLE_NAVIGATION_ORDER = [
-  'admin', 'procurement', 'committee', 'auditor',
+  'admin', 'procurement', 'auditor',
   'supervisor', 'approver', 'storekeeper', 'finance', 'petty_cash'
 ];
 
@@ -79,7 +79,6 @@ const ROLE_NAVIGATION = {
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
       [FINANCE_PAGES[1], Wallet],
-      [PROCUREMENT_COMMITTEE_PAGE, Users],
       [FINANCE_PAGES[3], MessageSquare],
       [FINANCE_PAGES[4], Bell],
       [FINANCE_PAGES[5], Archive],
@@ -119,7 +118,6 @@ const ROLE_NAVIGATION = {
       ['Users', Users],
       [ACCESS_CONTROL_PAGE, KeyRound],
       ['Audit logs', Activity],
-      [PROCUREMENT_COMMITTEE_PAGE, Users],
       [PROFILE_PAGE, UserRound]
     ) }
   ],
@@ -132,15 +130,6 @@ const ROLE_NAVIGATION = {
       })),
       { name: PROFILE_PAGE, icon: UserRound }
     ] }
-  ],
-  committee: [
-    { section: 'COMMITTEE WORKSPACE', links: links(
-      [PROCUREMENT_COMMITTEE_PAGE, Users],
-      ['RFQs', FileText],
-      ['Messages', MessageSquare],
-      ['Notifications', Bell],
-      [PROFILE_PAGE, UserRound]
-    ) }
   ],
   auditor: [
     { section: 'AUDIT WORKSPACE', links: links(
@@ -168,11 +157,14 @@ export function roleNavigationGroupsForUser(user) {
     }
   }
 
-  if (assignedRoles.has('committee') && !assignedRoles.has('finance')
-      && hasPaymentApprovalPermission(user)) {
+  if (assignedRoles.has('committee') && !assignedRoles.has('finance')) {
     const financeLinks = links(
       [FINANCE_PAGES[0], LayoutDashboard],
-      [FINANCE_PAGES[1], Wallet]
+      [FINANCE_PAGES[1], Wallet],
+      ['RFQs', FileText],
+      ['Messages', MessageSquare],
+      ['Notifications', Bell],
+      [PROFILE_PAGE, UserRound]
     ).filter((link) => canAccessPage(user, link.name))
       .map((link) => ({ ...link, portal: PORTALS.FINANCE }));
     if (financeLinks.length) groups.push({

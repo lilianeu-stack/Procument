@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
 import { escapeHtml, formatRwf } from '../utils/email-reply.js';
+import { requisitionDisplayReference } from '../utils/requisition-display.js';
 
 // Shared by the preview endpoint and the send endpoint so that what Procurement
 // sees in the preview is exactly what is stored and emailed to the Committee.

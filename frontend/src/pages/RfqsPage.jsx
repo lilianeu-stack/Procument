@@ -762,26 +762,26 @@ export default function RfqsPage({
 
               <DocumentSection title={`Supplier responses (${loadedResponseDetails.quotations.length})`}>
                 {loadedResponseDetails.quotations.length ? <div className="space-y-3">
-                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle">
-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle bg-white px-3 py-2">
-                      <div>
-                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.company ? <span className="ml-2 font-bold text-black">· {quote.company}</span> : null}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
-
-                        <p className="mt-1 text-xs text-black">
-                          {quote.supplierContact ? `${quote.supplierContact} · ` : ''}{quote.supplierEmail || 'No email on file'}
-                          {quote.supplierPhone ? ` · ${quote.supplierPhone}` : ''}
-                        </p>
-                        <p className="mt-1 text-[11px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</p>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
-                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : `${quote.deliveryDays} days`}</div>}
-                        {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
-                          Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
-                        </div>}
-                      </div>
+                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle bg-white p-3">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-2">
+                      <h4 className="text-sm font-extrabold">Supplier response · {quote.supplier}</h4>
+                      <span className="text-[10px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</span>
                     </div>
-                    <div className="px-3 py-3">
+                    <DocumentInfo>
+                      <DocumentField label="Supplier contact" value={quote.supplierContact || '—'} />
+                      <DocumentField label="Supplier email" value={quote.supplierEmail || 'No email on file'} />
+                      <DocumentField label="Supplier phone" value={quote.supplierPhone || '—'} />
+                      <DocumentField label="Amount" value={currency(quote.amount)} />
+                      <DocumentField label="Delivery days" value={quote.deliveryDays ?? '—'} />
+                      <DocumentField label="Delivery date" value={quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : '—'} />
+                      <DocumentField label="Company" value={quote.company || '—'} />
+                      <DocumentField label="Quality score" value={`${Number(quote.qualityScore) || 0}/5`} />
+                      <DocumentField label="Rating score" value={`${Number(quote.ratingScore) || 0}/5`} />
+                      <DocumentField label="Notes" value={quote.notes || 'N/A'} wide />
+                      <DocumentField label="Submitted" value={dateTimeLabel(quote.submittedAt)} />
+                      <DocumentField label="Status" value={quote.selected ? 'Selected supplier' : 'Submitted'} />
+                    </DocumentInfo>
+                    <DocumentSection title="Supplier itemized prices">
                       {quote.items.length ? <div className="overflow-x-auto">
                         <table className="official-table" style={{ minWidth: '860px' }}>
                           <colgroup>
@@ -794,15 +794,12 @@ export default function RfqsPage({
                             <td>{item.quantity} {item.unit}</td>
                             <td>{stackedAmount(item.unitPrice)}</td>
                             <td className="font-bold">{stackedAmount(item.lineTotal)}</td>
-                            {/* A supplier who left no per-item note still has their overall remark shown here. */}
-                            <td className="whitespace-pre-wrap">{item.comment || quote.notes || '—'}</td>
+                            <td className="whitespace-pre-wrap">{item.comment || '—'}</td>
                           </tr>)}</tbody>
                         </table>
                       </div> : <p className="text-xs text-black">No itemized prices were submitted.</p>}
-                      <div className="mt-3 border border-subtle bg-white p-3 text-xs">
-                        <div className="font-bold">Overall supplier comment</div>
-                        <p className="mt-1 whitespace-pre-wrap text-black">{quote.notes || 'No additional comment.'}</p>
-                      </div>
+                    </DocumentSection>
+                    <div className="no-print">
                       {canAward && <div className="mt-3 flex justify-end">
                         <button disabled={quote.selected || !['Sent', 'Evaluating'].includes(detailRfq.status)} onClick={() => award(quote.id)} className="no-print rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black disabled:opacity-40">
                           {quote.selected ? 'Selected supplier' : 'Select supplier'}

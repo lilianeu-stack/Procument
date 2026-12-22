@@ -1171,24 +1171,47 @@ const RECORD_QUERIES = {
     requisitionColumn: 'requisition',
     sql: `
       SELECT f.id, f.reference, f.status, f.due_date AS dueDate,
-        f.instructions, f.terms,
+        f.instructions, f.terms, f.message AS invitationMessage,
         f.issued_at AS issuedAt, f.closed_at AS closedAt, f.created_at AS createdAt,
-        r.id AS requisitionId, r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
-        u.name AS createdBy,
+        r.id AS requisitionId, r.title, d.name AS department,
+        r.reference AS requisition, ${REQUISITION_DISPLAY_SQL}, u.name AS createdBy,
         supplier.name AS awardedSupplier
       FROM rfqs f JOIN requisitions r ON r.id = f.requisition_id
       JOIN users u ON u.id = f.created_by
+      LEFT JOIN departments d ON d.id = r.department_id
       LEFT JOIN quotations q ON q.id = f.selected_quotation_id
       LEFT JOIN suppliers supplier ON supplier.id = q.supplier_id
       WHERE f.id = ?`,
     itemsSql: `
-      SELECT s.name AS Supplier, COALESCE(s.contact_name, '') AS Contact,
-        COALESCE(s.email, '') AS Email, q.amount AS Amount,
-        q.delivery_days AS 'Delivery days', q.quality_score AS Quality,
-        q.rating_score AS Rating
-      FROM rfq_suppliers fs JOIN suppliers s ON s.id = fs.supplier_id
-      LEFT JOIN quotations q ON q.rfq_id = fs.rfq_id AND q.supplier_id = s.id
-      WHERE fs.rfq_id = ? ORDER BY q.amount, s.name`,
+      SELECT item_name AS Item, COALESCE(description, '') AS Description,
+        quantity AS Quantity, unit AS Unit
+      FROM requisition_items
+      WHERE requisition_id = (SELECT requisition_id FROM rfqs WHERE id = ?)
+      ORDER BY id`,
+    quotationsSql: `
+      SELECT q.id AS quotationId, s.name AS Supplier,
+        COALESCE(s.contact_name, '') AS Contact, COALESCE(s.email, '') AS Email,
+        COALESCE(s.phone, '') AS Phone, COALESCE(q.company, '') AS Company,
+        q.amount AS Amount, q.delivery_days AS 'Delivery days',
+        q.delivery_date AS 'Delivery date', COALESCE(q.quality_score, 0) AS 'Quality score',
+        COALESCE(q.rating_score, 0) AS 'Rating score', COALESCE(q.notes, '') AS Notes,
+        q.submitted_at AS Submitted,
+        IF(f.selected_quotation_id = q.id, 'Selected supplier', 'Submitted') AS Status
+      FROM quotations q
+      JOIN suppliers s ON s.id = q.supplier_id
+      JOIN rfqs f ON f.id = q.rfq_id
+      WHERE q.rfq_id = ?
+      ORDER BY q.amount, q.delivery_days, s.name`,
+    quotationItemsSql: `
+      SELECT qi.quotation_id AS quotationId, s.name AS Supplier,
+        qi.item_name AS Item, COALESCE(qi.description, '') AS Description,
+        qi.quantity AS Quantity, qi.unit AS Unit, qi.unit_price AS 'Unit price',
+        qi.line_total AS 'Line total', COALESCE(qi.comment, '') AS Comment
+      FROM quotation_items qi
+      JOIN quotations q ON q.id = qi.quotation_id
+      JOIN suppliers s ON s.id = q.supplier_id
+      WHERE q.rfq_id = ?
+      ORDER BY q.amount, q.delivery_days, s.name, qi.id`,
     auditSql: `
       SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
         a.created_at AS 'Timestamp', a.previous_status AS 'Previous status',
@@ -1201,17 +1224,31 @@ const RECORD_QUERIES = {
     label: 'RFQ Quotation',
     requisitionColumn: 'requisition',
     sql: `
-      SELECT q.id, CONCAT(s.name, ' · ', f.reference) AS reference,
-        s.name AS supplier, f.reference AS rfq, r.id AS requisitionId,
+      SELECT q.id, CONCAT(s.name, ' / ', f.reference) AS reference,
+        s.name AS supplier, s.contact_name AS supplierContact,
+        s.email AS supplierEmail, s.phone AS supplierPhone,
+        f.reference AS rfq, f.status AS rfqStatus, f.due_date AS dueDate,
+        f.instructions, f.terms, f.message AS invitationMessage,
+        r.id AS requisitionId, r.title, d.name AS department,
         r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
-        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
+        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate,
+        q.validity_days AS validityDays, q.company AS company,
         q.quality_score AS qualityScore, q.rating_score AS ratingScore,
-        q.notes, q.submitted_at AS submittedAt
+        q.notes, q.submitted_at AS submittedAt,
+        IF(q.submitted_at IS NULL, 'Pending', 'Submitted') AS status
       FROM quotations q
       JOIN suppliers s ON s.id = q.supplier_id
       JOIN rfqs f ON f.id = q.rfq_id
       JOIN requisitions r ON r.id = f.requisition_id
-      WHERE q.id = ?`
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE q.id = ?`,
+    itemsSql: `
+      SELECT item_name AS Item, COALESCE(description, '') AS Description,
+        quantity AS Quantity, unit AS Unit, unit_price AS 'Unit price',
+        line_total AS 'Line total', COALESCE(comment, '') AS Comment
+      FROM quotation_items
+      WHERE quotation_id = ?
+      ORDER BY id`
   },
   purchaseOrder: {
     roles: ['admin', 'procurement'],
@@ -1375,6 +1412,8 @@ function recordMeta(row, definition) {
     supervisorDecision: 'Supervisor decision', supervisorDecisionAt: 'Supervisor decision date',
     approvedAt: 'Approved', approvedBy: 'Approved by', issuedAt: 'Issued',
     paidAt: 'Paid', dueDate: 'Due date', deliveryDate: 'Delivery date',
+    deliveryDays: 'Delivery days', validityDays: 'Validity days',
+    qualityScore: 'Quality score', ratingScore: 'Rating score', rfqStatus: 'RFQ status',
     receivedAt: 'Received', expectedAt: 'Expected', receivedBy: 'Received by',
     createdAt: 'Created', createdBy: 'Created by', supplier: 'Supplier',
     contactName: 'Contact', supplierEmail: 'Supplier email',
@@ -1383,7 +1422,8 @@ function recordMeta(row, definition) {
     justification: 'Justification', budgetCode: 'Budget code', priority: 'Priority',
     purpose: 'Purpose', source: 'Source', awardedSupplier: 'Awarded supplier',
     location: 'Location', remarks: 'Remarks', type: 'Type',
-    supplierContact: 'Supplier contact', supplierAddress: 'Supplier address',
+    supplierContact: 'Supplier contact', supplierPhone: 'Supplier phone',
+    supplierAddress: 'Supplier address',
     registeredAddress: 'Registered address', subtotal: 'Subtotal',
     vatRate: 'VAT rate', vatAmount: 'VAT amount', amountInWords: 'Amount in words',
     preparedBy: 'Prepared by', requisitionId: 'Requisition ID', rfqId: 'RFQ ID',
@@ -1392,6 +1432,7 @@ function recordMeta(row, definition) {
     registeredSupplierEmail: 'Registered supplier email', validity: 'Quotation validity',
     leadTime: 'Delivery lead time', technicalRemarks: 'Technical remarks',
     submittedAt: 'Submitted', awarded: 'Awarded', deadline: 'Submission deadline',
+    invitationMessage: 'Invitation message', instructions: 'Instructions', terms: 'Terms',
     currency: 'Currency', awardComment: 'Award comment',
     originalRequest: 'Original request', recipient: 'Recipient',
     paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date', company: 'Company',
@@ -1474,10 +1515,18 @@ export async function fetchRecord(type, id, user) {
   }
   const itemsQuery = definition.itemsSql ? definition.itemsSql : null;
   const paymentsQuery = definition.paymentsSql || null;
+  const quotationsQuery = definition.quotationsSql || null;
+  const quotationItemsQuery = definition.quotationItemsSql || null;
   const historyQuery = definition.activitySql || definition.auditSql;
   const [items] = itemsQuery ? await pool.query(itemsQuery, [id]) : [[]];
   const [payments] = paymentsQuery ? await pool.query(paymentsQuery, [id]) : [[]];
+  const [quotationRows] = quotationsQuery ? await pool.query(quotationsQuery, [id]) : [[]];
+  const [quotationItems] = quotationItemsQuery ? await pool.query(quotationItemsQuery, [id]) : [[]];
   const [activity] = historyQuery ? await pool.query(historyQuery, [id]) : [[]];
+  const quotations = quotationRows.map((quotation) => ({
+    ...quotation,
+    items: quotationItems.filter((item) => Number(item.quotationId) === Number(quotation.quotationId))
+  }));
   return {
     type,
     label: definition.label,
@@ -1488,6 +1537,8 @@ export async function fetchRecord(type, id, user) {
     row,
     meta: recordMeta(row, definition),
     items,
+    quotations,
+    quotationItems,
     payments,
     activity,
     notes: row.supervisorNotes || row.justification || row.purpose || ''
@@ -1945,6 +1996,234 @@ async function drawGenericRecordDocument(doc, record) {
   table('Activity and approval history', record.activity);
 }
 
+function drawRfqDocument(doc, record) {
+  const pageStart = officialPageStart(record, 'REQUEST FOR QUOTATION');
+  const margin = 40;
+  const columnWidth = (doc.page.width - 100) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
+
+  function section(title) {
+    y = ensureSpace(doc, y, 34, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(title.toUpperCase(), margin, y, { width: doc.page.width - 80 });
+    y += 16;
+  }
+
+  function fields(entries) {
+    for (let index = 0; index < entries.length; index += 2) {
+      y = ensureSpace(doc, y, 38, pageStart);
+      const leftHeight = drawWrappedField(doc, entries[index].label, entries[index].value,
+        margin, y, columnWidth, 30);
+      const right = entries[index + 1];
+      const rightHeight = right
+        ? drawWrappedField(doc, right.label, right.value, secondColumnX, y, columnWidth, 30) : 0;
+      y += Math.max(leftHeight, rightHeight) + 3;
+    }
+  }
+
+  const mainFields = record.meta.filter((field) => field.label !== 'Invitation message');
+  fields(mainFields);
+
+  if (documentValue(record.row.invitationMessage)) {
+    section('Invitation sent to suppliers');
+    y = drawWrappedField(doc, 'Message from Procurement', record.row.invitationMessage,
+      margin, y, doc.page.width - 80, 36) + y + 6;
+  }
+
+  section('Items included in the invitation');
+  if (record.items.length) {
+    y = drawOfficialTable(doc, {
+      columns: [
+        { key: 'Item', label: 'Item', weight: 2 },
+        { key: 'Quantity', label: 'Quantity', weight: 0.8, align: 'right' },
+        { key: 'Unit', label: 'Unit', weight: 0.8 }
+      ],
+      rows: record.items,
+      y,
+      pageStart
+    });
+    for (const item of record.items) {
+      if (!documentValue(item.Description)) continue;
+      y = ensureSpace(doc, y, 42, pageStart);
+      y = drawWrappedField(doc, 'Requested item details',
+        `${documentValue(item.Item)}: ${documentValue(item.Description)}`,
+        margin, y, doc.page.width - 80, 30) + y + 4;
+    }
+  } else {
+    y = drawWrappedField(doc, 'Items', 'No requested item details were found.',
+      margin, y, doc.page.width - 80, 30) + y + 4;
+  }
+
+  section(`Supplier responses (${record.quotations.length})`);
+  if (!record.quotations.length) {
+    y = drawWrappedField(doc, 'Responses', 'No supplier responses have been received.',
+      margin, y, doc.page.width - 80, 30) + y + 4;
+    return;
+  }
+
+  for (const quote of record.quotations) {
+    y = ensureSpace(doc, y, 38, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(`SUPPLIER QUOTATION: ${documentValue(quote.Supplier)}`, margin, y, {
+        width: doc.page.width - 80, lineBreak: false, ellipsis: true
+      });
+    y += 18;
+
+    fields([
+      { label: 'Supplier', value: quote.Supplier },
+      { label: 'Company', value: quote.Company },
+      { label: 'Contact', value: quote.Contact },
+      { label: 'Email', value: quote.Email },
+      { label: 'Phone', value: quote.Phone },
+      { label: 'Amount (RWF)', value: moneyText(quote.Amount) },
+      { label: 'Delivery days', value: quote['Delivery days'] },
+      { label: 'Delivery date', value: documentDate(quote['Delivery date']) },
+      { label: 'Quality score', value: `${quote['Quality score']}/5` },
+      { label: 'Rating score', value: `${quote['Rating score']}/5` },
+      { label: 'Submitted', value: localDateTime(quote.Submitted) },
+      { label: 'Status', value: quote.Status }
+    ]);
+
+    if (documentValue(quote.Notes)) {
+      y = ensureSpace(doc, y, 42, pageStart);
+      y = drawWrappedField(doc, 'Supplier notes', quote.Notes, margin, y,
+        doc.page.width - 80, 30) + y + 6;
+    }
+
+    if (quote.items.length) {
+      y = ensureSpace(doc, y, 32, pageStart);
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+        .text('QUOTED ITEMS AND PRICES', margin, y, { width: doc.page.width - 80 });
+      y += 14;
+      y = drawOfficialTable(doc, {
+        columns: [
+          { key: 'Item', label: 'Item', weight: 1.8 },
+          { key: 'Quantity', label: 'Qty', weight: 0.6, align: 'right' },
+          { key: 'Unit', label: 'Unit', weight: 0.6 },
+          { key: 'Unit price', label: 'Unit price (RWF)', weight: 1, align: 'right' },
+          { key: 'Line total', label: 'Line total (RWF)', weight: 1, align: 'right' }
+        ],
+        rows: quote.items.map((item) => ({
+          ...item,
+          'Unit price': moneyText(item['Unit price']),
+          'Line total': moneyText(item['Line total'])
+        })),
+        y,
+        pageStart
+      });
+      for (const item of quote.items) {
+        y = ensureSpace(doc, y, 48, pageStart);
+        const details = [
+          documentValue(item.Description) ? `Description: ${documentValue(item.Description)}` : '',
+          `Supplier comment: ${documentValue(item.Comment) || '—'}`
+        ].filter(Boolean).join('\n');
+        y = drawWrappedField(doc, 'Quoted item details',
+          `${documentValue(item.Item)}\n${details}`,
+          margin, y, doc.page.width - 80, 36) + y + 4;
+      }
+    } else {
+      y = drawWrappedField(doc, 'Quoted items', 'No itemized prices were submitted.',
+        margin, y, doc.page.width - 80, 30) + y + 4;
+    }
+  }
+}
+
+function drawRfqQuotationDocument(doc, record) {
+  const row = record.row;
+  const pageStart = officialPageStart(record, 'RFQ QUOTATION');
+  const margin = 40;
+  const columnWidth = (doc.page.width - 100) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
+
+  function section(title) {
+    y = ensureSpace(doc, y, 34, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(title.toUpperCase(), margin, y, { width: doc.page.width - 80 });
+    y += 16;
+  }
+
+  function fields(entries) {
+    const visible = entries.filter((entry) => documentValue(entry.value) !== '');
+    for (let index = 0; index < visible.length; index += 2) {
+      y = ensureSpace(doc, y, 38, pageStart);
+      const leftHeight = drawWrappedField(doc, visible[index].label, visible[index].value,
+        margin, y, columnWidth, 30);
+      const right = visible[index + 1];
+      const rightHeight = right
+        ? drawWrappedField(doc, right.label, right.value, secondColumnX, y, columnWidth, 30) : 0;
+      y += Math.max(leftHeight, rightHeight) + 3;
+    }
+  }
+
+  fields([
+    { label: 'Supplier', value: row.supplier },
+    { label: 'Company', value: row.company },
+    { label: 'Supplier contact', value: row.supplierContact },
+    { label: 'Supplier email', value: row.supplierEmail },
+    { label: 'Supplier phone', value: row.supplierPhone },
+    { label: 'RFQ reference', value: row.rfq },
+    { label: 'Requisition', value: row.requisition },
+    { label: 'Request title', value: row.title },
+    { label: 'Department', value: row.department },
+    { label: 'RFQ status', value: row.rfqStatus },
+    { label: 'Response deadline', value: documentDate(row.dueDate) },
+    { label: 'Quoted amount (RWF)', value: moneyText(row.amount) },
+    { label: 'Delivery days', value: row.deliveryDays },
+    { label: 'Delivery date', value: documentDate(row.deliveryDate) },
+    { label: 'Validity days', value: row.validityDays },
+    { label: 'Submitted', value: localDateTime(row.submittedAt) },
+    { label: 'Quotation status', value: row.status }
+  ]);
+
+  const invitationDetails = [
+    ['Invitation message', row.invitationMessage],
+    ['Instructions', row.instructions],
+    ['Terms', row.terms]
+  ].filter(([, value]) => documentValue(value));
+  if (invitationDetails.length) {
+    section('RFQ invitation details');
+    for (const [label, value] of invitationDetails) {
+      y = ensureSpace(doc, y, 42, pageStart);
+      y = drawWrappedField(doc, label, value, margin, y, doc.page.width - 80, 30) + y + 5;
+    }
+  }
+
+  section('Itemized prices');
+  if (record.items.length) {
+    y = drawOfficialTable(doc, {
+      columns: [
+        { key: 'Item', label: 'Item', weight: 2 },
+        { key: 'Quantity', label: 'Qty', weight: 0.7, align: 'right' },
+        { key: 'Unit', label: 'Unit', weight: 0.8 },
+        { key: 'Unit price', label: 'Unit price (RWF)', weight: 1.2, align: 'right' },
+        { key: 'Line total', label: 'Line total (RWF)', weight: 1.2, align: 'right' }
+      ],
+      rows: record.items.map((item) => ({
+        ...item,
+        'Unit price': moneyText(item['Unit price']),
+        'Line total': moneyText(item['Line total'])
+      })),
+      y,
+      pageStart
+    });
+  } else {
+    y = drawWrappedField(doc, 'Itemized prices', 'No itemized prices were submitted.',
+      margin, y, doc.page.width - 80, 30) + y + 4;
+  }
+
+  if (documentValue(row.notes)) {
+    section('Supplier notes');
+    y = drawWrappedField(doc, 'Notes', row.notes, margin, y,
+      doc.page.width - 80, 36) + y + 4;
+  }
+}
+
+async function drawPurchaseOrderDocument(doc, record) {
+  await drawGenericRecordDocument(doc, { ...record, label: 'Purchase Order' });
+}
+
 export async function renderRecordPdf(record) {
   const doc = new PDFDocument({
     size: 'A4', margin: 40, compress: false, bufferPages: true,
@@ -1958,6 +2237,8 @@ export async function renderRecordPdf(record) {
   });
 
   if (record.type === 'requisition') await drawRequisitionDocument(doc, record);
+  else if (record.type === 'rfq') drawRfqDocument(doc, record);
+  else if (record.type === 'rfqQuotation') drawRfqQuotationDocument(doc, record);
   else if (record.type === 'purchaseOrder') await drawPurchaseOrderDocument(doc, record);
   else if (record.type === 'goodsReceipt') await drawGoodsReceiptDocument(doc, record);
   else await drawGenericRecordDocument(doc, record);
@@ -2068,6 +2349,10 @@ export async function renderRecordXlsx(record) {
     sheet.headerFooter.oddFooter = '&CPage &P of &N';
   }
   addSheet('Items', record.items);
+  if (record.type === 'rfq') {
+    addSheet('Supplier responses', record.quotations.map(({ items, ...quotation }) => quotation));
+    addSheet('Quoted item prices', record.quotationItems);
+  }
   addSheet('Payments', record.payments);
   addSheet('Activity', record.activity);
   summary.headerFooter.oddFooter = '&CPage &P of &N';

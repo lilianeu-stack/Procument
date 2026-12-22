@@ -403,6 +403,45 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-requester-merged-into-supervisor-v1')"
       );
     }
+
+    // Move Procurement Committee under Finance as a subdepartment and place
+    // committee-role users there. The Committee workspace nav is removed; the
+    // same work is reached from the Finance workspace.
+    const [[committeeSubdept]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'committee-moved-to-finance-subdepartment-v1'"
+    );
+    if (!committeeSubdept) {
+      const [[financeDept]] = await connection.execute(
+        "SELECT id FROM departments WHERE name = 'Finance' AND parent_id IS NULL LIMIT 1"
+      );
+      if (financeDept) {
+        await connection.execute(
+          "INSERT IGNORE INTO departments (name, parent_id) VALUES ('Procurement Committee', ?)",
+          [financeDept.id]
+        );
+        const [[committeeDept]] = await connection.execute(
+          "SELECT id FROM departments WHERE name = 'Procurement Committee' AND parent_id = ? LIMIT 1",
+          [financeDept.id]
+        );
+        if (committeeDept) {
+          await connection.execute(
+            "UPDATE users SET department_id = ? WHERE role = 'committee'",
+            [committeeDept.id]
+          );
+          await connection.execute(
+            `UPDATE users u
+              JOIN user_roles ur ON ur.user_id = u.id
+              JOIN roles r ON r.id = ur.role_id
+             SET u.department_id = ?
+             WHERE r.slug = 'committee'`,
+            [committeeDept.id]
+          );
+        }
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('committee-moved-to-finance-subdepartment-v1')"
+      );
+    }
     await connection.commit();
   } catch (error) {
     await connection.rollback();

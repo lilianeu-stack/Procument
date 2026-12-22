@@ -169,7 +169,6 @@ export const PROCUREMENT_PAGES = [
   'Overview',
   RECEIVED_REQUESTS_PAGE,
   PROCUREMENT_PROCESSING_PAGE,
-  PROCUREMENT_COMMITTEE_PAGE,
   'RFQs',
   'Email Inbox',
   'Messages',
@@ -372,7 +371,7 @@ const WORKSPACE_PAGE_GROUPS = [
   {
     section: 'PROCUREMENT',
     pages: [
-      'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE, PROCUREMENT_COMMITTEE_PAGE,
+      'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
       'RFQs', 'Email Inbox', 'Messages', 'Notifications', PURCHASE_ORDERS_PAGE,
       'Goods receipts', 'Suppliers'
     ]
@@ -415,7 +414,7 @@ export function portalForPage(user, page, currentPortal = null) {
   const pageGroups = [
     [PORTALS.ADMIN, [
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
-      PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Email Inbox', 'Messages', 'Notifications',
+      'RFQs', 'Email Inbox', 'Messages', 'Notifications',
       PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
       'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE
     ]],

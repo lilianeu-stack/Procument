@@ -1945,7 +1945,377 @@ router.post('/goods-receipts/supplier-decision', allowRoles(...stores), async (r
   }, res, next);
 });
 
+const FINANCE_DOC_MIME_TYPES = new Set([
+  'application/pdf', 'image/png', 'image/jpeg', 'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/octet-stream'
+]);
+
+function parseFinanceDocument(input) {
+  if (!input) return null;
+  const fileName = String(input.fileName || input.name || '').trim().slice(0, 255);
+  const mimeType = String(input.mimeType || input.type || '').trim().toLowerCase().slice(0, 150);
+  const encoded = String(input.data || '').replace(/^data:[^,]*;base64,/, '');
+  if (!fileName || !encoded) return null;
+  if (!/^[A-Za-z0-9+/=\r\n]+$/.test(encoded)) throw new Error('Attached document is not valid.');
+  const buffer = Buffer.from(encoded, 'base64');
+  if (!buffer.length || buffer.length > 5 * 1024 * 1024) throw new Error('Attached document must be smaller than 5 MB.');
+  return { fileName, mimeType: FINANCE_DOC_MIME_TYPES.has(mimeType) ? mimeType : 'application/octet-stream', buffer };
+}
+
 // Purchase orders become visible to the GRN workspace at the moment they are
+async function financePackageForPurchaseOrder(connection, purchaseOrderId) {
+  const [[po]] = await connection.execute(
+    `SELECT po.id, po.reference, po.rfq_id AS rfqId, po.quotation_id AS quotationId,
+        po.supplier_id AS supplierId, po.total, po.delivery_date AS deliveryDate,
+        s.name AS supplierName, r.id AS requisitionId, r.reference AS requisitionReference,
+        r.department_id AS departmentId, r.requester_id AS requesterId, r.justification AS purpose,
+        d.name AS departmentName
+       FROM purchase_orders po
+       LEFT JOIN suppliers s ON s.id = po.supplier_id
+       LEFT JOIN rfqs rfq ON rfq.id = po.rfq_id
+       LEFT JOIN requisitions r ON r.id = rfq.requisition_id
+       LEFT JOIN departments d ON d.id = r.department_id
+      WHERE po.id = ? LIMIT 1`,
+    [purchaseOrderId]
+  );
+  if (!po) return null;
+  const [[grn]] = await connection.execute(
+    `SELECT id, reference FROM goods_receipts WHERE purchase_order_id = ? ORDER BY id DESC LIMIT 1`,
+    [purchaseOrderId]
+  );
+  const [[delivery]] = await connection.execute(
+    `SELECT id FROM purchase_order_delivery_items WHERE purchase_order_id = ? LIMIT 1`,
+    [purchaseOrderId]
+  );
+  const [[quoteCount]] = await connection.execute(
+    `SELECT COUNT(*) AS count FROM quotations WHERE rfq_id = ?`,
+    [po.rfqId]
+  );
+  const [paymentRequests] = await connection.execute(
+    `SELECT id, reference, status FROM payment_requests WHERE purchase_order_id = ? ORDER BY id DESC`,
+    [purchaseOrderId]
+  );
+  const paymentRequest = paymentRequests[0] || null;
+  const [uploads] = paymentRequest
+    ? await connection.execute(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
+         FROM payment_documents WHERE payment_request_id = ? ORDER BY id`,
+      [paymentRequest.id]
+    )
+    : [[]];
+  const documentUrl = (kind) => `/goods-receipts/finance-package/${purchaseOrderId}/document/${kind}`;
+  const requisition = po.requisitionId
+    ? { found: true, reference: po.requisitionReference || `REQ-${po.requisitionId}`, viewUrl: documentUrl('requisition') }
+    : { found: false };
+  const quotations = Number(quoteCount?.count || 0) > 0
+    ? { found: true, reference: `${quoteCount.count} quotation(s)`, viewUrl: documentUrl('quotations') }
+    : { found: false };
+  const contractOrPo = { found: true, reference: po.reference, viewUrl: documentUrl('contractOrPo') };
+  const grnOrDeliveryNote = grn?.id
+    ? { found: true, reference: grn.reference || `GRN-${grn.id}`, viewUrl: documentUrl('grnOrDeliveryNote') }
+    : (delivery?.id ? { found: true, reference: 'Delivery record found', viewUrl: documentUrl('grnOrDeliveryNote') } : { found: false });
+  return {
+    purchaseOrderId: po.id,
+    purchaseOrderReference: po.reference,
+    requisition,
+    quotations,
+    contractOrPo,
+    grnOrDeliveryNote,
+    canSend: requisition.found && quotations.found && contractOrPo.found && grnOrDeliveryNote.found,
+    documentUrl,
+    paymentRequest,
+    uploads: uploads.map((file) => ({
+      ...file,
+      viewUrl: documentUrl(`upload/${file.id}`)
+    })),
+    po
+  };
+}
+
+router.get('/goods-receipts/finance-package/:purchaseOrderId', allowRoles(...stores, 'finance'), async (req, res, next) => {
+  try {
+    const purchaseOrderId = Number(req.params.purchaseOrderId);
+    if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1) {
+      return res.status(400).json({ message: 'Invalid purchase order.' });
+    }
+    const pkg = await financePackageForPurchaseOrder(pool, purchaseOrderId);
+    if (!pkg) return res.status(404).json({ message: 'Purchase order not found.' });
+    return res.json({ package: {
+      purchaseOrderId: pkg.purchaseOrderId,
+      purchaseOrderReference: pkg.purchaseOrderReference,
+      requisition: pkg.requisition,
+      quotations: pkg.quotations,
+      contractOrPo: pkg.contractOrPo,
+      grnOrDeliveryNote: pkg.grnOrDeliveryNote,
+      canSend: pkg.canSend,
+      paymentRequest: pkg.paymentRequest,
+      financeFormUrl: pkg.paymentRequest ? pkg.documentUrl('financeForm') : null,
+      uploads: pkg.uploads
+    } });
+  } catch (error) { return next(error); }
+});
+
+router.get('/goods-receipts/finance-package/:purchaseOrderId/document/:kind', allowRoles(...stores, 'finance'), async (req, res, next) => {
+  try {
+    const purchaseOrderId = Number(req.params.purchaseOrderId);
+    if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1) {
+      return res.status(400).json({ message: 'Invalid purchase order.' });
+    }
+    const pkg = await financePackageForPurchaseOrder(pool, purchaseOrderId);
+    if (!pkg) return res.status(404).json({ message: 'Purchase order not found.' });
+    const kind = String(req.params.kind || '');
+    const privilegedUser = { ...req.user, role: 'admin', roles: ['admin'] };
+
+    if (kind.startsWith('upload/')) {
+      const documentId = Number(kind.slice('upload/'.length));
+      const [[file]] = await pool.execute(
+        `SELECT file_name AS fileName, mime_type AS mimeType, file_data AS fileData
+           FROM payment_documents WHERE id = ? AND payment_request_id = ? LIMIT 1`,
+        [documentId, pkg.paymentRequest?.id || 0]
+      );
+      if (!file) return res.status(404).json({ message: 'Uploaded document not found.' });
+      const content = Buffer.from(file.fileData || []);
+      res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${String(file.fileName || 'document').replace(/["\\\r\n]/g, '_')}"`);
+      res.setHeader('Content-Length', content.length);
+      return res.send(content);
+    }
+
+    const targets = {
+      requisition: pkg.requisition.found ? ['requisition', pkg.po.requisitionId] : null,
+      quotations: pkg.quotations.found ? ['rfqQuotation', pkg.po.quotationId || (await pool.execute(
+        `SELECT id FROM quotations WHERE rfq_id = ? ORDER BY id LIMIT 1`, [pkg.po.rfqId]
+      ))[0][0]?.id] : null,
+      contractOrPo: ['purchaseOrder', purchaseOrderId],
+      grnOrDeliveryNote: kind === 'grnOrDeliveryNote' && pkg.grnOrDeliveryNote.found
+        && !pkg.grnOrDeliveryNote.reference.startsWith('GRN-')
+        ? 'deliveryNote'
+        : (pkg.grnOrDeliveryNote.found && pkg.grnOrDeliveryNote.reference.startsWith('GRN-')
+          ? ['goodsReceipt', (await pool.execute(
+            `SELECT id FROM goods_receipts WHERE purchase_order_id = ? ORDER BY id DESC LIMIT 1`, [purchaseOrderId]
+          ))[0][0]?.id]
+          : null),
+      financeForm: pkg.paymentRequest ? ['paymentRequest', pkg.paymentRequest.id] : null
+    };
+    const target = targets[kind];
+    if (target === 'deliveryNote') {
+      const [lines] = await pool.execute(
+        `SELECT item_name AS itemName, quantity, unit, delivery_date AS deliveryDate, status
+           FROM purchase_order_delivery_items WHERE purchase_order_id = ? ORDER BY id`,
+        [purchaseOrderId]
+      );
+      const text = [
+        `DELIVERY NOTE - ${pkg.purchaseOrderReference}`,
+        `Supplier: ${pkg.po.supplierName || '-'}`,
+        '',
+        ...lines.map((line, index) => `${index + 1}. ${line.itemName} - ${line.quantity} ${line.unit} (${line.status})`)
+      ].join('\n');
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', 'inline; filename="delivery-note.txt"');
+      return res.send(text);
+    }
+    if (!target || !target[1]) return res.status(404).json({ message: 'Document not available for this purchase order.' });
+    const record = await fetchRecord(target[0], target[1], privilegedUser);
+    const content = await renderRecordPdf(record);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="finance-package.pdf"');
+    res.setHeader('Content-Length', content.length);
+    return res.send(content);
+  } catch (error) { return next(error); }
+});
+
+router.post('/goods-receipts/finance-package/:purchaseOrderId/documents', allowRoles(...stores, 'finance'), async (req, res, next) => {
+  const purchaseOrderId = Number(req.params.purchaseOrderId);
+  if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1) {
+    return res.status(400).json({ message: 'Invalid purchase order.' });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const pkg = await financePackageForPurchaseOrder(connection, purchaseOrderId);
+    if (!pkg) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Purchase order not found.' });
+    }
+    const docs = req.body?.documents || req.body || {};
+    const uploads = [
+      ['EBM', parseFinanceDocument(docs.ebm)],
+      ['CIT', parseFinanceDocument(docs.cit)],
+      ['Evaluation Report', parseFinanceDocument(docs.evaluationReport)]
+    ].filter(([, doc]) => doc);
+    if (!uploads.length) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Choose at least one of EBM, CIT, or Evaluation Report to upload.' });
+    }
+    const po = pkg.po;
+    let requestId = pkg.paymentRequest?.id ? Number(pkg.paymentRequest.id) : null;
+    if (!requestId) {
+      const reference = `PAY-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+      const [created] = await connection.execute(
+        `INSERT INTO payment_requests
+          (reference, requisition_id, purchase_order_id, original_document_ref, department_id, requester_id,
+           title, purpose, amount, currency, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RWF', 'Pending Finance Review')`,
+        [reference, po.requisitionId || null, po.id, po.reference, po.departmentId || null, po.requesterId || null,
+          `Payment for ${po.reference}`, po.purpose || `Payment request for purchase order ${po.reference}`, Number(po.total || 0)]
+      );
+      requestId = Number(created.insertId);
+      await connection.execute(
+        `INSERT INTO payment_activity
+          (payment_request_id, user_id, user_role, action, comments, previous_status, new_status, destination)
+         VALUES (?, ?, ?, 'payment_request_created', ?, NULL, 'Pending Finance Review', 'Finance')`,
+        [requestId, req.user?.id || null, req.user?.role || null, `Finance documents uploaded for ${po.reference}.`]
+      );
+    }
+    for (const [label, doc] of uploads) {
+      await connection.execute(
+        `INSERT INTO payment_documents
+          (payment_request_id, document_type, file_name, mime_type, file_size, file_data, uploaded_by)
+         VALUES (?, 'Supporting', ?, ?, ?, ?, ?)`,
+        [requestId, `[${label}] ${doc.fileName}`.slice(0, 255), doc.mimeType, doc.buffer.length, doc.buffer, req.user?.id || null]
+      );
+    }
+    await connection.commit();
+    return res.json({ ok: true, message: `${uploads.length} document(s) uploaded.`, paymentRequestId: requestId });
+  } catch (error) {
+    await connection.rollback();
+    if (String(error?.message || '').includes('valid') || String(error?.message || '').includes('smaller than')) {
+      return res.status(400).json({ message: error.message });
+    }
+    return next(error);
+  } finally {
+    connection.release();
+  }
+});
+
+router.delete('/goods-receipts/finance-package/:purchaseOrderId/documents/:documentId', allowRoles(...stores, 'finance'), async (req, res, next) => {
+  const purchaseOrderId = Number(req.params.purchaseOrderId);
+  const documentId = Number(req.params.documentId);
+  if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1
+    || !Number.isInteger(documentId) || documentId < 1) {
+    return res.status(400).json({ message: 'Invalid purchase order or document.' });
+  }
+  try {
+    const pkg = await financePackageForPurchaseOrder(pool, purchaseOrderId);
+    if (!pkg) return res.status(404).json({ message: 'Purchase order not found.' });
+    if (!pkg.paymentRequest?.id) return res.status(404).json({ message: 'Uploaded document not found.' });
+
+    const [result] = await pool.execute(
+      `DELETE FROM payment_documents
+        WHERE id = ? AND payment_request_id = ? AND document_type = 'Supporting'
+          AND (file_name LIKE '[EBM] %' OR file_name LIKE '[CIT] %'
+            OR file_name LIKE '[Evaluation Report] %')`,
+      [documentId, pkg.paymentRequest.id]
+    );
+    if (!result.affectedRows) return res.status(404).json({ message: 'Uploaded document not found.' });
+    return res.json({ ok: true, message: 'Uploaded document removed.' });
+  } catch (error) { return next(error); }
+});
+
+router.post('/goods-receipts/send-to-finance', allowRoles(...stores), async (req, res, next) => {
+  const purchaseOrderId = Number(req.body?.purchaseOrderId);
+  if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1) {
+    return res.status(400).json({ message: 'Invalid purchase order.' });
+  }
+  const parseOptionalDoc = parseFinanceDocument;
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const pkg = await financePackageForPurchaseOrder(connection, purchaseOrderId);
+    if (!pkg) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Purchase order not found.' });
+    }
+    if (!pkg.canSend) {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Required documents are missing. Requisition, Quotations, Contract/PO, and GRN/Delivery Note must be found before sending to Finance.' });
+    }
+
+    const po = pkg.po;
+    const [existing] = await connection.execute(
+      `SELECT id, reference, status FROM payment_requests WHERE purchase_order_id = ? ORDER BY id DESC LIMIT 1`,
+      [purchaseOrderId]
+    );
+    let requestId = existing[0]?.id ? Number(existing[0].id) : null;
+    let reference = existing[0]?.reference || null;
+    if (!requestId) {
+      reference = `PAY-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+      const [created] = await connection.execute(
+        `INSERT INTO payment_requests
+          (reference, requisition_id, purchase_order_id, original_document_ref, department_id, requester_id,
+           title, purpose, amount, currency, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RWF', 'Pending Finance Review')`,
+        [
+          reference,
+          po.requisitionId || null,
+          po.id,
+          po.reference,
+          po.departmentId || null,
+          po.requesterId || null,
+          `Payment for ${po.reference}`,
+          po.purpose || `Payment request for purchase order ${po.reference}`,
+          Number(po.total || 0)
+        ]
+      );
+      requestId = Number(created.insertId);
+      await connection.execute(
+        `INSERT INTO payment_activity
+          (payment_request_id, user_id, user_role, action, comments, previous_status, new_status, destination)
+         VALUES (?, ?, ?, 'payment_request_created', ?, NULL, 'Pending Finance Review', 'Finance')`,
+        [requestId, req.user?.id || null, req.user?.role || null, `Sent to Finance from goods receipt for ${po.reference}.`]
+      );
+    } else {
+      await connection.execute(
+        `UPDATE payment_requests SET status = 'Pending Finance Review', updated_at = NOW() WHERE id = ?`,
+        [requestId]
+      );
+      await connection.execute(
+        `INSERT INTO payment_activity
+          (payment_request_id, user_id, user_role, action, comments, previous_status, new_status, destination)
+         VALUES (?, ?, ?, 'sent_to_finance', ?, ?, 'Pending Finance Review', 'Finance')`,
+        [requestId, req.user?.id || null, req.user?.role || null,
+          `Sent to Finance from goods receipt for ${po.reference}.`, existing[0]?.status || null]
+      );
+    }
+
+    const docs = req.body?.documents || {};
+    const uploads = [
+      ['EBM', parseOptionalDoc(docs.ebm)],
+      ['CIT', parseOptionalDoc(docs.cit)],
+      ['Evaluation Report', parseOptionalDoc(docs.evaluationReport)]
+    ].filter(([, doc]) => doc);
+    for (const [label, doc] of uploads) {
+      await connection.execute(
+        `INSERT INTO payment_documents
+          (payment_request_id, document_type, file_name, mime_type, file_size, file_data, uploaded_by)
+         VALUES (?, 'Supporting', ?, ?, ?, ?, ?)`,
+        [requestId, `[${label}] ${doc.fileName}`.slice(0, 255), doc.mimeType, doc.buffer.length, doc.buffer, req.user?.id || null]
+      );
+    }
+
+    await connection.commit();
+    return res.json({
+      ok: true,
+      message: uploads.length
+        ? `Sent to Finance (${reference}). ${uploads.length} document(s) uploaded.`
+        : `Sent to Finance (${reference}).`,
+      paymentRequestId: requestId,
+      reference
+    });
+  } catch (error) {
+    await connection.rollback();
+    if (String(error?.message || '').includes('valid') || String(error?.message || '').includes('smaller than')) {
+      return res.status(400).json({ message: error.message });
+    }
+    return next(error);
+  } finally {
+    connection.release();
+  }
+});
+
 // sent to the supplier. The delivery queue is therefore the source of truth for
 // "sent" and for the Storekeeper decision that is allowed into stock.
 router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, res, next) => {

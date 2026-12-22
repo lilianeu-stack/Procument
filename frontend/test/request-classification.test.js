@@ -27,6 +27,17 @@ test('a Service request keeps its items table optional behind a fold-away toggle
   assert.match(portal, /if \(!items\.length && normalizeRequestType\(requisition\.requestType\) !== 'SERVICE'\)/);
 });
 
+test('emergency item fields appear only for Goods and omit per-item remarks', () => {
+  const workspace = source('../src/components/portals/PaymentWorkspace.jsx');
+  const itemsStart = workspace.indexOf("{emergencyForm.requestType === 'GOODS' && <section");
+  const approverStart = workspace.indexOf('>Approver &amp; payment</p>', itemsStart);
+  assert.ok(itemsStart >= 0);
+  assert.ok(approverStart > itemsStart);
+  assert.doesNotMatch(workspace.slice(itemsStart, approverStart), /Remarks|item\.remarks/);
+  assert.match(workspace, /const activeItems = isServiceRequest \? \[\] :/);
+  assert.match(workspace, /items: activeItems\.map/);
+});
+
 test('request type labels map to the mandatory approval destinations', () => {
   const util = source('../src/utils/requestType.js');
   assert.match(util, /value: 'GOODS'/);

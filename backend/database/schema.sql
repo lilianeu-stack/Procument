@@ -806,6 +806,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   hod_id INT UNSIGNED NULL,
   title VARCHAR(180) NULL,
   purpose TEXT NULL,
+  request_type ENUM('GOODS','SERVICE') NULL,
   amount DECIMAL(14,2) NOT NULL DEFAULT 0,
   currency VARCHAR(10) NOT NULL DEFAULT 'RWF',
   required_payment_date DATE NULL,
@@ -844,6 +845,19 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   INDEX idx_payment_req_emergency_reviewer (is_emergency, finance_reviewer_id, status),
   INDEX idx_payment_req_department (department_id, status),
   INDEX idx_payment_req_method (payment_method, status)
+);
+
+CREATE TABLE IF NOT EXISTS payment_request_items (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  payment_request_id BIGINT UNSIGNED NOT NULL,
+  item_name VARCHAR(255) NOT NULL,
+  description TEXT NULL,
+  quantity DECIMAL(12,2) NOT NULL DEFAULT 1,
+  unit VARCHAR(50) NULL,
+  remarks TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_payment_request_items_request FOREIGN KEY (payment_request_id) REFERENCES payment_requests(id) ON DELETE CASCADE,
+  INDEX idx_payment_request_items_request (payment_request_id)
 );
 
 CREATE TABLE IF NOT EXISTS emergency_payment_approval_requests (
@@ -1399,6 +1413,9 @@ SELECT 'Procurement', id FROM departments WHERE name = 'Finance';
 
 INSERT IGNORE INTO departments (name, parent_id)
 SELECT 'Petty Cash', id FROM departments WHERE name = 'Finance';
+
+INSERT IGNORE INTO departments (name, parent_id)
+SELECT 'Procurement Committee', id FROM departments WHERE name = 'Finance';
 
 INSERT IGNORE INTO departments (name, parent_id)
 SELECT 'Stores', id FROM departments WHERE name = 'Finance';

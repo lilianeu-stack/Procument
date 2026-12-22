@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Check, ChevronRight, Eye, Paperclip, Send
+  ArrowLeft, Check, ChevronRight, Eye, Megaphone, Paperclip, Send
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import UserAvatar from '../ui/UserAvatar.jsx';
 import {
-  EmptyState, ErrorState, LoadingState,
-  PortalBadge
+  EmptyState, ErrorState, LoadingState, PageHeader,
+  PortalBadge, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { filesToAttachments } from '../../utils/attachments.js';

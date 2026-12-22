@@ -27,6 +27,7 @@ const createdGoodsReceiptIds = [];
 const createdStoreRequestIds = [];
 const createdRfqIds = [];
 const createdPurchaseOrderIds = [];
+const createdPaymentRequestIds = [];
 const createdSupplierIds = [];
 const createdPricingRequestIds = [];
 const createdPricingResponseIds = [];
@@ -325,6 +326,12 @@ after(async () => {
     await pool.execute(`DELETE FROM requisition_attachments WHERE requisition_id IN (${placeholders})`, createdRequisitionIds);
     await pool.execute(`DELETE FROM requisition_activity WHERE requisition_id IN (${placeholders})`, createdRequisitionIds);
     await pool.execute(`DELETE FROM requisition_items WHERE requisition_id IN (${placeholders})`, createdRequisitionIds);
+  }
+  if (createdPaymentRequestIds.length) {
+    const placeholders = createdPaymentRequestIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM payment_documents WHERE payment_request_id IN (${placeholders})`, createdPaymentRequestIds);
+    await pool.execute(`DELETE FROM payment_activity WHERE payment_request_id IN (${placeholders})`, createdPaymentRequestIds);
+    await pool.execute(`DELETE FROM payment_requests WHERE id IN (${placeholders})`, createdPaymentRequestIds);
   }
   if (createdPurchaseOrderIds.length) {
     const placeholders = createdPurchaseOrderIds.map(() => '?').join(',');
@@ -5232,6 +5239,148 @@ test('an allowed supplier receives the Good Received Note PDF by email', async (
       else process.env[name] = savedEnv[name];
     }
   }
+});
+
+test('RFQ record downloads include requested items and submitted supplier prices', async () => {
+  const stamp = Date.now();
+  const suffix = stamp.toString().slice(-8);
+  const [supplierResult] = await pool.execute(
+    `INSERT INTO suppliers (name, contact_name, email, phone, address, status)
+     VALUES (?, ?, ?, ?, ?, 'Active')`,
+    [`QA RFQ Export Supplier ${suffix}`, 'QA Export Contact', `qa.rfq.export.${stamp}@example.org`, '+10000000000', 'QA export address']
+  );
+  const supplierId = Number(supplierResult.insertId);
+  createdSupplierIds.push(supplierId);
+
+  const [requisitionResult] = await pool.execute(
+    `INSERT INTO requisitions
+       (reference, requester_id, department_id, title, justification, budget_code, priority,
+        status, submitted_at, forwarded_at, supervisor_id, forwarded_by_supervisor, required_by)
+     VALUES (?, ?, ?, ?, ?, ?, 'High', 'Forwarded to Procurement', UTC_TIMESTAMP(), UTC_TIMESTAMP(), ?, ?, ?)`,
+    [
+      `QA-EXP-${suffix}`, users.requesterA.id, departments.a.id,
+      `QA RFQ export ${suffix}`, 'RFQ export document test', `QA-EXP-${suffix}`,
+      users.supervisorA.id, users.supervisorA.id, futureBusinessDate()
+    ]
+  );
+  const requisitionId = Number(requisitionResult.insertId);
+  createdRequisitionIds.push(requisitionId);
+  const [itemResult] = await pool.execute(
+    `INSERT INTO requisition_items
+       (requisition_id, item_name, description, quantity, unit, estimated_unit_cost)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [requisitionId, `QA RFQ export item ${suffix}`, 'Requested laptop', 2, 'each', 500]
+  );
+
+  const [rfqResult] = await pool.execute(
+    `INSERT INTO rfqs
+       (reference, requisition_id, due_date, instructions, terms, status, issued_at, message, created_by)
+     VALUES (?, ?, ?, ?, ?, 'Evaluating', UTC_TIMESTAMP(), ?, ?)`,
+    [
+      `RFQ-EXP-${suffix}`, requisitionId, futureBusinessDate(),
+      'Submit pricing for all listed items.', 'Prices valid for 30 days.',
+      'Please include delivery and warranty details.', users.procurement.id
+    ]
+  );
+  const rfqId = Number(rfqResult.insertId);
+  createdRfqIds.push(rfqId);
+  await pool.execute('INSERT INTO rfq_suppliers (rfq_id, supplier_id) VALUES (?, ?)', [rfqId, supplierId]);
+  const [quoteResult] = await pool.execute(
+    `INSERT INTO quotations
+       (rfq_id, supplier_id, company, amount, delivery_days, delivery_date,
+        quality_score, rating_score, notes, submitted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+    [rfqId, supplierId, 'QA Export Company', 1000, 5, futureBusinessDate(), 4, 5, 'Warranty included.']
+  );
+  await pool.execute(
+    `INSERT INTO quotation_items
+       (quotation_id, requisition_item_id, item_name, description, quantity, unit, unit_price, line_total, comment)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      quoteResult.insertId, itemResult.insertId, `QA RFQ export item ${suffix}`,
+      'Requested laptop', 2, 'each', 500, 1000, 'Includes warranty'
+    ]
+  );
+
+  const pdf = await binaryRequest(`/exports/record/rfq/${rfqId}/pdf`, users.procurement);
+  assert.equal(pdf.response.status, 200);
+  assertPdfIncludes(
+    pdf.buffer, 'REQUEST FOR QUOTATION', `RFQ-EXP-${suffix}`,
+    'Please include delivery and warranty details.', `QA RFQ export item ${suffix}`,
+    `SUPPLIER QUOTATION: QA RFQ Export Supplier ${suffix}`, 'QUOTED ITEMS AND PRICES',
+    '1,000.00', 'Includes warranty'
+  );
+  const xlsx = await binaryRequest(`/exports/record/rfq/${rfqId}/xlsx`, users.procurement);
+  assert.equal(xlsx.response.status, 200);
+  assert.equal(xlsx.buffer.subarray(0, 2).toString(), 'PK');
+  const quotationPdf = await binaryRequest(
+    `/exports/record/rfqQuotation/${quoteResult.insertId}/pdf`, users.procurement
+  );
+  assert.equal(quotationPdf.response.status, 200);
+  assertPdfIncludes(
+    quotationPdf.buffer, 'RFQ QUOTATION', `RFQ-EXP-${suffix}`,
+    'ITEMIZED PRICES', `QA RFQ export item ${suffix}`,
+    '500.00', '1,000.00', 'Page 1 of 1'
+  );
+  assert.doesNotMatch(
+    pdfText(quotationPdf.buffer),
+    /Quality score|Rating score|Quoted item details|Supplier comment/
+  );
+
+  const [purchaseOrderResult] = await pool.execute(
+    `INSERT INTO purchase_orders
+       (reference, rfq_id, quotation_id, supplier_id, total, created_by)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [`PO-EXP-${suffix}`, rfqId, quoteResult.insertId, supplierId, 1000, users.procurement.id]
+  );
+  const purchaseOrderId = Number(purchaseOrderResult.insertId);
+  createdPurchaseOrderIds.push(purchaseOrderId);
+  const [paymentRequestResult] = await pool.execute(
+    `INSERT INTO payment_requests
+       (reference, requisition_id, purchase_order_id, department_id, requester_id, title, purpose, amount)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      `PAY-EXP-${suffix}`, requisitionId, purchaseOrderId, departments.a.id,
+      users.requesterA.id, 'RFQ export document test', 'Finance upload removal test', 1000
+    ]
+  );
+  const paymentRequestId = Number(paymentRequestResult.insertId);
+  createdPaymentRequestIds.push(paymentRequestId);
+  const [uploadedDocument] = await pool.execute(
+    `INSERT INTO payment_documents
+       (payment_request_id, document_type, file_name, mime_type, file_size, file_data, uploaded_by)
+     VALUES (?, 'Supporting', '[EBM] test.pdf', 'application/pdf', 4, ?, ?)`,
+    [paymentRequestId, Buffer.from('%PDF'), users.procurement.id]
+  );
+  await pool.execute(
+    `INSERT INTO payment_documents
+       (payment_request_id, document_type, file_name, mime_type, file_size, file_data, uploaded_by)
+     VALUES (?, 'Payment Proof', 'payment-proof.pdf', 'application/pdf', 4, ?, ?)`,
+    [paymentRequestId, Buffer.from('%PDF'), users.procurement.id]
+  );
+
+  const removedDocument = await request(
+    `/goods-receipts/finance-package/${purchaseOrderId}/documents/${uploadedDocument.insertId}`,
+    { method: 'DELETE', user: users.procurement }
+  );
+  assert.equal(removedDocument.response.status, 200, removedDocument.data.message);
+  const [[remainingUploads]] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM payment_documents
+      WHERE payment_request_id = ? AND document_type = 'Supporting'`,
+    [paymentRequestId]
+  );
+  assert.equal(Number(remainingUploads.count), 0);
+  const [[remainingProofs]] = await pool.execute(
+    `SELECT COUNT(*) AS count FROM payment_documents
+      WHERE payment_request_id = ? AND document_type = 'Payment Proof'`,
+    [paymentRequestId]
+  );
+  assert.equal(Number(remainingProofs.count), 1, 'removing an upload must not remove payment proof documents');
+  const duplicateRemove = await request(
+    `/goods-receipts/finance-package/${purchaseOrderId}/documents/${uploadedDocument.insertId}`,
+    { method: 'DELETE', user: users.procurement }
+  );
+  assert.equal(duplicateRemove.response.status, 404);
 });
 
 test('RFQ register statistics, filters, details, draft lifecycle and supplier links use real records', async () => {
