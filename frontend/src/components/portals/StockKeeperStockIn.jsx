@@ -9,7 +9,7 @@ import {
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { statusTone } from '../../utils/status.js';
-import DownloadButton from '../ui/DownloadButton.jsx';
+import ReportToolbar from '../ui/ReportToolbar.jsx';
 import RecordDocument, { buildRecordDocument } from '../documents/RecordDocument.jsx';
 import {
   DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection, DocumentSheet, DocumentTitle
@@ -17,6 +17,12 @@ import {
 
 const transactionKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const number = (value) => Number(value) || 0;
+const stockInReport = {
+  exportKey: 'stockkeeperStockIn',
+  title: 'Stock In history',
+  fields: [{ key: 'movement', label: 'Transaction date' }],
+  defaultField: 'movement'
+};
 
 export default function StockKeeperStockIn({ portalApi, query = {}, initial = null }) {
   const [deliveries, setDeliveries] = useState(initial || []);
@@ -414,13 +420,10 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
         </label>
         <div className="flex flex-wrap items-end gap-1">
           <button type="button" onClick={() => loadHistory(historyFilters)} className={secondaryButtonClass()}>Apply filters</button>
-          <DownloadButton exportKey="stockkeeperStockIn" format="xlsx" label="Excel" params={{
+          <ReportToolbar report={stockInReport} showDateFilter={false} reference="Stock In history" params={{
             ...historyFilters,
-            receiptMethod: historyFilters.receiptMethod ? historyFilters.receiptMethod[0].toUpperCase() + historyFilters.receiptMethod.slice(1) : ''
-          }} />
-          <DownloadButton exportKey="stockkeeperStockIn" format="csv" label="CSV" params={{
-            ...historyFilters,
-            receiptMethod: historyFilters.receiptMethod ? historyFilters.receiptMethod[0].toUpperCase() + historyFilters.receiptMethod.slice(1) : ''
+            receiptMethod: historyFilters.receiptMethod ? historyFilters.receiptMethod[0].toUpperCase() + historyFilters.receiptMethod.slice(1) : '',
+            transactionType: 'Receipt'
           }} />
         </div>
       </div>

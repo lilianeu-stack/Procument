@@ -25,6 +25,7 @@ const CONTACT_ROLES = {
     'approver', 'finance', 'petty_cash', 'committee'],
   procurement: ['admin', 'procurement', 'supervisor', 'storekeeper',
     'approver', 'finance'],
+  committee: ['procurement', 'committee'],
   // Supervisors now also act as their Department's requester, so they can
   // message every department-side colleague: peers, Stock Keepers and Approvers.
   supervisor: ['supervisor', 'storekeeper', 'approver', 'procurement', 'finance', 'admin'],
@@ -89,6 +90,7 @@ function conversationKey(kind, id) {
 }
 
 const MANAGER_ROLES = new Set(['admin', 'procurement']);
+const PROCUREMENT_NETWORK_ROLES = new Set(['admin', 'procurement', 'committee']);
 
 // A pair is legal if either side is allowed to initiate it and the data scope
 // of both roles agrees. This is symmetric: once a privileged user has started
@@ -105,6 +107,7 @@ function pairAllowed(user, row, scope) {
     return viewerRole === 'committee' && otherRole === 'committee';
   }
   if (viewerRole === 'admin' || otherRole === 'admin') return true;
+  if (PROCUREMENT_NETWORK_ROLES.has(viewerRole) && PROCUREMENT_NETWORK_ROLES.has(otherRole)) return true;
   if (MANAGER_ROLES.has(viewerRole) && MANAGER_ROLES.has(otherRole)) return true;
   // Finance communicates with Procurement about purchase requests, quotations,
   // purchase orders and invoices, and with the HOD and Petty Cash about payment

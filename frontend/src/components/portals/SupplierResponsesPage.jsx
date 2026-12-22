@@ -219,6 +219,7 @@ export default function SupplierResponsesPage({
                           <div className="flex flex-wrap gap-1">
                             <ViewButton onClick={() => setQuotation(response)} className="no-print">View Quotation</ViewButton>
                             <DownloadButton type="supplierPricingResponse" id={response.id} format="pdf" label="Download PDF" />
+                            <DownloadButton type="supplierPricingResponse" id={response.id} format="xlsx" label="Download Excel" />
                             <PrintButton label="Print" />
                             <button type="button" onClick={() => setComparison({ requestId: response.requestId || requestRow.id })}
                               className="no-print rounded border border-brand bg-white px-2 py-1 font-bold text-black">Compare Quotations</button>
@@ -306,6 +307,7 @@ export default function SupplierResponsesPage({
         <div className="no-print mb-4 flex flex-wrap justify-between gap-2">
           <PrintButton label="Print quotation" />
           <DownloadButton type="supplierPricingResponse" id={quotation.id} format="pdf" label="Download PDF" />
+          <DownloadButton type="supplierPricingResponse" id={quotation.id} format="xlsx" label="Download Excel" />
         </div>
         <RecordDocument document={document} />
       </Modal>;

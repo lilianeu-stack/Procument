@@ -94,6 +94,7 @@ export default function SupplierQuoteComparisonModal({
       <div className="flex flex-wrap gap-2">
         <PrintButton label="Print comparison" />
         <DownloadButton type="supplierQuoteComparison" id={requestId} format="pdf" label="Download PDF" />
+        <DownloadButton type="supplierQuoteComparison" id={requestId} format="xlsx" label="Download Excel" />
       </div>
     </div>
 

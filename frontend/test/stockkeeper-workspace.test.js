@@ -50,17 +50,17 @@ test('inventory reports expose all eight required registers with shared filters'
   assert.match(reports, /transactionTypes: \['Receipt', 'Issue', 'Adjustment'\]/);
 });
 
-test('print, PDF, Excel and CSV all use the same complete filtered rows', () => {
-  assert.ok(toolbar.includes("'Print Register'"));
-  for (const label of ['Download PDF', 'Download Excel', 'Download CSV']) {
+test('print, PDF and Excel use the same complete filtered rows', () => {
+  assert.match(toolbar, /PrintButton label=\{printLabel \|\| 'Print'\}/);
+  for (const label of ['Download PDF', 'Download Excel']) {
     assert.ok(toolbar.includes(`label="${label}"`), `missing export control: ${label}`);
   }
   assert.match(toolbar, /const query = \{ \.\.\.dateQueryForFilter\(value\), \.\.\.params \}/);
   assert.match(toolbar, /fetchReportRows\(\{ key: report\.exportKey, params: query, reference \}\)/);
-  for (const format of ['pdf', 'xlsx', 'csv']) {
+  for (const format of ['pdf', 'xlsx']) {
     assert.match(toolbar, new RegExp(`format="${format}" params=\\{query\\}`));
   }
-  assert.match(toolbar, /<ReportPrintTable[\s\S]*columns=\{printRows\.length \? Object\.keys\(printRows\[0\]\) : \[\]\}/);
+  assert.match(toolbar, /<ReportPrintTable[\s\S]*columns=\{printColumns\}/);
 });
 
 test('App wires every redesigned Stock Keeper page and its portal APIs', () => {
@@ -138,7 +138,7 @@ test('stock workflows post decisions, receipts and issues instead of changing lo
   assert.match(overview, /item\.storageLocation/);
 });
 
-test('Stock In supports Procurement receiving, manual multi-item receipts and filtered history', () => {
+test('Stock In supports Procurement receiving, manual multi-item receipts and filtered history exports', () => {
   assert.ok(!stockIn.includes('Receiving goods'));
   assert.ok(!stockIn.includes('title="Stock In"'));
   for (const summaryCard of ['Authorized deliveries', 'Units outstanding', 'Receipt rule', 'units expected']) {
@@ -149,8 +149,8 @@ test('Stock In supports Procurement receiving, manual multi-item receipts and fi
   assert.ok(stockIn.includes('Stock In history'), 'receipt history must remain available');
   assert.match(stockIn, /portalApi\.stockInBatch/);
   assert.match(stockIn, /portalApi\.getStockInHistory/);
-  assert.match(stockIn, /format="xlsx"/);
-  assert.match(stockIn, /format="csv"/);
+  assert.match(stockIn, /<ReportToolbar report=\{stockInReport\}/);
+  assert.doesNotMatch(stockIn, /format="csv"|Download CSV/);
   assert.ok(stockIn.includes('>Refresh</button>'), 'refresh action must remain');
 });
 
@@ -161,10 +161,10 @@ test('Stock Out removes its heading while retaining the accepted requests regist
   assert.ok(stockOut.includes('Accepted requests ready for issue'), 'accepted requests register must remain');
 });
 
-test('Stock Overview removes its heading while preserving export and refresh actions', () => {
+test('Stock Overview removes its heading while preserving standardized exports and refresh actions', () => {
   assert.ok(!overview.includes('Stock workspace'));
   assert.ok(!overview.includes('title="Stock Overview"'));
-  for (const action of ['label="Excel"', 'label="CSV"', '>Refresh</button>']) {
+  for (const action of ['<ReportToolbar report={stockOverviewReport}', '>Refresh</button>']) {
     assert.ok(overview.includes(action), `Stock Overview action should remain: ${action}`);
   }
   assert.ok(overview.includes('Current stock by Department and location'));

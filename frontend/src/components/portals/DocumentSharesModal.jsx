@@ -2,6 +2,7 @@ import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Download, Inbox, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
+import { exportActionClass } from '../ui/exportActionStyle.js';
 import { api } from '../../services/api.js';
 import { dateTimeLabel } from '../../utils/format.js';
 import { EmptyState, ErrorState, LoadingState, TableScroll, secondaryButtonClass } from './PortalUi.jsx';
@@ -114,8 +115,8 @@ export default function DocumentSharesModal({
                         {item.authorized ? <div className="flex flex-wrap gap-1.5">
                           <ViewButton onClick={() => onOpenDocument?.(item)} />
                           <button type="button" onClick={() => onDownloadDocument?.(item)}
-                            className="inline-flex items-center gap-1 border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-hover">
-                            <Download size={12} />PDF
+                            className={`no-print ${exportActionClass}`}>
+                            <Download size={16} />Download PDF
                           </button>
                         </div> : <span className="text-[10px] text-black">Your role cannot open this document.</span>}
                       </td>

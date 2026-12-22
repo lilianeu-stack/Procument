@@ -4,16 +4,14 @@ import { writeAudit } from '../lib/events.js';
 import { authenticate } from '../middleware/auth.js';
 import {
   availableExports, canExport, exportFilename, fetchExportRows, fetchRecord,
-  renderCsv, renderPdf, renderRecordCsv, renderRecordPdf, renderRecordXlsx,
-  renderXlsx
+  renderPdf, renderRecordPdf, renderRecordXlsx, renderXlsx
 } from '../services/exports.js';
 
 const router = Router();
-const FORMATS = new Set(['pdf', 'xlsx', 'csv']);
+const FORMATS = new Set(['pdf', 'xlsx']);
 const MIME_TYPES = {
   pdf: 'application/pdf',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  csv: 'text/csv; charset=utf-8'
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 };
 
 router.use(authenticate);
@@ -22,10 +20,33 @@ router.get('/available', (req, res) => {
   return res.json({ exports: availableExports().filter((item) => canExport(req.user, item.key)) });
 });
 
+router.get('/:key/rows', async (req, res, next) => {
+  try {
+    const report = await fetchExportRows(req.params.key, req.query, req.user);
+    if (!report.rows.length) {
+      return res.json(report);
+    }
+    try {
+      await writeAudit(
+        pool, req.user.id, 'exported', 'report', req.params.key,
+        {
+          format: 'print', rows: report.rows.length, reference: req.query.reference || null,
+          dateField: report.dateField, from: report.from || null, to: report.to || null
+        }
+      );
+    } catch (auditError) {
+      console.error('Print audit write failed:', auditError.message);
+    }
+    return res.json(report);
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get('/:key/:format', async (req, res, next) => {
   const { key, format } = req.params;
   if (!FORMATS.has(format)) {
-    return res.status(400).json({ message: 'Unsupported export format. Choose pdf, xlsx, or csv.' });
+    return res.status(400).json({ message: 'Unsupported export format. Choose pdf or xlsx.' });
   }
   if (!canExport(req.user, key)) {
     return res.status(403).json({ message: 'You do not have permission to export this report.' });
@@ -33,10 +54,12 @@ router.get('/:key/:format', async (req, res, next) => {
   try {
     const reference = String(req.query.reference || '').trim().slice(0, 60);
     const report = await fetchExportRows(key, req.query, req.user);
+    if (!report.rows.length) {
+      return res.status(404).json({ message: 'No records match the current filters, so there is nothing to export.' });
+    }
     let content;
     if (format === 'pdf') content = await renderPdf(report, reference);
-    else if (format === 'xlsx') content = await renderXlsx(report, reference);
-    else content = renderCsv(report);
+    else content = await renderXlsx(report, reference);
 
     try {
       await writeAudit(
@@ -65,7 +88,7 @@ router.get('/record/:type/:id/:format', async (req, res, next) => {
   const { type, id, format } = req.params;
   const recordId = Number(id);
   if (!FORMATS.has(format)) {
-    return res.status(400).json({ message: 'Unsupported export format. Choose pdf, xlsx, or csv.' });
+    return res.status(400).json({ message: 'Unsupported export format. Choose pdf or xlsx.' });
   }
   if (!Number.isInteger(recordId) || recordId < 1) {
     return res.status(400).json({ message: 'Invalid record reference.' });
@@ -74,8 +97,7 @@ router.get('/record/:type/:id/:format', async (req, res, next) => {
     const record = await fetchRecord(type, recordId, req.user);
     let content;
     if (format === 'pdf') content = await renderRecordPdf(record);
-    else if (format === 'xlsx') content = await renderRecordXlsx(record);
-    else content = renderRecordCsv(record);
+    else content = await renderRecordXlsx(record);
 
     try {
       await writeAudit(

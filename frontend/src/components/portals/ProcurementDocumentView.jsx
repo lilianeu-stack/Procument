@@ -88,6 +88,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
           <ArrowLeft size={14} />Back to Received Requests
         </button>
         <DownloadButton type="requisition" id={id} format="pdf" label="Download PDF" />
+        <DownloadButton type="requisition" id={id} format="xlsx" label="Download Excel" />
         <PrintButton label="Print Document" />
       </div>
       <button type="button" onClick={continueProcessing} disabled={requestCompleted}

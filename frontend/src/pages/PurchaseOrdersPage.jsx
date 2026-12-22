@@ -971,8 +971,8 @@ export default function PurchaseOrdersPage({
       <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
           <PrintButton label="Print official form" />
-          <DownloadButton type="purchaseOrder" id={detail.id} format="pdf" label="Download official PDF" />
-          <DownloadButton type="purchaseOrder" id={detail.id} format="xlsx" label="Excel" />
+          <DownloadButton type="purchaseOrder" id={detail.id} format="pdf" label="Download PDF" />
+          <DownloadButton type="purchaseOrder" id={detail.id} format="xlsx" label="Download Excel" />
         </div>
         <div className="flex flex-wrap gap-2">
           {canCreate && detail.status === 'Pending approval' && canSendForApproval(detail) && <button type="button" onClick={() => { setNotice(''); setSendOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black"><Mail size={14} />{approvalSendLabel(detail)}</button>}

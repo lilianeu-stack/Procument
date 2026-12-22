@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Copy, Download, Eye, MessageSquare, Plus, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
+import PrintButton from '../ui/PrintButton.jsx';
+import ReportToolbar from '../ui/ReportToolbar.jsx';
 import Modal from '../ui/Modal.jsx';
 import { amountInput, currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { destinationForRequestType, normalizeRequestType, requestTypeLabel } from '../../utils/requestType.js';
@@ -15,6 +17,25 @@ const PORTAL_LABELS = {
   finance: 'Finance',
   hod: 'Head of Department',
   'petty-cash': 'Petty Cash'
+};
+
+const PETTY_CASH_INSTRUCTIONS_REPORT = {
+  exportKey: 'pettyCashPayments',
+  title: 'Petty Cash instructions',
+  fields: [],
+  defaultField: ''
+};
+const PETTY_CASH_PAYMENT_RECORDS_REPORT = {
+  exportKey: 'pettyCashPaymentRecords',
+  title: 'Petty Cash payment records',
+  fields: [],
+  defaultField: ''
+};
+const PETTY_CASH_LEDGER_REPORT = {
+  exportKey: 'pettyCashLedger',
+  title: 'Petty Cash ledger',
+  fields: [],
+  defaultField: ''
 };
 
 function localDate() {
@@ -355,7 +376,14 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       if (action) setRows((current) => current.map((row) => row.id === detail.id ? { ...row, status: action } : row));
       if (successMessage) setNotice(successMessage);
     } catch (exception) {
-      setError(exception.message || 'The payment workflow action failed.');
+      const message = exception.message || 'The payment workflow action failed.';
+      // A Supervisor may have corrected this request after it was opened.
+      // Reload so the HOD decides on the latest saved revision, while keeping
+      // the stale-version error visible.
+      if (/revised after you opened it/i.test(message) && detailKind === 'hod-requisition') {
+        try { await openHodRequisition(detail.id); } catch { /* keep the original failure visible */ }
+      }
+      setError(message);
     } finally { setBusy(false); }
   }
 
@@ -479,20 +507,18 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   }
 
   if (page === 'Reports') {
+    const report = portal === 'finance'
+      ? { exportKey: 'financePayments', title: 'Finance payment report', fields: [], defaultField: '' }
+      : portal === 'petty-cash'
+        ? { exportKey: 'pettyCashPayments', title: 'Petty Cash payment report', fields: [], defaultField: '' }
+        : null;
     return <div className="space-y-4">
       <Panel title={`${PORTAL_LABELS[portal]} payment report`}>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-black">Read-only report of recorded payment activity.</p>
           <div className="flex flex-wrap gap-2">
-            {portal === 'finance' && <>
-              <DownloadButton exportKey="financePayments" format="pdf" label="Download PDF" />
-              <DownloadButton exportKey="financePayments" format="xlsx" label="Download Excel" />
-            </>}
-            {portal === 'petty-cash' && <>
-              <DownloadButton exportKey="pettyCashPayments" format="pdf" label="Download PDF" />
-              <DownloadButton exportKey="pettyCashPayments" format="xlsx" label="Download Excel" />
-            </>}
-            <button type="button" onClick={() => portalApi.reload()} className={secondaryButtonClass()}><RefreshCw size={14} /> Refresh</button>
+            {report && <ReportToolbar report={report} showDateFilter={false} />}
+            <button type="button" onClick={() => portalApi.reload()} className={`no-print ${secondaryButtonClass()}`}><RefreshCw size={14} /> Refresh</button>
           </div>
         </div>
         <TableScroll minWidth={900}>
@@ -532,6 +558,9 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
   if (page === 'Ledger') {
     return <Panel title="Petty Cash ledger">
+      <div className="mb-4 flex justify-end">
+        <ReportToolbar report={PETTY_CASH_LEDGER_REPORT} params={{}} showDateFilter={false} />
+      </div>
       {!extras.entries?.length ? <EmptyState title="No ledger activity" description="Recorded payments and fund entries will appear here." /> :
         <TableScroll minWidth={900}><table className="w-full text-left text-xs">
           <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Type', 'Direction', 'Reference', 'Description', 'Recorded balance'].map((head) => <th key={head} className="px-3 py-3">{head}</th>)}</tr></thead>
@@ -548,7 +577,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   // instruction detail, which is rendered further down.
   if (page === 'Payment Records' && !detail && !loadingDetail) {
     return <Panel title="Recorded Petty Cash payments">
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search request, requester or status" className="field mb-4 max-w-md bg-white" />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search request, requester or status" className="no-print field max-w-md bg-white" />
+        <ReportToolbar report={PETTY_CASH_PAYMENT_RECORDS_REPORT}
+          params={{ search, ...(statusFilter !== 'All' ? { status: statusFilter } : {}) }}
+          showDateFilter={false} />
+      </div>
       {error && <ErrorState message={error} />}
       {!filteredRows.length ? <EmptyState title="No payments recorded" description="Recorded payments awaiting or completed confirmation will appear here." /> :
         <TableScroll minWidth={950}><table className="w-full text-left text-xs">
@@ -802,13 +836,18 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       <Eye size={14} />{loadingFinanceEmergencyPayments ? 'Loading…' : 'View approved emergency payments'}
     </button>}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reference, Department or recipient" className="field max-w-md bg-white" />
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by status" className="field max-w-xs bg-white">
-          <option value="All">All statuses</option>
-          {[...new Set(rows.map((item) => item.status || item.instructionStatus || item.paymentStatus).filter(Boolean))]
-            .sort().map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
-        </select>
-        <button type="button" onClick={() => portalApi.reload()} className={secondaryButtonClass()}><RefreshCw size={14} /> Refresh</button>
+        <div className="no-print flex flex-wrap items-center gap-3">
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reference, Department or recipient" className="field max-w-md bg-white" />
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter by status" className="field max-w-xs bg-white">
+            <option value="All">All statuses</option>
+            {[...new Set(rows.map((item) => item.status || item.instructionStatus || item.paymentStatus).filter(Boolean))]
+              .sort().map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
+          </select>
+          <button type="button" onClick={() => portalApi.reload()} className={secondaryButtonClass()}><RefreshCw size={14} /> Refresh</button>
+        </div>
+        {isPettyInstructionQueue && <ReportToolbar report={PETTY_CASH_INSTRUCTIONS_REPORT}
+          params={{ search, ...(statusFilter !== 'All' ? { status: statusFilter } : {}) }}
+          showDateFilter={false} />}
       </div>
       {error && <ErrorState message={error} />}
       {!listRows.length ? <EmptyState title="No records found" description="Requests routed to your role will appear here." /> :
@@ -901,11 +940,13 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
     {error && <ErrorState message={error} />}
     {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-center text-xs font-semibold text-black">{notice}</p>}
-    {detailKind === 'petty' && <div className="flex flex-wrap justify-end gap-2">
+    {detailKind === 'petty' && <div className="no-print flex flex-wrap justify-end gap-2">
+      <PrintButton label="Print" />
       <DownloadButton type="pettyCashInstruction" id={detail.id} format="pdf" label="Download PDF" />
       <DownloadButton type="pettyCashInstruction" id={detail.id} format="xlsx" label="Download Excel" />
     </div>}
-    {['finance', 'hod-payment'].includes(detailKind) && <div className="flex flex-wrap justify-end gap-2">
+    {['finance', 'hod-payment'].includes(detailKind) && <div className="no-print flex flex-wrap justify-end gap-2">
+      <PrintButton label="Print" />
       <DownloadButton type="paymentRequest" id={detail.id} format="pdf" label="Download PDF" />
       <DownloadButton type="paymentRequest" id={detail.id} format="xlsx" label="Download Excel" />
     </div>}
@@ -932,7 +973,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         { label: 'Finance officer', value: detail.financeName },
         ...(detailKind === 'hod-requisition' ? [
           { label: 'Request Type', value: requestTypeLabel(detail.requestType) },
-          { label: 'Recommended destination', value: hodDestination || 'No classification' }
+          { label: 'Recommended destination', value: hodDestination || 'No classification' },
+          { label: 'Revision', value: Number(detail.revision) || 0 },
+          { label: 'Last revised', value: detail.lastEditedAt
+            ? `${detail.lastEditedByName || 'Requester'} · ${dateTimeLabel(detail.lastEditedAt)}`
+            : '—' }
         ] : [])
       ]} />
     </section>
@@ -1079,23 +1124,33 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       <dl className="grid gap-3 text-xs sm:grid-cols-2">
         <div><dt className="font-bold text-black">Request Type</dt><dd className="mt-1">{requestTypeLabel(detail.requestType)}</dd></div>
         <div><dt className="font-bold text-black">Recommended Destination</dt><dd className="mt-1 font-extrabold">{hodDestination || 'No classification'}</dd></div>
+        <div><dt className="font-bold text-black">Revision you are reviewing</dt><dd className="mt-1">{Number(detail.revision) || 0}</dd></div>
       </dl>
       <p className="border border-brand bg-white px-3 py-2 text-[11px] leading-5 text-black">
         {hodDestination
           ? `${requestTypeLabel(detail.requestType)} requests are routed automatically to ${hodDestination} after approval.`
           : 'This request has no Goods or Service classification. Ask the Supervisor to correct it before approval.'}
       </p>
+      {Number(detail.revision) > 0 && <p className="border border-brand bg-white px-3 py-2 text-[11px] leading-5 text-black">
+        This request was revised by the Supervisor (revision {Number(detail.revision)}). Your decision applies to this saved version; if it changes again, you must reopen it before deciding.
+      </p>}
       <label className="block text-xs font-bold">Decision note
         <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} className="field mt-1 w-full bg-white" maxLength={2000} />
       </label>
       <div className="flex flex-wrap gap-2">
         <button disabled={busy || !hodDestination} type="button"
-          onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Approve', reason }))}
+          onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, {
+            decision: 'Approve', reason, expectedRevision: detail.revision
+          }))}
           className={primaryButtonClass('disabled:opacity-40')}>
           Approve and send to {hodDestination || 'destination'}
         </button>
-        <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Reject', reason }))} className={secondaryButtonClass()}>Reject</button>
-        <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, { decision: 'Return', reason }))} className={secondaryButtonClass()}>Return for clarification</button>
+        <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, {
+          decision: 'Reject', reason, expectedRevision: detail.revision
+        }))} className={secondaryButtonClass()}>Reject</button>
+        <button disabled={busy || !reason.trim()} type="button" onClick={() => runAction('', () => portalApi.decideHodRequest(detail.id, {
+          decision: 'Return', reason, expectedRevision: detail.revision
+        }))} className={secondaryButtonClass()}>Return for clarification</button>
       </div>
     </section>}
 

@@ -32,6 +32,7 @@ const createdPricingRequestIds = [];
 const createdPricingResponseIds = [];
 const createdGmailMessageIds = [];
 const createdNotificationIds = [];
+const createdMessageIds = [];
 let createdLegacyRequestorRoleId = null;
 
 function tokenFor(user) {
@@ -253,6 +254,8 @@ before(async () => {
     requesterB: await createUser('QA Requester B', `qa.requester.b.${stamp}@example.org`, 'requestor', departments.b.id),
     requesterInactive: await createUser('QA Inactive Requester', `qa.requester.inactive.${stamp}@example.org`, 'requestor', departments.b.id, false),
     procurement: await createUser('QA Procurement', `qa.procurement.${stamp}@example.org`, 'procurement', null),
+    committeeA: await createUser('QA Committee A', `qa.committee.a.${stamp}@example.org`, 'committee', null),
+    committeeB: await createUser('QA Committee B', `qa.committee.b.${stamp}@example.org`, 'committee', null),
     stockkeeper: await createUser('QA Stock Keeper', `qa.stockkeeper.${stamp}@example.org`, 'storekeeper', departments.a.id),
     roleChange: await createUser('QA Role Change', `qa.role.change.${stamp}@example.org`, 'requestor', departments.a.id),
     legacy: await createUser('QA Legacy Role', `qa.legacy.${stamp}@example.org`, 'approver', departments.a.id)
@@ -303,6 +306,16 @@ after(async () => {
     const placeholders = createdStoreRequestIds.map(() => '?').join(',');
     await pool.execute(`DELETE FROM store_request_items WHERE store_request_id IN (${placeholders})`, createdStoreRequestIds);
     await pool.execute(`DELETE FROM store_requests WHERE id IN (${placeholders})`, createdStoreRequestIds);
+  }
+  if (createdMessageIds.length) {
+    const placeholders = createdMessageIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM message_attachments WHERE message_id IN (${placeholders})`, createdMessageIds);
+    await pool.execute(`DELETE FROM message_recipients WHERE message_id IN (${placeholders})`, createdMessageIds);
+    await pool.execute(
+      `DELETE FROM audit_logs WHERE entity_type = 'message' AND entity_id IN (${placeholders})`,
+      createdMessageIds.map(String)
+    );
+    await pool.execute(`DELETE FROM messages WHERE id IN (${placeholders})`, createdMessageIds);
   }
   if (createdUserIds.length) {
     await pool.execute(`DELETE FROM notifications WHERE user_id IN (${createdUserIds.map(() => '?').join(',')})`, createdUserIds);
@@ -1476,7 +1489,7 @@ test('submitting a requisition without a location is rejected', async () => {
   assert.match(missing.data.message, /location/i);
 });
 
-test('draft requests can be corrected in place without changing workflow history', async () => {
+test('draft and pending requests are corrected in place with revision history', async () => {
   const draft = await request('/portal/requester/requisitions', {
     method: 'POST', user: users.requesterA,
     body: {
@@ -1518,6 +1531,7 @@ test('draft requests can be corrected in place without changing workflow history
   assert.equal(patch.response.status, 200, patch.data.message);
   assert.equal(patch.data.reference, draft.data.reference);
   assert.equal(patch.data.status, 'Draft');
+  assert.equal(patch.data.revision, 1);
   assert.equal(patch.data.requisition.title, 'QA draft after edit');
   assert.equal(patch.data.requisition.location, 'New store');
   assert.equal(patch.data.requisition.items.length, 2);
@@ -1527,7 +1541,9 @@ test('draft requests can be corrected in place without changing workflow history
   assert.equal(kept.remarks, 'updated remark');
   const added = patch.data.requisition.items.find((item) => item.itemName === 'Added item');
   assert.ok(added?.id, 'a new item should be inserted');
-  assert.equal(patch.data.requisition.activity.length, originalActivityCount);
+  assert.equal(patch.data.requisition.activity.length, originalActivityCount + 1);
+  assert.equal(patch.data.requisition.activity[0].action, 'requisition_edited');
+  assert.equal(patch.data.requisition.activity[0].details.revision, 1);
 
   const pruned = await request(`/portal/requester/requisitions/${id}`, {
     method: 'PATCH', user: users.requesterA,
@@ -1541,13 +1557,15 @@ test('draft requests can be corrected in place without changing workflow history
     }
   });
   assert.equal(pruned.response.status, 200, pruned.data.message);
+  assert.equal(pruned.data.revision, 2);
   assert.deepEqual(pruned.data.requisition.items.map((item) => Number(item.id)), [Number(added.id)]);
-  assert.equal(pruned.data.requisition.activity.length, originalActivityCount);
+  assert.equal(pruned.data.requisition.activity.length, originalActivityCount + 2);
 
   const wrongOwner = await request(`/portal/requester/requisitions/${id}`, {
     method: 'PATCH', user: users.requesterB, body: { items: [{ itemName: 'Hijack', quantity: 1, estimatedUnitCost: 1 }] }
   });
-  assert.equal(wrongOwner.response.status, 404);
+  assert.equal(wrongOwner.response.status, 403);
+  assert.match(wrongOwner.data.message, /Only the requester who created this request may edit it/);
 
   const submitted = await request(`/portal/requester/requisitions/${id}/submit`, {
     method: 'POST', user: users.requesterA, body: {}
@@ -1557,10 +1575,12 @@ test('draft requests can be corrected in place without changing workflow history
 
   const afterSubmit = await request(`/portal/requester/requisitions/${id}`, {
     method: 'PATCH', user: users.requesterA,
-    body: { items: [{ itemName: 'Too late', quantity: 1, estimatedUnitCost: 1 }] }
+    body: { items: [{ itemName: 'Corrected while pending', quantity: 1, estimatedUnitCost: 1 }] }
   });
-  assert.equal(afterSubmit.response.status, 409);
-  assert.match(afterSubmit.data.message, /draft/i);
+  assert.equal(afterSubmit.response.status, 200, afterSubmit.data.message);
+  assert.equal(afterSubmit.data.status, 'Pending Supervisor Approval');
+  assert.equal(afterSubmit.data.revision, 3);
+  assert.equal(afterSubmit.data.requisition.items[0].itemName, 'Corrected while pending');
 });
 
 test('supervisor approval requires an explicit Procurement forwarding decision', async () => {
@@ -1712,13 +1732,14 @@ test('exports are scoped by portal role and require authentication', async () =>
   const anonymous = await request('/exports/available');
   assert.equal(anonymous.response.status, 401);
 
-  for (const format of ['pdf', 'xlsx', 'csv']) {
+  for (const format of ['pdf', 'xlsx']) {
     const report = await binaryRequest(`/exports/requisitions/${format}`, admin);
     assert.equal(report.response.status, 200, `${format} report`);
     assert.match(report.response.headers.get('content-disposition') || '', /attachment; filename=/);
     if (format === 'pdf') assert.equal(report.buffer.subarray(0, 5).toString(), '%PDF-');
     if (format === 'xlsx') assert.equal(report.buffer.subarray(0, 2).toString(), 'PK');
   }
+  assert.equal((await request('/exports/requisitions/csv', { user: admin })).response.status, 400);
 });
 
 test('bin card exports isolate the selected item and keep transactions in date order', async () => {
@@ -1727,24 +1748,20 @@ test('bin card exports isolate the selected item and keep transactions in date o
   const movementA = await createMovementInDepartment(itemA.id, departments.a.id, 'BCA');
   const movementB = await createMovementInDepartment(itemB.id, departments.a.id, 'BCB');
 
-  const report = await binaryRequest(`/exports/stockkeeperBinCard/csv?itemId=${itemA.id}`, admin);
+  const report = await request(`/exports/stockkeeperBinCard/rows?itemId=${itemA.id}`, { user: admin });
   assert.equal(report.response.status, 200);
-  const csv = report.buffer.toString('utf8');
-  assert.match(csv, new RegExp(movementA.reference));
-  assert.doesNotMatch(csv, new RegExp(movementB.reference));
-  assert.equal((csv.match(/"Opening balance","Opening balance"/g) || []).length, 1, csv);
-  assert.match(csv, /"Item code","Item","Unit","Reference"/);
-  assert.doesNotMatch(csv, /sortOrder/);
+  const rows = JSON.stringify(report.data.rows);
+  assert.ok(rows.includes(movementA.reference));
+  assert.ok(!rows.includes(movementB.reference));
+  assert.equal(report.data.rows.filter((row) => row.Reference === 'Opening balance').length, 1);
+  assert.ok(Object.keys(report.data.rows[0]).includes('Item code'));
+  assert.ok(!rows.includes('sortOrder'));
 });
 
-test('admin report downloads use genuine file formats with UTF-8 CSV', async () => {
-  const csv = await binaryRequest('/exports/inventory/csv', admin);
-  assert.equal(csv.response.status, 200);
-  assert.equal(csv.buffer[0], 0xef);
-  assert.equal(csv.buffer[1], 0xbb);
-  assert.equal(csv.buffer[2], 0xbf);
-  assert.match(csv.buffer.toString('utf8'), /\r\n/);
-
+test('admin report downloads use genuine PDF and Excel formats with authorized print rows', async () => {
+  const rows = await request('/exports/inventory/rows', { user: admin });
+  assert.equal(rows.response.status, 200);
+  assert.ok(Array.isArray(rows.data.rows));
   const xlsx = await binaryRequest('/exports/inventory/xlsx', admin);
   assert.equal(xlsx.response.status, 200);
   assert.equal(xlsx.buffer.subarray(0, 2).toString(), 'PK');
@@ -1752,6 +1769,7 @@ test('admin report downloads use genuine file formats with UTF-8 CSV', async () 
   const pdf = await binaryRequest('/exports/inventory/pdf', admin);
   assert.equal(pdf.response.status, 200);
   assert.equal(pdf.buffer.subarray(0, 5).toString(), '%PDF-');
+  assert.equal((await request('/exports/inventory/rows', { user: users.requesterA })).response.status, 403);
 });
 
 test('portal requisition exports only return rows the user can see', async () => {
@@ -1768,16 +1786,14 @@ test('portal requisition exports only return rows the user can see', async () =>
     ['requester B', users.requesterB, rowB.reference, rowA.reference],
     ['supervisor B', users.supervisorB, rowB.reference, rowA.reference]
   ]) {
-    const result = await binaryRequest('/exports/portalRequisitions/csv', user);
+    const result = await request('/exports/portalRequisitions/rows', { user });
     assert.equal(result.response.status, 200, label);
-    assert.match(result.response.headers.get('content-type') || '', /text\/csv/);
-    assert.match(result.response.headers.get('content-disposition') || '', /attachment; filename=/);
-    const text = result.buffer.toString('utf8');
+    const text = JSON.stringify(result.data.rows);
     assert.ok(text.includes(included), `${label} should see ${included}`);
     assert.ok(!text.includes(excluded), `${label} should not see ${excluded}`);
   }
 
-  const invalid = await request('/exports/portalRequisitions/csv?from=2026-02-01&to=2026-01-01', { user: users.requesterA });
+  const invalid = await request('/exports/portalRequisitions/rows?from=2026-02-01&to=2026-01-01', { user: users.requesterA });
   assert.equal(invalid.response.status, 400);
 });
 
@@ -1797,12 +1813,13 @@ test('portal exports apply the same search and status filters as the list', asyn
   assert.equal(list.response.status, 200);
   assert.ok(list.data.requisitions.some((item) => item.reference === row.reference), 'list should match an item description');
 
-  const searchedCsv = await binaryRequest(`/exports/portalRequisitions/csv?search=${search}`, users.requesterA);
-  assert.equal(searchedCsv.response.status, 200);
-  assert.ok(searchedCsv.buffer.toString('utf8').includes(row.reference), 'export should match the same item description');
+  const searchedRows = await request(`/exports/portalRequisitions/rows?search=${search}`, { user: users.requesterA });
+  assert.equal(searchedRows.response.status, 200);
+  assert.ok(JSON.stringify(searchedRows.data.rows).includes(row.reference), 'print data should match the same item description');
 
-  const missingCsv = await binaryRequest(`/exports/portalRequisitions/csv?search=${encodeURIComponent('ZZ-NO-SUCH-ITEM')}`, users.requesterA);
-  assert.ok(!missingCsv.buffer.toString('utf8').includes(row.reference), 'export should exclude non-matching records');
+  const noMatches = await request(`/exports/portalRequisitions/rows?search=${encodeURIComponent('ZZ-NO-SUCH-ITEM')}`, { user: users.requesterA });
+  assert.equal(noMatches.response.status, 200);
+  assert.deepEqual(noMatches.data.rows, []);
 
   const decided = await request(`/portal/supervisor/requisitions/${created.data.id}/decision`, {
     method: 'POST', user: users.supervisorA, body: { decision: 'Approve', reason: '' }
@@ -1812,18 +1829,17 @@ test('portal exports apply the same search and status filters as the list', asyn
   const group = encodeURIComponent('Approved by Supervisor,Forwarded to Procurement');
   const groupedList = await request(`/portal/requester/requisitions?status=${group}&limit=100`, { user: users.requesterA });
   assert.ok(groupedList.data.requisitions.some((item) => item.reference === row.reference));
-  const groupedCsv = await binaryRequest(`/exports/portalRequisitions/csv?status=${group}`, users.requesterA);
-  assert.equal(groupedCsv.response.status, 200);
-  assert.ok(groupedCsv.buffer.toString('utf8').includes(row.reference), 'export should support comma-separated statuses');
+  const groupedRows = await request(`/exports/portalRequisitions/rows?status=${group}`, { user: users.requesterA });
+  assert.equal(groupedRows.response.status, 200);
+  assert.ok(JSON.stringify(groupedRows.data.rows).includes(row.reference), 'print data should support comma-separated statuses');
 
-  const aliasCsv = await binaryRequest('/exports/portalRequisitions/csv?status=approved', users.requesterA);
-  assert.ok(aliasCsv.buffer.toString('utf8').includes(row.reference), 'export should normalize status aliases');
+  const aliasRows = await request('/exports/portalRequisitions/rows?status=approved', { user: users.requesterA });
+  assert.ok(JSON.stringify(aliasRows.data.rows).includes(row.reference), 'print data should normalize status aliases');
 });
 
 test('record exports are role-scoped and render the requested formats', async () => {
   const created = await submitRequest(users.requesterA, 'EXPORT-RECORD');
   assert.equal(created.response.status, 201);
-  const [[row]] = await pool.execute('SELECT reference FROM requisitions WHERE id = ?', [created.data.id]);
   const path = `/exports/record/requisition/${created.data.id}`;
 
   const forbiddenRequester = await binaryRequest(`${path}/pdf`, users.requesterB);
@@ -1838,9 +1854,7 @@ test('record exports are role-scoped and render the requested formats', async ()
   assert.equal(xlsx.response.status, 200);
   assert.equal(xlsx.buffer.subarray(0, 2).toString(), 'PK');
   const csv = await binaryRequest(`${path}/csv`, users.supervisorA);
-  assert.equal(csv.response.status, 200);
-  assert.ok(csv.buffer.toString('utf8').includes(row.reference));
-  assert.match(csv.response.headers.get('content-disposition') || '', new RegExp(row.reference.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(csv.response.status, 400);
 });
 
 test('supervisor decision filters and activity include status transitions', async () => {
@@ -1969,9 +1983,9 @@ test('received requests support real statistics, search, filters, sorting, pagin
   assert.equal(grouped.response.status, 200, grouped.data.message);
   assert.ok(grouped.data.requisitions.length > 0);
   assert.ok(grouped.data.requisitions.every((row) => row.status === 'Under Procurement Review'));
-  const groupedExport = await binaryRequest('/exports/receivedRequests/csv?statusGroup=underReview', users.procurement);
+  const groupedExport = await request('/exports/receivedRequests/rows?statusGroup=underReview', { user: users.procurement });
   assert.equal(groupedExport.response.status, 200);
-  assert.ok(!groupedExport.buffer.toString('utf8').includes('Forwarded to Procurement'));
+  assert.ok(!JSON.stringify(groupedExport.data.rows).includes('Forwarded to Procurement'));
 
   const fresh = await submitRequest(users.requesterA, 'FILTER', {
     attachments: [{ fileName: 'filter-evidence.txt', mimeType: 'text/plain', data: Buffer.from('filter evidence').toString('base64') }]
@@ -2012,12 +2026,12 @@ test('received requests support real statistics, search, filters, sorting, pagin
   assert.equal(inlinePreview.status, 200);
   assert.match(inlinePreview.headers.get('content-disposition') || '', /inline/);
 
-  const exportCsv = await binaryRequest(`/exports/receivedRequests/csv?reference=${encodeURIComponent(reference)}`, users.procurement);
-  assert.equal(exportCsv.response.status, 200);
-  assert.ok(exportCsv.buffer.toString('utf8').includes(reference));
-  const exportNone = await binaryRequest('/exports/receivedRequests/csv?reference=NO-SUCH-REFERENCE', users.procurement);
+  const exportRows = await request(`/exports/receivedRequests/rows?reference=${encodeURIComponent(reference)}`, { user: users.procurement });
+  assert.equal(exportRows.response.status, 200);
+  assert.ok(JSON.stringify(exportRows.data.rows).includes(reference));
+  const exportNone = await request('/exports/receivedRequests/rows?reference=NO-SUCH-REFERENCE', { user: users.procurement });
   assert.equal(exportNone.response.status, 200);
-  assert.ok(!exportNone.buffer.toString('utf8').includes(reference));
+  assert.deepEqual(exportNone.data.rows, []);
 
   const badSort = await request('/procurement/received-requests?sort=id;DROP TABLE requisitions&direction=desc', { user: users.procurement });
   assert.equal(badSort.response.status, 200, badSort.data.message);
@@ -2066,6 +2080,34 @@ test('messages and announcements stay inside the assigned Department', async () 
   assert.ok(requesterConversations.data.announcements.some((row) => row.body === 'Department meeting on Friday.'));
   const otherConversations = await request('/portal/messages/conversations', { user: users.requesterB });
   assert.ok(!otherConversations.data.announcements.some((row) => row.body === 'Department meeting on Friday.'));
+});
+
+test('Committee members can message other Committee members and Procurement privately', async () => {
+  const contacts = await request('/messages/conversations', { user: users.committeeA });
+  assert.equal(contacts.response.status, 200, contacts.data.message);
+  assert.ok(contacts.data.conversations.some((row) => Number(row.id) === users.committeeB.id));
+  assert.ok(contacts.data.conversations.some((row) => Number(row.id) === users.procurement.id));
+  assert.ok(!contacts.data.conversations.some((row) => Number(row.id) === admin.id));
+  assert.ok(!contacts.data.conversations.some((row) => Number(row.id) === users.requesterA.id));
+
+  const sent = await request('/messages', {
+    method: 'POST',
+    user: users.committeeA,
+    body: { recipientId: users.committeeB.id, body: 'Committee member messaging test.' }
+  });
+  assert.equal(sent.response.status, 201, sent.data.message);
+  createdMessageIds.push(sent.data.id);
+
+  const recipientInbox = await request('/messages/conversations', { user: users.committeeB });
+  assert.equal(recipientInbox.response.status, 200, recipientInbox.data.message);
+  assert.ok(recipientInbox.data.conversations.some((row) => Number(row.id) === users.committeeA.id));
+
+  const forbidden = await request('/messages', {
+    method: 'POST',
+    user: users.committeeA,
+    body: { recipientId: users.requesterA.id, body: 'This contact is outside the Committee messaging scope.' }
+  });
+  assert.equal(forbidden.response.status, 403);
 });
 
 test('sidebar badge counts are real, per-user, role scoped, and clear on read', async () => {
@@ -2338,7 +2380,14 @@ test('sidebar badges follow real send, stepwise read, reappear, refresh, and ind
   assert.equal(recipientRows.find((row) => row.user_id === secondRecipient.id)?.is_read, 0);
 });
 
-test('supervisor stock view is read-only and scoped to the assigned Department', async () => {
+test('supervisor stock view and exports use the assigned Department family', async () => {
+  const child = await request('/admin/departments', {
+    method: 'POST', user: admin,
+    body: { name: `QA Stock Child ${Date.now()}`, parentId: departments.a.id }
+  });
+  assert.equal(child.response.status, 201, child.data.message);
+  createdDepartmentIds.push(Number(child.data.id));
+
   const [inserted] = await pool.execute(
     `INSERT INTO items (department_id, sku, name, category, unit, quantity, reorder_level, unit_cost)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2346,10 +2395,38 @@ test('supervisor stock view is read-only and scoped to the assigned Department',
   );
   const itemId = Number(inserted.insertId);
   createdItemIds.push(itemId);
+  const childSku = `QA-STOCK-CHILD-${Date.now()}`;
+  const [childItem] = await pool.execute(
+    `INSERT INTO items (department_id, sku, name, category, unit, quantity, reorder_level, unit_cost)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [child.data.id, childSku, 'QA child department stock item', 'Test supplies', 'unit', 40, 10, 12.5]
+  );
+  createdItemIds.push(Number(childItem.insertId));
+  const outsideSku = `QA-STOCK-OUTSIDE-${Date.now()}`;
+  const [outsideItem] = await pool.execute(
+    `INSERT INTO items (department_id, sku, name, category, unit, quantity, reorder_level, unit_cost)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [departments.b.id, outsideSku, 'QA outside department stock item', 'Test supplies', 'unit', 40, 10, 12.5]
+  );
+  createdItemIds.push(Number(outsideItem.insertId));
 
   const stockA = await request('/portal/supervisor/stock', { user: users.supervisorA });
   assert.equal(stockA.response.status, 200, stockA.data.message);
   assert.ok(stockA.data.items.some((row) => row.id === itemId && row.stockStatus === 'Low Stock'));
+  assert.ok(stockA.data.items.some((row) => Number(row.id) === Number(childItem.insertId)));
+  assert.ok(!stockA.data.items.some((row) => Number(row.id) === Number(outsideItem.insertId)));
+
+  const exportedStock = await request('/exports/supervisorStock/rows?dateField=updated&status=Available', {
+    user: users.supervisorA
+  });
+  assert.equal(exportedStock.response.status, 200, exportedStock.data.message);
+  assert.ok(exportedStock.data.rows.some((row) => row.SKU === childSku));
+  assert.ok(!exportedStock.data.rows.some((row) => row.SKU === outsideSku));
+
+  const readModule = await request('/notifications/read-module', {
+    method: 'PATCH', user: users.supervisorA, body: { page: 'Stock Overview' }
+  });
+  assert.equal(readModule.response.status, 200, readModule.data.message);
 
   const stockB = await request('/portal/supervisor/stock', { user: users.supervisorB });
   assert.equal(stockB.response.status, 200);

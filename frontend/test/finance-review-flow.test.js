@@ -76,8 +76,9 @@ test('Finance detail hides the decision and instruction dates and offers PDF and
   assert.doesNotMatch(workspace, /label: 'Finance decision date'|label: 'Instruction received'/);
   assert.match(workspace, /<DownloadButton type="paymentRequest" id=\{detail\.id\} format="pdf"/);
   assert.match(workspace, /<DownloadButton type="paymentRequest" id=\{detail\.id\} format="xlsx"/);
-  assert.match(workspace, /<DownloadButton exportKey="financePayments" format="pdf"/);
-  assert.match(workspace, /<DownloadButton exportKey="financePayments" format="xlsx"/);
+  assert.match(workspace, /<PrintButton label="Print" \/>/);
+  assert.match(workspace, /exportKey: 'financePayments'/);
+  assert.match(workspace, /<ReportToolbar report=\{report\} showDateFilter=\{false\} \/>/);
   // Finance has no All Documents page any more.
   assert.match(workspace, /page === 'All Documents' && portal !== 'finance'/);
   assert.doesNotMatch(workspace, /Supplier invoice amount/);

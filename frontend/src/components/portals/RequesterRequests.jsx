@@ -13,9 +13,10 @@ import { validateDateRange } from '../../utils/dates.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { requestTypeLabel } from '../../utils/requestType.js';
 import {
-  APPROVED_STATUS_FILTER, isDraft, isInformationRequired, isReturnedByHod, normalizeStatus, statusLabel
+  isDraft, isInformationRequired, isReturnedByHod, normalizeStatus, statusLabel
 } from '../../utils/status.js';
 import { rolesForUser } from '../../utils/access.js';
+import { canEditRequisition, isHodApproved } from '../../utils/requisitionEdit.js';
 
 const REPORT = {
   exportKey: 'portalRequisitions',
@@ -30,28 +31,10 @@ const REPORT = {
   ]
 };
 
-// Values remain the exact statuses stored by the backend; labels are the
-// familiar wording used across the Requester Portal.
 const REQUESTER_STATUS_OPTIONS = [
-  { value: 'Draft', label: 'Draft' },
-  { value: 'Submitted', label: 'Submitted' },
-  { value: 'Pending Supervisor Review', label: 'Pending Supervisor review' },
-  { value: 'Information Required', label: 'Information required' },
-  { value: 'Approved by Supervisor', label: 'Legacy Supervisor approval' },
-  { value: 'Rejected by Supervisor', label: 'Legacy Supervisor rejection' },
-  { value: 'Forwarded to Head of Department', label: 'Forwarded to Head of Department' },
   { value: 'Pending HOD Review', label: 'Pending HOD review' },
-  { value: 'Returned by HOD for Clarification', label: 'Returned by HOD for clarification' },
-  { value: 'HOD Approved - Sent to Procurement', label: 'HOD approved · Procurement' },
-  { value: 'HOD Approved - Sent to Finance', label: 'HOD approved · Finance' },
-  { value: 'HOD Rejected', label: 'Rejected by HOD' },
-  { value: 'Forwarded to Procurement', label: 'Forwarded to Procurement' },
-  { value: 'Under Procurement Review', label: 'Under Procurement Review' },
-  { value: 'Procurement Approved', label: 'Procurement approved' },
-  { value: 'Procurement Rejected', label: 'Procurement rejected' },
-  { value: 'Processing', label: 'Processing' },
-  { value: 'Completed', label: 'Completed' },
-  { value: 'Cancelled', label: 'Cancelled' }
+  { value: 'Payment in Progress', label: 'Payment in Progress' },
+  { value: 'Payment Completed', label: 'Payment Completed' }
 ];
 
 const HEADER_CLASS = 'px-3 py-3.5 text-left text-[10px] font-extrabold uppercase tracking-[.08em] text-black';
@@ -59,8 +42,7 @@ const CELL_CLASS = 'px-3 py-3.5 align-middle';
 
 function selectedStatusLabel(value) {
   if (!value) return 'All statuses';
-  if (value === APPROVED_STATUS_FILTER) return 'Approved by HOD or legacy forwarded';
-  return REQUESTER_STATUS_OPTIONS.find((option) => option.value === value)?.label || statusLabel(value);
+  return REQUESTER_STATUS_OPTIONS.find((option) => option.value === value)?.label || value;
 }
 
 function supervisorActionLabel(request) {
@@ -99,9 +81,10 @@ export default function RequesterRequests({
   const pageName = history ? 'My Request History' : 'My Procurement Requests';
   const departmentName = summary?.department?.name || user?.department || 'No Department assigned';
   const requesterName = user?.name || 'Requester';
+  const requestedStatus = normalizeStatus(query.status);
   const [filters, setFilters] = useState({
     search: query.search || '',
-    status: normalizeStatus(query.status) || '',
+    status: REQUESTER_STATUS_OPTIONS.some((option) => option.value === requestedStatus) ? requestedStatus : '',
     preset: '',
     from: query.from || '',
     to: query.to || '',
@@ -248,23 +231,48 @@ export default function RequesterRequests({
 
   const requisitions = result?.requisitions || [];
   const pagination = result?.pagination;
-  const statusOptions = [...REQUESTER_STATUS_OPTIONS];
-  if (filters.status === APPROVED_STATUS_FILTER) {
-    statusOptions.push({ value: APPROVED_STATUS_FILTER, label: 'Approved or forwarded' });
-  } else if (filters.status && !statusOptions.some((option) => option.value === filters.status)) {
-    statusOptions.push({ value: filters.status, label: selectedStatusLabel(filters.status) });
-  }
   const hasFilters = Boolean(filters.search || filters.status || filters.from || filters.to || filters.preset);
   const appliedFilters = filterSummary(filters, rangeError);
 
   return <>
+    <ReportToolbar
+      report={REPORT}
+      dateFilter={filters}
+      onDateFilterChange={updateDateFilter}
+      params={listParams}
+      onPrint={handlePrint}
+      printing={printing}
+      printLabel="Print My purchase requisitions"
+      printDates={`Generated ${dateTimeLabel(generatedAt)}`}
+      renderPrintTable={false}
+      dateFilterFromToOnly
+      dateFilterContent={<>
+        <label className="block min-w-0">
+          <span className="block text-[10px] font-bold uppercase leading-4 tracking-[.08em] text-black">Status</span>
+          <select value={filters.status}
+            onChange={(event) => updateFilter('status', normalizeStatus(event.target.value))}
+            className="field mt-0">
+            <option value="">All statuses</option>
+            {REQUESTER_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
+        <div className="flex items-end gap-2">
+          {!history && <button type="button" onClick={() => navigate('Create Purchase Request')} className={primaryButtonClass('min-h-10')}>
+            <FilePlus2 size={15} aria-hidden="true" />New Request
+          </button>
+          }
+          {hasFilters && <button type="button" onClick={clearFilters}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-brand bg-white px-3 text-[11px] font-bold text-black">
+            <X size={12} aria-hidden="true" />Clear filters
+          </button>}
+        </div>
+      </>}
+    />
+
     <section className="print-only requester-print-register" aria-label="Print-ready purchase requisition register">
       <div className="print-register-meta">
-        <div><strong>System</strong><span>Hope Haven Procurement Management System</span></div>
-        <div><strong>Report</strong><span>{REPORT.title}</span></div>
         <div><strong>Requester</strong><span>{requesterName}</span></div>
         <div><strong>Department</strong><span>{departmentName}</span></div>
-        <div><strong>Generated</strong><span>{dateTimeLabel(generatedAt)}</span></div>
         <div><strong>Applied filters</strong><span>{appliedFilters}</span></div>
       </div>
       <table className="print-register-table">
@@ -285,43 +293,9 @@ export default function RequesterRequests({
         </tbody>
       </table>
       <p className="print-register-note">
-        {printRows.length.toLocaleString('en-US')} matching record(s) · {appliedFilters} · Your Supervisor reviews and routes requests; the Head of Department approves or rejects purchasing and payment requests.
+        {printRows.length.toLocaleString('en-US')} matching record(s) · Your Supervisor reviews and routes requests; the Head of Department approves or rejects purchasing and payment requests.
       </p>
     </section>
-
-    <ReportToolbar
-      report={REPORT}
-      dateFilter={filters}
-      onDateFilterChange={updateDateFilter}
-      params={listParams}
-      onPrint={handlePrint}
-      printing={printing}
-      printLabel="Print My purchase requisitions"
-      printDates={`Generated ${dateTimeLabel(generatedAt)}`}
-      renderPrintTable={false}
-      dateFilterFromToOnly
-      dateFilterContent={<>
-        <label className="block min-w-0">
-          <span className="block text-[10px] font-bold uppercase leading-4 tracking-[.08em] text-black">Status</span>
-          <select value={filters.status}
-            onChange={(event) => updateFilter('status', normalizeStatus(event.target.value))}
-            className="field mt-0">
-            <option value="">All statuses</option>
-            {statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
-        </label>
-        <div className="flex items-end gap-2">
-          {!history && <button type="button" onClick={() => navigate('Create Purchase Request')} className={primaryButtonClass('min-h-10')}>
-            <FilePlus2 size={15} aria-hidden="true" />New Request
-          </button>
-          }
-          {hasFilters && <button type="button" onClick={clearFilters}
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-brand bg-white px-3 text-[11px] font-bold text-black">
-            <X size={12} aria-hidden="true" />Clear filters
-          </button>}
-        </div>
-      </>}
-    />
 
     <PageCard
       className="no-print"
@@ -390,6 +364,9 @@ export default function RequesterRequests({
                           <span className={`inline-flex max-w-full items-start gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[10px] font-bold leading-4 ${requesterStatusClass(request.status)}`}>
                             <span className="min-w-0 break-words">{statusLabel(request.status)}</span>
                           </span>
+                          {(Number(request.revision) > 0 || isHodApproved(request)) && <span className="text-[10px] font-normal text-black">
+                            Revision {Number(request.revision) || 0}{isHodApproved(request) ? ' · locked' : ''}
+                          </span>}
                         </span>
                       </td>
                       <td className={CELL_CLASS}>
@@ -400,10 +377,10 @@ export default function RequesterRequests({
                       <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white`}>
                         <span className="inline-flex max-w-full items-center gap-1">
                           <ViewButton onClick={() => openRequest(request.id)} title={`View ${displayReference}`} />
-                          {!history && request.status === 'Draft' && <button
+                          {!history && canEditRequisition(request, user) && <button
                             type="button"
-                            title={`Edit ${displayReference}`}
-                            aria-label={`Edit ${displayReference}`}
+                            title={`${isDraft(request.status) ? 'Edit' : 'Correct'} ${displayReference}`}
+                            aria-label={`${isDraft(request.status) ? 'Edit' : 'Correct'} ${displayReference}`}
                             onClick={() => navigate('Create Purchase Request', { request: request.id })}
                             className="grid h-7 w-7 place-items-center rounded-lg border border-brand bg-white text-black"
                           >
@@ -451,7 +428,7 @@ export default function RequesterRequests({
       user={user}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Messages', { userId, request })}
-      onEdit={!history && detail.status === 'Draft'
+      onEdit={!history && canEditRequisition(detail, user)
         ? () => navigate('Create Purchase Request', { request: detail.id })
         : undefined}
       onChanged={async () => { await loadDetail(); await load(); }}

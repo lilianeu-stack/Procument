@@ -160,7 +160,7 @@ The assigned Supervisor reviews each request but cannot approve or reject it. A 
 
 The Storekeeper portal has `Dashboard`, `List of Requesters`, `Notification`, `Display before delivery`, `Stock In`, `Bin Card`, and `Profile`. Procurement's official purchase-order send action captures the expected date, delivery location/store, item categories, remarks, and assigned Stock Keeper. It queues each line and sends a detailed notification to that assigned user. Acknowledging a delivery is not a stock transaction; rejection requires a reason and notifies Procurement. The accepted delivery then appears in `Stock In`, where the Stock Keeper records actual received and damaged quantities. Only the confirmed physical receipt updates inventory, the Bin Card, and receipt history. New catalogue items are created at physical receipt, not acknowledgement.
 
-`Stock In` also supports manual multi-item receipts with a source, date, and line remarks. Manual and Procurement receipts are saved transactionally as goods-receipt records and inventory movements, with idempotency protection against duplicate submissions. Stock-in history can be filtered by date, item, category, location, and receipt method, and exported to Excel or CSV. Procurement's separate Good Received Note (GRN) documents supplier paperwork only; a GRN does not change stock.
+`Stock In` also supports manual multi-item receipts with a source, date, and line remarks. Manual and Procurement receipts are saved transactionally as goods-receipt records and inventory movements, with idempotency protection against duplicate submissions. Stock-in history can be filtered by date, item, category, location, and receipt method, and printed or exported to PDF and Excel. Procurement's separate Good Received Note (GRN) documents supplier paperwork only; a GRN does not change stock.
 
 The Goods receipts workspace shows suppliers as soon as their purchase orders are sent. Selecting a supplier displays its registered contact, telephone, email, address, and sent purchase orders. Each order must first be **Allow**ed or **Denie**d: a denied order is removed from the workspace, while an allowed order unlocks **Create GRN**. That action opens a Good Received Note form matching the official layout (`Receiving Department`, `Tel. No.`, `Supplied by`, `Quantity`, `Unit`, `Description item received`, `Comment`, `Received by`, `Verified by`, and `Date`) prefilled from the sent purchase order. Upload a signature photo under both **Received by:** and **Verified by:**; the images are required, normalised to compact WebP, stored with the GRN, and embedded in the generated PDF. Rejected lines are never included; pending and accepted lines can be documented. The GRN records supplier paperwork without changing stock, then emails the generated GRN PDF to the supplier's registered address. A failed or unconfigured email provider is reported in the form without rolling back the GRN. Stock updates happen separately through the Stock Keeper's confirmed physical receipt.
 
@@ -170,7 +170,7 @@ Each module uses its own lifecycle dates (submission, Supervisor decision, forwa
 
 List pages provide Today, Yesterday, This week, This month, This quarter, This year, and custom range presets. Date filters work alongside search, status, and module filters and are passed to both the list query and the report export. Invalid ranges and reversed business dates are rejected, and audit timestamps cannot be edited through the application.
 
-Printable views use the branded A4 layout with logo, title, reference, dates, approval details, hidden navigation/controls, clean page breaks, and page numbers. Downloads are generated server-side as PDF for official documents, Excel `.xlsx` for tabular/financial data, and CSV for simple datasets. Reports are scoped by role: Requesters export only their own requisitions, Supervisors only their Department, and Administrator-side datasets follow the existing role permissions. Every export is authenticated and written to the audit log.
+Printable views use the branded A4 layout with logo, title, reference, dates, approval details, hidden navigation/controls, clean page breaks, and page numbers. Downloads are generated server-side as PDF for official documents and Excel `.xlsx` for tabular/financial data. Reports are scoped by role: Requesters export only their own requisitions, Supervisors only their Department, and Administrator-side datasets follow the existing role permissions. Every export is authenticated and written to the audit log.
 
 ## API overview
 
@@ -222,7 +222,8 @@ All endpoints are prefixed with `/api`. Except for sign-in and `/health`, reques
 | `GET`, `POST` | `/admin/users`, `/admin/departments` | Admin |
 | `GET` | `/admin/audit-logs` | Admin |
 | `GET` | `/exports/available` | Signed in (role-scoped list) |
-| `GET` | `/exports/:key/:format` | Signed in (role-scoped report: `pdf`, `xlsx`, `csv`) |
+| `GET` | `/exports/:key/rows` | Signed in (role-scoped, filtered rows for printing; empty results return `rows: []`) |
+| `GET` | `/exports/:key/:format` | Signed in (role-scoped report: `pdf`, `xlsx`) |
 | `GET` | `/exports/record/:type/:id/:format` | Signed in (record visibility checked) |
 
 The purchase order send endpoint returns `deliveryQueued: true` whenever the Storekeeper handoff is complete, including when email delivery itself fails.

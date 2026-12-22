@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileSpreadsheet, FileText } from 'lucide-react';
+import { FileSpreadsheet, FileText } from 'lucide-react';
 import { downloadRecord, downloadReport } from '../../utils/exports.js';
+import { exportActionClass } from './exportActionStyle.js';
 
-const ICONS = { pdf: FileText, xlsx: FileSpreadsheet, csv: Download };
-const FORMAT_LABELS = { pdf: 'PDF', xlsx: 'Excel', csv: 'CSV' };
+const ICONS = { pdf: FileText, xlsx: FileSpreadsheet };
+const FORMAT_LABELS = { pdf: 'Download PDF', xlsx: 'Download Excel' };
 
 export default function DownloadButton({
   exportKey, type, id, format = 'pdf', params = {}, reference = '',
   label, className = '', variant = 'secondary', tone = 'default', onSuccess, onError
 }) {
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(null);
   const timer = useRef(null);
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
@@ -22,10 +23,10 @@ export default function DownloadButton({
       const filename = type && id
         ? await downloadRecord({ type, id, format, params })
         : await downloadReport({ key: exportKey, format, params, reference });
-      setMessage(`Saved ${filename}`);
+      setMessage({ type: 'success', text: `Saved ${filename}` });
       onSuccess?.(filename);
     } catch (error) {
-      setMessage(error.message || 'The download could not be completed.');
+      setMessage({ type: 'error', text: error.message || 'The download could not be completed.' });
       onError?.(error);
     } finally {
       setBusy(false);
@@ -34,27 +35,23 @@ export default function DownloadButton({
     }
   }
 
-  const Icon = ICONS[format] || Download;
+  const Icon = ICONS[format] || FileText;
   const text = label || `Download ${FORMAT_LABELS[format] || format.toUpperCase()}`;
-  const classes = tone === 'toolbar'
-    ? 'h-10 rounded-xl border border-brand bg-white px-4 text-xs font-bold text-black shadow-dashboard transition duration-200 hover:border-accent-border hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus disabled:cursor-not-allowed disabled:opacity-50'
-    : `rounded-lg px-3.5 py-2 text-xs font-bold disabled:opacity-50 ${variant === 'primary'
-      ? 'bg-brand text-black hover:bg-brand border border-brand'
-      : 'border border-brand bg-white text-black hover:bg-white'}`;
-
   return <span className="relative inline-flex no-print">
     <button
       type="button"
       onClick={handleClick}
       disabled={busy}
-      className={`inline-flex items-center justify-center gap-1.5 ${classes} ${className}`}
+      className={`${exportActionClass} ${className}`}
     >
-      <Icon size={14} aria-hidden="true" />
-      {busy ? 'Preparing…' : text}
+      <Icon size={16} aria-hidden="true" />
+      {busy ? 'Preparing…' : FORMAT_LABELS[format] || text}
     </button>
     {message && <span
-      role="status"
-      className="absolute right-0 top-full z-30 mt-1 max-w-[260px] rounded-md border border-strong bg-white px-2 py-1 text-[10px] "
-    >{message}</span>}
+      role={message.type === 'error' ? 'alert' : 'status'}
+      className={`fixed left-1/2 top-5 z-[130] -translate-x-1/2 rounded-xl border px-5 py-3 text-center text-sm font-semibold shadow-lg ${
+        message.type === 'error' ? 'border-red-300 bg-red-100 text-black' : 'border-brand bg-hover text-black'
+      }`}
+    >{message.text}</span>}
   </span>;
 }

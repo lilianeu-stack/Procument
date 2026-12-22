@@ -146,6 +146,12 @@ CREATE TABLE IF NOT EXISTS requisitions (
   completed_at DATETIME NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  -- Revision increases on every Supervisor correction. The HOD decision must
+  -- match the revision that was opened, and approval sets edit_locked_at forever.
+  revision INT UNSIGNED NOT NULL DEFAULT 0,
+  last_edited_at DATETIME NULL,
+  last_edited_by INT UNSIGNED NULL,
+  edit_locked_at DATETIME NULL,
   CONSTRAINT fk_req_requester FOREIGN KEY (requester_id) REFERENCES users(id),
   CONSTRAINT fk_req_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
   CONSTRAINT fk_req_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
@@ -156,6 +162,7 @@ CREATE TABLE IF NOT EXISTS requisitions (
   CONSTRAINT fk_req_hod FOREIGN KEY (hod_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_req_finance_forwarded_by FOREIGN KEY (finance_forwarded_by) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_req_finance_reviewed_by FOREIGN KEY (finance_reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_req_last_edited_by FOREIGN KEY (last_edited_by) REFERENCES users(id) ON DELETE SET NULL,
   INDEX idx_req_requester_status (requester_id, status),
   INDEX idx_req_department_status (department_id, status),
   INDEX idx_req_hod_department_status (hod_id, department_id, status)

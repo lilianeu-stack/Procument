@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MapPin, RefreshCw } from 'lucide-react';
-import DownloadButton from '../ui/DownloadButton.jsx';
 import Modal from '../ui/Modal.jsx';
 import PageCard from '../ui/PageCard.jsx';
+import ReportToolbar from '../ui/ReportToolbar.jsx';
 import {
   EmptyState, ErrorState, FilterBar, FilterField, LoadingState,
   PortalBadge, SearchField, TableScroll, primaryButtonClass, secondaryButtonClass
@@ -10,6 +10,12 @@ import {
 import { dateTimeLabel } from '../../utils/format.js';
 
 const number = (value) => Number(value) || 0;
+const stockOverviewReport = {
+  exportKey: 'stockkeeperDepartmentStock',
+  title: 'Current stock by Department and location',
+  fields: [{ key: 'updated', label: 'Last updated' }],
+  defaultField: 'updated'
+};
 
 function statusTone(status) {
   if (status === 'Available') return 'emerald';
@@ -70,8 +76,7 @@ export default function StockKeeperStockOverview({ portalApi, initial = null }) 
 
   return <>
     <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
-      <DownloadButton exportKey="stockkeeperCurrentBalance" format="xlsx" params={filters} label="Excel" />
-      <DownloadButton exportKey="stockkeeperDepartmentStock" format="csv" params={filters} label="CSV" />
+      <ReportToolbar report={stockOverviewReport} params={filters} showDateFilter={false} />
       <button type="button" onClick={load} className={secondaryButtonClass()}><RefreshCw size={13} />Refresh</button>
     </div>
     <ErrorState message={error} onRetry={load} />

@@ -1,6 +1,6 @@
 import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
-import { MessageSquare } from 'lucide-react';
+import { MessageSquare, Pencil } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
@@ -13,6 +13,7 @@ import { dateLabel } from '../../utils/format.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { roleLabel } from '../../utils/access.js';
 import { REQUEST_STATUS_OPTIONS, normalizeStatus } from '../../utils/status.js';
+import { canEditRequisition, isHodApproved } from '../../utils/requisitionEdit.js';
 
 const REPORT = {
   exportKey: 'portalRequisitions',
@@ -165,10 +166,18 @@ export default function SupervisorRequests({ portalApi, query = {}, navigate, in
                   <td className="whitespace-nowrap px-4 py-3">
                     <div><StatusBadge value={request.status} /></div>
                     {request.supervisorDecision && <div className="mt-1 text-[10px] text-black">Decision: {request.supervisorDecision}</div>}
+                    {(Number(request.revision) > 0 || isHodApproved(request)) && <div className="mt-1 text-[10px] text-black">
+                      Revision {Number(request.revision) || 0}{isHodApproved(request) ? ' · locked' : ''}
+                    </div>}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     <div className="flex items-center gap-3">
                       <ViewButton onClick={() => openRequest(request.id)} />
+                      {canEditRequisition(request, user) && <button type="button"
+                        title={`Correct ${requisitionDisplayReference(request)}`}
+                        aria-label={`Correct ${requisitionDisplayReference(request)}`}
+                        onClick={() => navigate('Create Purchase Request', { request: request.id, back: PAGE })}
+                        className="text-black hover:text-black"><Pencil size={14} /></button>}
                       <button type="button" title="Message Requester"
                         onClick={() => navigate('Department Messages', { userId: request.requesterId, request: request.id })}
                         className="text-black hover:text-black"><MessageSquare size={14} /></button>
@@ -196,6 +205,9 @@ export default function SupervisorRequests({ portalApi, query = {}, navigate, in
       user={user}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Department Messages', { userId, request })}
+      onEdit={canEditRequisition(detail, user)
+        ? () => navigate('Create Purchase Request', { request: detail.id, back: PAGE })
+        : undefined}
       onChanged={async () => { await loadDetail(); await load(); }}
     />}
   </>;

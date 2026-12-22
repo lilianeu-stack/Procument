@@ -14,7 +14,7 @@ test('requester form opens as a popup instead of a full page', () => {
   assert.doesNotMatch(app, /portalContent = <CreatePurchaseRequest /);
 
   assert.match(modal, /<Modal title=\{title\} size="xl" onClose=\{close\}>/);
-  assert.match(modal, /const close = \(\) => navigate\('My Procurement Requests'\)/);
+  assert.match(modal, /const close = \(\) => navigate\(query\.back \|\| 'My Procurement Requests'\)/);
   assert.match(modal, /<CreatePurchaseRequest[\s\S]*inModal/);
 
   assert.match(form, /inModal = false/);

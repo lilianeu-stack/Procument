@@ -63,8 +63,11 @@ function MessageBubble({ message, userId, onOpen, opening = false, onDelete }) {
   </div>;
 }
 
-export default function PortalMessages({ portal, portalApi, query = {}, navigate, initial = null, userId = null }) {
+export default function PortalMessages({
+  portal, portalApi, query = {}, navigate, initial = null, userId = null, userRole = ''
+}) {
   const isSupervisor = portal === 'supervisor';
+  const isCommittee = userRole === 'committee';
   const inboxPage = isSupervisor ? 'Department Messages' : 'Messages';
   const [conversations, setConversations] = useState(initial?.conversations || []);
   const [loading, setLoading] = useState(!initial);
@@ -88,6 +91,15 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
   })), [files]);
   useEffect(() => () => { filePreviews.forEach((p) => { if (p.url) URL.revokeObjectURL(p.url); }); }, [filePreviews]);
   const [requestOptions, setRequestOptions] = useState([]);
+  const [announcementBody, setAnnouncementBody] = useState('');
+  const [announcementFiles, setAnnouncementFiles] = useState([]);
+  const [announcementBusy, setAnnouncementBusy] = useState(false);
+  const [announcementError, setAnnouncementError] = useState('');
+  const [showAnnouncementComposer, setShowAnnouncementComposer] = useState(false);
+  const [showReplyComposer, setShowReplyComposer] = useState(false);
+  const conversationDescription = isCommittee
+    ? `${conversations.length} Committee/Procurement contact${conversations.length === 1 ? '' : 's'}`
+    : `${conversations.length} ${isSupervisor ? 'Department' : 'Supervisor'} member${conversations.length === 1 ? '' : 's'}`;
 
   const loadInbox = useCallback(async () => {
     setLoading(true); setError('');
@@ -226,11 +238,29 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
   }
 
   return <>
+    <PageHeader
+      eyebrow={isCommittee ? 'Committee communication' : isSupervisor ? 'Department communication' : 'Your communication'}
+      title={isSupervisor ? 'Department messages' : 'Messages'}
+      description={isCommittee
+        ? 'Private conversations with active Procurement Committee members and Procurement staff.'
+        : isSupervisor
+          ? 'Private conversations with members of your Department, plus Department-wide announcements.'
+          : 'Your direct line to the assigned Department Supervisor, plus Department announcements.'}
+      actions={<div className="flex flex-wrap items-center gap-2">
+        {isSupervisor && <button type="button" onClick={() => setShowAnnouncementComposer(true)} className={primaryButtonClass()}>
+          <Megaphone size={14} />New announcement
+        </button>}
+        <button type="button" disabled={!selectedId} onClick={() => setShowReplyComposer(true)}
+          className={secondaryButtonClass('disabled:opacity-50')}>
+          <Send size={14} />New message
+        </button>
+      </div>}
+    />
 
     <ErrorState message={error} onRetry={loadInbox} />
 
     <div className="grid gap-5 lg:grid-cols-[340px_1fr]">
-      <PageCard title="Conversations" description={`${conversations.length} ${isSupervisor ? 'Department' : 'Supervisor'} member${conversations.length === 1 ? '' : 's'}`}>
+      <PageCard title="Conversations" description={conversationDescription}>
         {loading && !initial ? <LoadingState label="Loading conversations…" /> : conversations.length ?
           <div className="max-h-[560px] overflow-y-auto">
             {conversations.map((conversation) => <ConversationRow key={conversation.id} conversation={conversation}
@@ -238,7 +268,9 @@ export default function PortalMessages({ portal, portalApi, query = {}, navigate
           </div> :
           <EmptyState title="No contacts available" description={isSupervisor
             ? 'Active members of your Department will appear here.'
-            : 'Your assigned Department Supervisor will appear here.'} />}
+            : isCommittee
+              ? 'Active Committee accounts and Procurement staff will appear here. Directory-only contacts need an active user account for in-app messaging.'
+              : 'Your assigned Department Supervisor will appear here.'} />}
       </PageCard>
 
       <PageCard

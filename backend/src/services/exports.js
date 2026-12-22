@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import pool from '../config/db.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { withPortalIdentity } from '../utils/roles.js';
+import { departmentFamilyIds, placeholderList } from '../utils/department-family.js';
 import { hasApiPermission } from '../lib/route-permissions.js';
 import { getSettings } from './settings.js';
 import {
@@ -251,6 +252,13 @@ const EXPORT_DEFINITIONS = {
     scope: 'petty-cash-officer',
     dateFields: { received: 'i.forwarded_at', accepted: 'i.accepted_at', required: 'i.required_payment_date', created: 'i.created_at' },
     defaultField: 'received',
+    textFilters: [
+      { key: 'status', clause: 'i.status = ?', exact: true },
+      {
+        key: 'search',
+        clause: '(i.reference LIKE ? OR pr.reference LIKE ? OR pr.title LIKE ? OR i.recipient_name LIKE ? OR i.purpose LIKE ? OR d.name LIKE ? OR forwarder.name LIKE ?)'
+      }
+    ],
     sql: `
       SELECT i.reference AS Reference, pr.reference AS 'Payment request', COALESCE(pr.title, '—') AS Title,
         COALESCE(d.name, '—') AS Department, COALESCE(i.recipient_name, '—') AS Recipient,
@@ -274,6 +282,63 @@ const EXPORT_DEFINITIONS = {
       LEFT JOIN users forwarder ON forwarder.id = i.forwarded_by
       WHERE 1 = 1 {{dateFilter}}
       ORDER BY i.forwarded_at DESC`
+  },
+  pettyCashPaymentRecords: {
+    label: 'Petty Cash Payment Records',
+    role: ['petty_cash'],
+    scope: 'petty-cash-officer',
+    dateFields: { payment: 'p.payment_date', recorded: 'p.created_at' },
+    defaultField: 'payment',
+    textFilters: [
+      { key: 'status', clause: 'i.status = ?', exact: true },
+      {
+        key: 'search',
+        clause: '(pr.reference LIKE ? OR i.reference LIKE ? OR requester.name LIKE ? OR p.recipient_name LIKE ? OR d.name LIKE ? OR p.payment_method LIKE ? OR p.momo_identification_value LIKE ? OR p.payment_reference LIKE ? OR paidBy.name LIKE ? OR p.remarks LIKE ?)'
+      }
+    ],
+    summaryColumns: ['Amount'],
+    sql: `
+      SELECT p.payment_reference AS 'Payment reference', i.reference AS Instruction,
+        pr.reference AS 'Payment request', COALESCE(p.recipient_name, i.recipient_name, '—') AS Recipient,
+        COALESCE(requester.name, '—') AS 'Requested by', COALESCE(d.name, '—') AS Department,
+        p.payment_date AS 'Payment date',
+        COALESCE(p.payment_method, '—') AS 'Payment method',
+        CASE WHEN p.momo_identification_type IS NOT NULL
+          THEN CONCAT(p.momo_identification_type, ': ', p.momo_identification_value) ELSE '—' END AS 'MoMo identification',
+        p.amount AS Amount, COALESCE(p.purpose, '—') AS Purpose,
+        COALESCE(p.remarks, '—') AS Remarks, COALESCE(paidBy.name, '—') AS 'Paid by',
+        p.created_at AS 'Recorded at'
+      FROM petty_cash_payments p
+      JOIN petty_cash_instructions i ON i.id = p.instruction_id
+      LEFT JOIN payment_requests pr ON pr.id = COALESCE(p.payment_request_id, i.payment_request_id)
+      LEFT JOIN users requester ON requester.id = pr.requester_id
+      LEFT JOIN departments d ON d.id = i.department_id
+      LEFT JOIN users paidBy ON paidBy.id = p.paid_by
+      WHERE 1 = 1 {{dateFilter}}
+      ORDER BY p.payment_date DESC, p.id DESC`
+  },
+  pettyCashLedger: {
+    label: 'Petty Cash Ledger',
+    role: ['petty_cash'],
+    scope: 'petty-cash-ledger',
+    dateFields: { created: 'l.created_at' },
+    defaultField: 'created',
+    textFilters: [
+      {
+        key: 'search',
+        clause: '(l.reference LIKE ? OR i.reference LIKE ? OR p.payment_reference LIKE ? OR l.description LIKE ? OR l.entry_type LIKE ?)'
+      }
+    ],
+    summaryColumns: ['Amount'],
+    sql: `
+      SELECT l.created_at AS Date, l.entry_type AS Type, l.direction AS Direction,
+        l.amount AS Amount, COALESCE(l.reference, i.reference, p.payment_reference, '—') AS Reference,
+        COALESCE(l.description, '—') AS Description, 'Not tracked' AS 'Recorded balance'
+      FROM petty_cash_ledger l
+      LEFT JOIN petty_cash_instructions i ON i.id = l.instruction_id
+      LEFT JOIN petty_cash_payments p ON p.id = l.payment_id
+      WHERE 1 = 1 {{dateFilter}}
+      ORDER BY l.created_at DESC, l.id DESC`
   },
   pettyCashEmergencyRequests: {
     label: 'Petty Cash Emergency Requests',
@@ -784,19 +849,34 @@ const EXPORT_DEFINITIONS = {
     defaultField: 'updated',
     textFilters: [
       { key: 'itemId', clause: 'i.id = ?', exact: true },
-      { key: 'departmentId', clause: 'i.department_id = ?', exact: true },
-      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR d.name LIKE ?)' }
+      {
+        key: 'departmentId', clause: 'i.department_id = ?', exact: true,
+        unassignedValue: 'unassigned', unassignedClause: 'i.department_id IS NULL'
+      },
+      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ? OR i.storage_location LIKE ? OR d.name LIKE ?)' }
     ],
     sortable: { department: "COALESCE(d.name, '')", location: 'i.storage_location', item: 'i.name' },
     summaryColumns: ['Current balance', 'Minimum level'],
     sql: `
-      SELECT COALESCE(d.name, 'Unassigned') AS Department,
+      SELECT i.sku AS 'Code', i.name AS Item, i.category AS Category,
+        COALESCE(d.name, 'Unassigned') AS Department,
         COALESCE(NULLIF(i.storage_location, ''), 'General storage') AS 'Storage location',
-        i.sku AS 'Item code', i.name AS Item, COALESCE(i.unit, 'unit') AS Unit,
+        COALESCE(i.unit, 'unit') AS Unit,
+        i.quantity - COALESCE(stockIn.total, 0) + COALESCE(stockOut.total, 0) AS Opening,
+        COALESCE(stockIn.total, 0) AS 'Stock in', COALESCE(stockOut.total, 0) AS 'Stock out',
         i.quantity AS 'Current balance', i.reorder_level AS 'Minimum level',
-        CASE WHEN i.quantity = 0 THEN 'Out of stock'
-          WHEN i.quantity <= i.reorder_level THEN 'Low stock' ELSE 'Available' END AS Status
+        CASE WHEN i.quantity = 0 THEN 'Out of Stock'
+          WHEN i.quantity <= i.reorder_level THEN 'Low Stock' ELSE 'Available' END AS Status,
+        i.updated_at AS Updated
       FROM items i LEFT JOIN departments d ON d.id = i.department_id
+      LEFT JOIN (
+        SELECT item_id, SUM(quantity) AS total FROM inventory_movements
+        WHERE direction = 'In' GROUP BY item_id
+      ) stockIn ON stockIn.item_id = i.id
+      LEFT JOIN (
+        SELECT item_id, SUM(quantity) AS total FROM inventory_movements
+        WHERE direction = 'Out' GROUP BY item_id
+      ) stockOut ON stockOut.item_id = i.id
       WHERE 1 = 1 {{dateFilter}}
       ORDER BY COALESCE(d.name, 'Unassigned'), i.storage_location, i.name`
   },
@@ -1994,29 +2074,6 @@ export async function renderRecordXlsx(record) {
   return workbook.xlsx.writeBuffer();
 }
 
-export function renderRecordCsv(record) {
-  const lines = [
-    `"${BRAND.organization}"`,
-    `"${BRAND.title}"`,
-    `"${record.label}","${record.reference}"`,
-    '"Field","Value"',
-    ...record.meta.map((entry) => `"${entry.label}","${String(entry.value).replace(/"/g, '""')}"`)
-  ];
-  if (record.items.length) {
-    const columns = Object.keys(record.items[0]);
-    lines.push('', columns.map((column) => `"${column}"`).join(','));
-    for (const item of record.items) lines.push(columns.map((column) => `"${String(displayValue(item[column])).replace(/"/g, '""')}"`).join(','));
-  }
-  if (record.payments.length) {
-    const columns = Object.keys(record.payments[0]);
-    lines.push('', columns.map((column) => `"${column}"`).join(','));
-    for (const payment of record.payments) {
-      lines.push(columns.map((column) => `"${String(displayValue(payment[column])).replace(/"/g, '""')}"`).join(','));
-    }
-  }
-  return Buffer.from(`\uFEFF${lines.join('\r\n')}\r\n`, 'utf8');
-}
-
 function logoPath() {
   return LOGO_CANDIDATES.find((candidate) => {
     try { return fs.statSync(candidate).isFile(); } catch { return false; }
@@ -2318,6 +2375,8 @@ const EXPORT_PERMISSIONS = {
   invoices: [{ action: 'read', subject: 'Invoice', scope: 'all' }],
   financePayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
   pettyCashPayments: [{ action: 'read', subject: 'Payment', scope: 'all' }],
+  pettyCashPaymentRecords: [{ action: 'read', subject: 'Payment', scope: 'all' }],
+  pettyCashLedger: [{ action: 'read', subject: 'Payment', scope: 'all' }],
   pettyCashEmergencyRequests: [{ action: 'read', subject: 'EmergencyPayment', scope: 'all' }],
   storeRequests: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
   inventory: [{ action: 'read', subject: 'Inventory', scope: 'all' }],
@@ -2377,6 +2436,10 @@ async function reportScope(definition, query, user) {
     if (assignedRoles(user).has('admin')) return { clause: '', params: [] };
     return { clause: 'AND i.assigned_to = ?', params: [user.id] };
   }
+  if (definition.scope === 'petty-cash-ledger') {
+    if (assignedRoles(user).has('admin')) return { clause: '', params: [] };
+    return { clause: 'AND (l.instruction_id IS NULL OR i.assigned_to = ?)', params: [user.id] };
+  }
   if (definition.scope === 'petty-cash-emergency-requester') {
     return { clause: 'AND pr.requester_id = ?', params: [user.id] };
   }
@@ -2387,10 +2450,20 @@ async function reportScope(definition, query, user) {
     error.status = 403;
     throw error;
   }
+  if (definition.scope === 'supervisor-stock') {
+    const departmentIds = await departmentFamilyIds(pool, account.department_id);
+    if (!departmentIds.length) {
+      const error = new Error('Your assigned Department could not be resolved.');
+      error.status = 403;
+      throw error;
+    }
+    return {
+      clause: `AND (i.department_id IN (${placeholderList(departmentIds)}) OR i.department_id IS NULL)`,
+      params: departmentIds
+    };
+  }
   return {
-    clause: definition.scope === 'supervisor-stock'
-      ? 'AND (i.department_id = ? OR i.department_id IS NULL)'
-      : 'AND u.department_id = ?',
+    clause: 'AND u.department_id = ?',
     params: [account.department_id]
   };
 }
@@ -2420,6 +2493,10 @@ function textFilterClause(definition, query, params) {
   for (const filter of definition.textFilters || []) {
     const raw = String(query[filter.key] || '').trim().slice(0, 120);
     if (!raw) continue;
+    if (filter.unassignedValue === raw && filter.unassignedClause) {
+      clauses.push(filter.unassignedClause);
+      continue;
+    }
     clauses.push(filter.clause);
     const value = filter.exact ? raw : `%${raw}%`;
     const placeholders = (filter.clause.match(/\?/g) || []).length;
@@ -2782,20 +2859,4 @@ export async function renderXlsx(report, reference = '') {
   };
   sheet.headerFooter.oddFooter = '&CPage &P of &N';
   return workbook.xlsx.writeBuffer();
-}
-
-export function renderCsv(report) {
-  const columns = report.rows.length ? Object.keys(report.rows[0]) : ['No records found'];
-  const escape = (value) => `"${displayValue(value).replace(/"/g, '""')}"`;
-  const lines = [
-    `"${BRAND.organization}"`,
-    `"${BRAND.title}"`,
-    `"${report.label}"`,
-    `"Applied filters: ${String(report.filters || 'None').replace(/"/g, '""')}"`,
-    `"Generated ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC"`,
-    ...(summaryLabel(report) ? [escape(`Totals: ${summaryLabel(report)}`)] : []),
-    columns.map(escape).join(','),
-    ...report.rows.map((row) => columns.map((column) => `"${exportFormatValue(row[column], column, report).replace(/"/g, '""')}"`).join(','))
-  ];
-  return Buffer.from(`\uFEFF${lines.join('\r\n')}\r\n`, 'utf8');
 }

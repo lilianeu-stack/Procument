@@ -52,13 +52,13 @@ test('Document Archive lists documents with search, filters and official actions
   for (const heading of ['Document Reference', 'Document Title', 'Document Type', 'Department', 'Created By', 'Creation Date', 'Status', 'Actions']) {
     assert.ok(page.includes(heading), `missing archive table column: ${heading}`);
   }
-  for (const action of ['Download PDF', 'Print']) {
+  for (const action of ['Download PDF', 'Download Excel', 'Print']) {
     assert.ok(page.includes(action), `missing archive action: ${action}`);
   }
   assert.doesNotMatch(page, /title="View Document"/);
   assert.doesNotMatch(page, /title="View Details"/);
   assert.match(page, /\/documents\/archive\/years/);
-  assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/documents/);
+  assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/days/);
   assert.match(page, /\/documents\/archive\/years\/\$\{selectedYear\}\/months\/\$\{selectedMonth\}\/days\/\$\{selectedDay\}\/documents/);
   assert.match(page, /filters\.category/);
   assert.match(page, /filters\.department/);
@@ -87,13 +87,23 @@ test('Finance can combine individual, day, month and year selections without dup
   assert.match(page, /Select All on This Page/);
 });
 
-test('opening a month lists its documents without an extra day-selection page', () => {
+test('opening a month shows document-bearing weeks, then days, before its documents', () => {
   const page = source('../src/components/portals/DocumentArchivePage.jsx');
-  assert.doesNotMatch(page, /function DayCard\(/);
-  assert.doesNotMatch(page, /function openDay\(day\)/);
+  assert.match(page, /function WeekCard\(/);
+  assert.match(page, /function DayCard\(/);
+  assert.match(page, /function groupDaysIntoWeeks\(days\)/);
+  assert.match(page, /function openWeek\(week\)/);
+  assert.match(page, /function openDay\(day\)/);
+  assert.match(page, /Week \{entry\.week\}/);
+  assert.match(page, /weekRangeLabel\(entry\)/);
+  assert.match(page, /dayName\(entry\.date\)/);
+  assert.match(page, /ArchiveBreadcrumbs/);
+  assert.match(page, /setSelectedDay\(null\)/);
+  assert.doesNotMatch(page, /\/months\/\$\{selectedMonth\}\/weeks/);
   assert.match(page, /Documents in \{archivePeriod\}/);
   assert.match(page, /All months of \{selectedYear\}/);
-  assert.doesNotMatch(page, /No days available/);
+  assert.match(page, /No days available/);
+  assert.match(page, /No weeks available/);
   assert.match(page, /No months available/);
   assert.match(page, /Months appear only when documents exist/);
 });
@@ -135,7 +145,7 @@ test('Review opens the complete procurement file in workflow order', () => {
   assert.match(page, /<ClipboardCheck size=\{12\} \/>Review/);
   assert.match(page, /<ProcurementReviewDocument review=\{detail\.review\}/);
   assert.match(page, /\/documents\/archive\/documents\/\$\{row\.sourceKey\}\/\$\{row\.recordId\}\/review\/pdf/);
-  assert.match(page, /Download Review PDF/);
+  assert.match(page, /review \? downloadReview\(detail\.document\) : download\(detail\.document, 'pdf'\)/);
   assert.match(page, /\['document', 'Document'\], \['details', 'Details'\]/);
   assert.match(viewer, /\{review\.stages\.map\(\(stage, stageIndex\)/);
   assert.match(viewer, /\{stage\.title\}/);

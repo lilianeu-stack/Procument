@@ -160,11 +160,11 @@ export default function ReceivedRequests({
   return <>
     <PrintHeader title={report.title} reference="" dates={`Generated ${dateTimeLabel(generatedAt)}`} />
     <div className="no-print mb-4 flex flex-wrap items-center justify-end gap-2">
-      <PrintButton label={printing ? 'Preparing…' : 'Print Register'} tone="toolbar" disabled={printing} onClick={handlePrint} />
-      <DownloadButton exportKey={report.exportKey} format="pdf" params={listParams} label="PDF" tone="toolbar" />
-      <DownloadButton exportKey={report.exportKey} format="xlsx" params={listParams} label="Excel" tone="toolbar" />
-      <DownloadButton exportKey={report.exportKey} format="csv" params={listParams} label="CSV" tone="toolbar" />
+      <PrintButton label="Print" tone="toolbar" disabled={printing} onClick={handlePrint} />
+      <DownloadButton exportKey={report.exportKey} format="pdf" params={listParams} label="Download PDF" tone="toolbar" />
+      <DownloadButton exportKey={report.exportKey} format="xlsx" params={listParams} label="Download Excel" tone="toolbar" />
     </div>
+    {printing && <p role="status" className="no-print mb-3 text-right text-xs text-black">Preparing register…</p>}
 
     <section className="print-only" aria-label="Print-ready requests received register">
       <table className="w-full text-left text-[9pt]">
