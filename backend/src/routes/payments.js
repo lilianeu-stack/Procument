@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, notifyRoles, writeAudit } from '../lib/events.js';
+import { completeProcurementWorkflow } from '../lib/procurement-completion.js';
 import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -27,6 +28,13 @@ const DOCUMENT_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 ]);
 const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
+const PROCUREMENT_FINANCE_TRANSFER_SQL = `EXISTS (
+  SELECT 1 FROM payment_activity procurementTransfer
+   WHERE procurementTransfer.payment_request_id = pr.id
+     AND procurementTransfer.destination = 'Finance'
+     AND (procurementTransfer.action = 'sent_to_finance'
+       OR procurementTransfer.comments LIKE 'Sent to Finance from goods receipt for %')
+)`;
 
 // Attach the HHR/<department>/<MM>/<YY>/<0001> display reference of the
 // originating requisition. Stored PR-/PAY- references are left untouched.
@@ -187,7 +195,8 @@ async function activity(connection, requestId, instructionId, paymentId, user, a
 
 async function requestById(connection, requestId, lock = false) {
   const [rows] = await connection.execute(
-    `SELECT pr.id, pr.reference, pr.requisition_id AS requisitionId, pr.original_document_ref AS originalDocumentRef,
+    `SELECT pr.id, pr.reference, pr.requisition_id AS requisitionId,
+       pr.purchase_order_id AS purchaseOrderId, pr.original_document_ref AS originalDocumentRef,
        pr.department_id AS departmentId, pr.requester_id AS requesterId,
        pr.finance_reviewer_id AS financeReviewerId, pr.is_emergency AS isEmergency,
        pr.supervisor_id AS supervisorId,
@@ -208,6 +217,7 @@ async function requestById(connection, requestId, lock = false) {
        r.finance_notes AS financeNotes,
        r.justification, r.required_by AS requisitionRequiredBy, r.hod_destination AS hodDestination,
        r.finance_forwarded_at AS financeForwardedAt,
+       ${PROCUREMENT_FINANCE_TRANSFER_SQL} AS procurementFinanceForwarded,
        d.name AS department, requester.name AS requesterName, supervisor.name AS supervisorName,
        hod.name AS hodName, finance.name AS financeName, financeReviewer.name AS financeReviewerName,
        i.id AS instructionId,
@@ -327,9 +337,8 @@ async function assertFinanceRequest(connection, requestId, user, lock = false) {
   const row = await requestById(connection, requestId, lock);
   const isAssignedEmergency = row?.isEmergency &&
     Number(row.financeReviewerId) === Number(user?.id);
-  // Emergency requests are restricted to the assigned Finance approver; all
-  // other Finance requests retain the existing forwarding checks.
-  if (!row || (!row.financeForwardedAt && !isAssignedEmergency)) {
+  const isProcurementForwarded = Number(row?.procurementFinanceForwarded) === 1;
+  if (!row || (!row.financeForwardedAt && !isAssignedEmergency && !isProcurementForwarded)) {
     throw httpError(404, 'Finance payment request not found.');
   }
   return row;
@@ -608,6 +617,7 @@ router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, ne
           COALESCE(SUM(pr.status = 'Finance Rejected'), 0) AS rejected
          FROM payment_requests pr LEFT JOIN requisitions r ON r.id = pr.requisition_id
         WHERE r.finance_forwarded_at IS NOT NULL
+           OR ${PROCUREMENT_FINANCE_TRANSFER_SQL}
            OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?)`,
       [req.user.id]
     );
@@ -619,7 +629,8 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
   try {
     const status = text(req.query.status, 80);
     const search = text(req.query.search, 120);
-    const conditions = ['(r.finance_forwarded_at IS NOT NULL OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?))'];
+    const conditions = [`(r.finance_forwarded_at IS NOT NULL OR ${PROCUREMENT_FINANCE_TRANSFER_SQL}
+      OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?))`];
     const params = [req.user.id];
     if (status && status.toLowerCase() !== 'all') {
       const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
@@ -916,9 +927,10 @@ router.post('/finance/requests/:id/complete', allowRoles(...FINANCE_ROLES), asyn
       `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = NOW() WHERE id = ?`,
       [amountFromCents(amountCents), newStatus, requestId]
     );
-    if (row.requisitionId) {
-      await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [newStatus, row.requisitionId]);
-    }
+    await completeProcurementWorkflow(connection, {
+      requisitionId: row.requisitionId,
+      purchaseOrderId: row.purchaseOrderId
+    });
     const comments = `Bank transfer ${row.bankTransferNumber} via ${row.bankName}`;
     await activity(connection, requestId, null, null, req.user, 'Payment completed by bank transfer', comments, row.status, newStatus, 'Bank Transfer');
     await writeAudit(connection, req.user.id, 'payment_completed_bank_transfer', 'payment_request', requestId,

@@ -17,6 +17,7 @@ import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
 import PortalProfile from './components/portals/PortalProfile.jsx';
 import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
+import FinancePaymentDocumentsPage from './pages/FinancePaymentDocumentsPage.jsx';
 import DocumentArchivePage from './components/portals/DocumentArchivePage.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
 import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
@@ -48,7 +49,7 @@ import {
   ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
   defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
   resolvePageForUser, roleLabelForUser,
-  PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
+  PAYMENT_DOCUMENTS_PAGE, PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
@@ -216,6 +217,7 @@ export default function App() {
   const [route, setRoute] = useState(readRoute);
   const [data, setData] = useState(initialData);
   const [search, setSearch] = useState('');
+  const [headerRequestReference, setHeaderRequestReference] = useState({ requestId: '', reference: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
@@ -256,6 +258,15 @@ export default function App() {
     setSearch('');
     setMobileNav(false);
   }
+
+  const onRequestReferenceChange = useCallback((requestId, reference) => {
+    const normalizedId = String(requestId || '');
+    const normalizedReference = String(reference || '');
+    setHeaderRequestReference((current) =>
+      current.requestId === normalizedId && current.reference === normalizedReference
+        ? current
+        : { requestId: normalizedId, reference: normalizedReference });
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setRoute(readRoute());
@@ -1127,10 +1138,35 @@ export default function App() {
     : portal === 'finance' ? 'Finance Dashboard'
       : portal === 'hod' ? 'HOD Dashboard'
         : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
+  const isProcessingPage = activePage === PROCUREMENT_PROCESSING_PAGE;
+  const isReceivedRequestsPage = activePage === RECEIVED_REQUESTS_PAGE;
+  const headerRequestId = isReceivedRequestsPage
+    ? route.query?.view || route.query?.request || ''
+    : isProcessingPage ? route.query?.request || route.query?.view || '' : '';
+  const headerReference = headerRequestReference.requestId === String(headerRequestId)
+    ? headerRequestReference.reference : '';
+  const headerBreadcrumbs = isProcessingPage || isReceivedRequestsPage
+    ? [
+      { label: 'Dashboard', onClick: () => go('admin', 'Overview') },
+      {
+        label: 'Request received',
+        ...(isProcessingPage || (isReceivedRequestsPage && headerRequestId)
+          ? { onClick: () => go('admin', RECEIVED_REQUESTS_PAGE) } : {})
+      },
+      ...(headerRequestId ? [{
+        label: headerReference || 'Request details',
+        ...(isProcessingPage ? {
+          onClick: () => go('admin', RECEIVED_REQUESTS_PAGE, { view: headerRequestId })
+        } : {})
+      }] : []),
+      ...(isProcessingPage ? [{ label: 'Continue processing' }] : [])
+    ]
+    : null;
   const shellProps = {
     user: displayUser,
     portal: activePortal,
     page: activePage,
+    headerBreadcrumbs,
     hidePageHeading: (portal === 'supervisor' && (
       activePage === 'My Department'
       || activePage === 'Procurement Requests'
@@ -1195,6 +1231,7 @@ export default function App() {
           loading={loading}
           counts={sidebarCounts}
           onOpenNotification={openNotification}
+          onRequestReferenceChange={onRequestReferenceChange}
           navigate={(nextPage, nextQuery) => go('admin', nextPage, nextQuery)}
           dateFilter={activeFilter}
           onDateFilterChange={setDateFilter}
@@ -1266,6 +1303,8 @@ export default function App() {
       />;
     } else if (activePage === PROFILE_PAGE) {
       portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
+    } else if (portal === 'finance' && activePage === PAYMENT_DOCUMENTS_PAGE) {
+      portalContent = <FinancePaymentDocumentsPage />;
     } else if (portal === 'hod' && activePage === 'PO Approvals') {
       portalContent = <Suspense fallback={<div role="status" className="p-8 text-sm text-black">Loading purchase order approvals…</div>}>
         <PurchaseOrderApprovalsPage portalApi={portalApi} initial={extras.poApprovals} query={route.query || {}} user={displayUser} />

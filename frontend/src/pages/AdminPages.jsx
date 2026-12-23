@@ -1,11 +1,12 @@
 import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, Eye,
+  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, Eye,
   FileSpreadsheet, KeyRound, LoaderCircle, MoreHorizontal, Pencil, Plus, RefreshCw,
   Search, Trash2, Upload, Users, X
 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
+import Breadcrumbs from '../components/ui/Breadcrumbs.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel } from '../utils/format.js';
@@ -747,6 +748,7 @@ export function AccessControlPage({
 
   function startEditRole(role) {
     setEditingRoleSlug(role.slug);
+    setSelectedRoleSlug(role.slug);
     setError('');
     setRoleForm({
       name: role.name || '',
@@ -791,6 +793,33 @@ export function AccessControlPage({
       : isRoleUsers ? 'Search by name or email and open View to see the account details.'
         : isRoleDetails ? currentRole.description || 'Review the subjects and permissions granted by this role.'
           : 'Manage roles and the permissions assigned to each role. Assign roles to people from the Users page.';
+  function backToRoles() {
+    setRoleView('list');
+    setEditingRoleSlug(null);
+    setRoleForm({ name: '', description: '', permissionSlugs: [] });
+    setError('');
+  }
+  function openRoleDetails() {
+    setRoleView('details');
+    setError('');
+  }
+  const roleBreadcrumbItems = roleView === 'create'
+    ? [{ label: 'Roles & Permissions', onClick: backToRoles }, { label: 'Create Role' }]
+    : roleView === 'edit'
+      ? [
+        { label: 'Roles & Permissions', onClick: backToRoles },
+        { label: currentRole?.name || 'Role', onClick: openRoleDetails },
+        { label: 'Edit Role' }
+      ]
+      : isRoleUsers
+        ? [
+          { label: 'Roles & Permissions', onClick: backToRoles },
+          { label: currentRole.name, onClick: openRoleDetails },
+          { label: 'Users' }
+        ]
+        : isRoleDetails
+          ? [{ label: 'Roles & Permissions', onClick: backToRoles }, { label: currentRole.name }]
+          : [];
 
   async function viewRoleUser(person) {
     setError('');
@@ -802,6 +831,7 @@ export function AccessControlPage({
   }
 
   return <>
+    <Breadcrumbs items={roleBreadcrumbItems} className="mb-4" />
     <PageCard title={pageTitle} description={pageDescription} className="shadow-dashboard">
     <div className="space-y-5 p-5">
       {error && <ErrorMessage>{error}</ErrorMessage>}
@@ -850,8 +880,6 @@ export function AccessControlPage({
 
         {isRoleUsers && <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button type="button" onClick={() => { setRoleView('details'); setError(''); }}
-              className={secondaryActionClass}><ChevronLeft size={15} />Back to {currentRole.name}</button>
             <label className="relative block w-full max-w-md">
               <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
               <input value={roleUserSearch} onChange={(event) => setRoleUserSearch(event.target.value)}
@@ -882,12 +910,6 @@ export function AccessControlPage({
         </div>}
 
         {isRoleForm && <form onSubmit={saveRole} className="space-y-5">
-          <button type="button" onClick={() => {
-            setRoleView('list');
-            setEditingRoleSlug(null);
-            setRoleForm({ name: '', description: '', permissionSlugs: [] });
-            setError('');
-          }} className={`${secondaryActionClass} mb-1`}><ChevronLeft size={15} />Back to roles</button>
           <label className="block space-y-1.5 text-xs font-bold">Role Name
             <input required maxLength={100} value={roleForm.name}
               onChange={(event) => setRoleForm({ ...roleForm, name: event.target.value })}
@@ -928,8 +950,6 @@ export function AccessControlPage({
 
         {isRoleDetails && <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
-              className={secondaryActionClass}><ChevronLeft size={15} />Back to roles</button>
             <div className="flex gap-2">
               <button type="button" onClick={() => { setRoleUserSearch(''); setRoleView('users'); setError(''); }}
                 className={secondaryActionClass}><Users size={15} />Access users ({usersWithRole(currentRole.slug).length})</button>
@@ -1219,8 +1239,29 @@ export function UsersPage({
     } catch (exception) { notify(exception.message, 'error'); }
   }
 
+  const departmentBreadcrumbItems = selectedDepartment === null ? []
+    : isAllUsersView
+      ? [{ label: 'Users Management', onClick: resetView }, { label: 'All Users' }]
+      : isDepartmentView && !isSubdepartmentView && currentSubdepartments.length
+        ? [{ label: 'Users Management', onClick: resetView }, { label: `${parentOfSelected?.name || 'Department'} · Subdepartments` }]
+        : isDirectDepartmentUserView
+          ? isDirectLeafDepartmentUserView
+            ? [{ label: 'Users Management', onClick: resetView }, { label: activeDepartment?.name || 'Department' }]
+            : [
+              { label: 'Users Management', onClick: resetView },
+              { label: parentOfSelected?.name || 'Department', onClick: () => openDepartment(selectedDepartment) },
+              { label: 'Direct users' }
+            ]
+          : isSubdepartmentView
+            ? [
+              { label: 'Users Management', onClick: resetView },
+              { label: parentOfSelected?.name || 'Department', onClick: () => openDepartment(selectedDepartment) },
+              { label: activeDepartment?.name || 'Subdepartment' }
+            ]
+            : [];
+
   return <>
-    {null}
+    <Breadcrumbs items={departmentBreadcrumbItems} className="mb-4" />
 
     {selectedDepartment === null ? <PageCard
       title="Users Management"
@@ -1290,7 +1331,6 @@ export function UsersPage({
       title={`${parentOfSelected?.name || 'Department'} · Subdepartments`}
       description="Add users directly to this department or create subdepartments and manage users within them."
       action={<div className="flex flex-wrap gap-2">
-        <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>
         <button onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold"><Plus size={14} />Add user</button>
         <button onClick={() => { setCreatingSubdepartmentIn(parentOfSelected); setDialog('department'); }} className="flex items-center gap-1 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Plus size={14} />Add subdepartment</button>
       </div>}
@@ -1338,10 +1378,7 @@ export function UsersPage({
     </PageCard> : <section className="overflow-hidden rounded-xl border border-brand bg-white shadow-dashboard">
       <div className="flex flex-col gap-5 border-b border-subtle px-5 py-5 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          {isDirectDepartmentUserView ? <button onClick={isDirectLeafDepartmentUserView ? resetView : () => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />{isDirectLeafDepartmentUserView ? 'Back to Departments' : `Back to ${parentOfSelected?.name || 'subdepartments'}`}</button>
-            : isSubdepartmentView ? <button onClick={() => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to {parentOfSelected?.name || 'subdepartments'}</button>
-            : <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>}
-          <h2 className="mt-4 text-xl font-extrabold tracking-tight">{isAllUsersView ? 'All Users' : activeDepartment?.name || 'Subdepartment'}</h2>
+          <h2 className="text-xl font-extrabold tracking-tight">{isAllUsersView ? 'All Users' : activeDepartment?.name || 'Subdepartment'}</h2>
           {!isAllUsersView && activeDepartment?.description && <p className="mt-1 max-w-2xl text-xs text-black">{activeDepartment.description}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full bg-brand/10 px-3 py-1 font-bold text-black">{totalAccounts} total user(s)</span>

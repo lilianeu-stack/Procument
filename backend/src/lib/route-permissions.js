@@ -139,6 +139,13 @@ export function permissionsForApiRequest(method, requestPath) {
   }
   if (path === '/committee-recommendations') return [review('Quotation')];
   if (isPath(path, '/purchase-orders')) return [manage('PurchaseOrder')];
+  if (verb === 'GET' && path === '/goods-receipts/finance-packages') {
+    return [has('Payment')];
+  }
+  if (verb === 'GET'
+    && /^\/goods-receipts\/finance-package\/\d+(?:\/document\/[A-Za-z0-9_-]+|\/uploaded\/\d+)?$/.test(path)) {
+    return [has('Payment'), manage('GoodsReceipt'), manage('Inventory')];
+  }
   if (isPath(path, '/purchase-order-pricing')) {
     const readRequirement = verb === 'GET'
       ? [manage('PurchaseOrder'), review('Quotation')]

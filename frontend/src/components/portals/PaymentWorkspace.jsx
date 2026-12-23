@@ -2,6 +2,7 @@ import ViewButton from '../ui/ViewButton.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Copy, Download, Eye, MessageSquare, Plus, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
 import PrintButton from '../ui/PrintButton.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
@@ -73,11 +74,9 @@ function Panel({ title, children, action }) {
   </section>;
 }
 
-function Detail({ title, onBack, children }) {
+function Detail({ title, breadcrumbs, children }) {
   return <div className="space-y-5">
-    <button type="button" onClick={onBack} className="inline-flex items-center gap-2 text-sm font-bold text-black hover:underline">
-      <ArrowLeft size={16} /> Back to list
-    </button>
+    <Breadcrumbs items={breadcrumbs} />
     <Panel title={title}>{children}</Panel>
   </div>;
 }
@@ -900,10 +899,12 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   }
   if (!detail && !loadingDetail && ['Payment Requests', 'Requests from Supervisors', 'Instructions'].includes(page)) {
     if (portal === 'finance' && showFinanceEmergencyPayments) {
-      return <Panel title="Approved emergency payment requests" action={<button type="button"
-        onClick={toggleFinanceEmergencyPayments} className={secondaryButtonClass()}>
-        <ArrowLeft size={14} />Back to payment requests
-      </button>}>
+      return <div className="space-y-5">
+        <Breadcrumbs items={[
+          { label: 'Payment Requests', onClick: toggleFinanceEmergencyPayments },
+          { label: 'Approved emergency payment requests' }
+        ]} />
+        <Panel title="Approved emergency payment requests">
         {error && <ErrorState message={error} />}
         {loadingFinanceEmergencyPayments
           ? <LoadingState label="Loading completed emergency payments…" />
@@ -949,7 +950,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
             </section>
           </div>
         </Modal>}
-      </Panel>;
+        </Panel>
+      </div>;
     }
     return <>
     <Panel title={queueTitle} action={portal === 'finance' && <button type="button"
@@ -1057,9 +1059,13 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     || detail.paymentStatus === 'Partially Paid' || detail.status === 'Partially Paid';
   const hodRequestType = normalizeRequestType(detail.requestType);
   const hodDestination = destinationForRequestType(hodRequestType);
+  const returnToList = () => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); };
 
   return <>
-    <Detail title={heading} onBack={() => { setDetail(null); setDetailKind(''); setError(''); navigate(backPage); }}>
+    <Detail title={heading} breadcrumbs={[
+      { label: backPage, onClick: returnToList },
+      { label: heading }
+    ]}>
     {error && <ErrorState message={error} />}
     {notice && <p role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-center text-xs font-semibold text-black">{notice}</p>}
     {detailKind === 'petty' && <div className="no-print flex flex-wrap justify-end gap-2">

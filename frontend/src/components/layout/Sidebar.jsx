@@ -21,12 +21,13 @@ const groups = [
     { name: 'Messages', icon: MessageSquare },
     { name: 'Notifications', icon: Bell },
     { name: PURCHASE_ORDERS_PAGE, icon: ShoppingCart },
-    { name: 'Goods receipts', icon: ArrowDownToLine },
+    { name: 'Documents for payment', icon: FileText },
     { name: 'Suppliers', icon: Truck }
   ] },
   { section: 'INVENTORY', links: [
     { name: 'Stock overview', icon: Boxes },
     { name: 'Stock movements', icon: Activity },
+    { name: 'Goods receipts', icon: ArrowDownToLine },
     { name: 'Store requests', icon: ArrowDownToLine }
   ] },
   { section: 'ADMINISTRATION', links: [
@@ -58,6 +59,7 @@ const pageIcons = {
   'Inventory Reports': FileBarChart,
   'Finance Dashboard': LayoutDashboard,
   'Payment Requests': Wallet,
+  'Documents for payment': FileText,
   'All Documents': Archive,
   'HOD Dashboard': LayoutDashboard,
   'Petty Cash Dashboard': LayoutDashboard,

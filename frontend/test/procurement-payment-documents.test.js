@@ -43,7 +43,7 @@ test('the payment-document navigation opens the existing package manager for a s
   assert.match(pageContent, /page === 'Documents for payment'[\s\S]*<ProcurementPaymentDocumentsPage orders=\{data\.purchaseOrders\}/);
   assert.match(page, /Manage documents/);
   assert.match(page, /<SendToFinancePage/);
-  assert.match(page, /backLabel="Back to Documents for payment"/);
-  assert.match(financePage, /backLabel = 'Back to Goods receipts'/);
+  assert.match(page, /parentLabel="Documents for payment"/);
+  assert.match(financePage, /parentLabel = 'Goods receipts'/);
   assert.doesNotMatch(goodsReceiptsPage, /Send to Finance|openSendToFinance|SendToFinancePage/);
 });

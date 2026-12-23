@@ -44,6 +44,26 @@ test('assigned permissions filter pages and determine a safe default route', () 
   assert.equal(defaultPageForUser({ ...committee, permissions: [] }), PROFILE_PAGE);
 });
 
+test('Procurement can manage users only when granted Manage Users permission', () => {
+  const procurementManager = {
+    role: 'procurement',
+    roles: ['procurement'],
+    permissions: [{ action: 'manage', subject: 'Users' }]
+  };
+  assert.equal(canAccessPage(procurementManager, 'Users'), true);
+  assert.equal(portalForPage(procurementManager, 'Users', PORTALS.ADMIN), PORTALS.ADMIN);
+  const administration = roleNavigationGroupsForUser(procurementManager)
+    .find((group) => group.section === 'ADMINISTRATION');
+  assert.deepEqual(administration.links.map((link) => link.name), ['Users']);
+
+  for (const permission of [
+    { action: 'read', subject: 'Users' },
+    { action: 'manage', subject: 'Users', ownUserOnly: true }
+  ]) {
+    assert.equal(canAccessPage({ ...procurementManager, permissions: [permission] }, 'Users'), false);
+  }
+});
+
 test('Committee users with Payment approval permission get a Finance review workspace', () => {
   const committeeApprover = {
     role: 'committee',
@@ -245,7 +265,7 @@ test('Finance and Petty Cash multi-role navigation excludes every unassigned por
   });
   assert.deepEqual(groups.map(({ section }) => section), ['FINANCE WORKSPACE', 'PETTY CASH WORKSPACE']);
   assert.deepEqual(groups.map(({ links }) => links.map(({ name }) => name)), [
-    ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Profile', 'Reports'],
+    ['Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Messages', 'Notifications', 'Profile', 'Reports'],
     ['Petty Cash Dashboard', 'Instructions', 'Notifications', 'Profile', 'Reports']
   ]);
   assert.deepEqual(groups.map(({ portal }) => portal), ['finance', 'petty-cash']);
@@ -503,10 +523,10 @@ test('Finance, HOD and Petty Cash users have isolated payment workspaces', () =>
   assert.equal(canAccessPage('petty_cash', 'Payment Requests'), false);
 });
 
-test('Finance sidebar lists its workspace pages, Messages, Notifications, archive and Profile in order', () => {
+test('Finance sidebar lists payment documents with its workspace pages', () => {
   const finance = ROLE_NAVIGATION.finance[0];
   const menuItems = finance.links.map(({ name }) => name);
-  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
+  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
   assert.equal(finance.section, 'FINANCE WORKSPACE');
   const sidebar = readFileSync(new URL('../src/components/portals/FinanceSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);

@@ -37,6 +37,42 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.doesNotMatch(workflow, /Unit cost|Total amount/);
 });
 
+test('procurement request breadcrumbs stay in the top header across list and processing views', () => {
+  const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
+  const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
+  const breadcrumbs = source('../src/components/ui/Breadcrumbs.jsx');
+  const breadcrumbHook = source('../src/components/layout/useHeaderBreadcrumbs.js');
+  const app = source('../src/App.jsx');
+  const layout = source('../src/components/layout/AppLayout.jsx');
+  const portalLayout = source('../src/components/portals/PortalLayout.jsx');
+  const sharedHeader = source('../src/components/portals/SharedHeader.jsx');
+  const pageContent = source('../src/pages/PageContent.jsx');
+  const topbar = source('../src/components/layout/Topbar.jsx');
+
+  assert.match(breadcrumbs, /<nav aria-label="Breadcrumb"/);
+  assert.match(breadcrumbs, /if \(registry && !inHeader\) return null/);
+  assert.match(breadcrumbHook, /label: dashboardLabel/);
+  assert.match(breadcrumbHook, /onClick: \(\) => onNavigate\(dashboardPage\)/);
+  assert.match(layout, /HeaderBreadcrumbContext\.Provider/);
+  assert.match(portalLayout, /useHeaderBreadcrumbs/);
+  assert.match(sharedHeader, /<Breadcrumbs items=\{headerBreadcrumbs\} wrap=\{false\} inHeader/);
+  assert.match(app, /headerBreadcrumbs = isProcessingPage \|\| isReceivedRequestsPage/);
+  assert.match(app, /label: 'Dashboard', onClick: \(\) => go\('admin', 'Overview'\)/);
+  assert.match(app, /label: 'Request received'/);
+  assert.match(app, /onRequestReferenceChange=\{onRequestReferenceChange\}/);
+  assert.match(pageContent, /onReferenceChange=\{onRequestReferenceChange\}/);
+  assert.match(workflow, /onReferenceChange\(validRequestId \? requestId : '', request \? requisitionDisplayReference\(request\) : ''\)/);
+  assert.match(documentView, /onReferenceChange\(id, request \? requisitionDisplayReference\(request\) : ''\)/);
+  assert.match(topbar, /<Breadcrumbs items=\{headerBreadcrumbs\} wrap=\{false\} inHeader/);
+  assert.match(workflow, /navigate\(RECEIVED_REQUESTS_PAGE,/);
+  assert.match(workflow, /navigate\(RECEIVED_REQUESTS_PAGE, validRequestId \? \{ view: requestId \} : \{\}\)/);
+  assert.match(breadcrumbs, /aria-current=\{index === items\.length - 1 \? 'page' : undefined\}/);
+  assert.match(app, /label: 'Continue processing'/);
+  assert.doesNotMatch(documentView, /<Breadcrumbs/);
+  assert.doesNotMatch(workflow, /Back to request document|Back to Received Requests/);
+  assert.doesNotMatch(workflow, /<Breadcrumbs/);
+});
+
 test('Purchase orders lists every order in one table with status tabs instead of recommendation cards', () => {
   const app = source('../src/App.jsx');
   const pageContent = source('../src/pages/PageContent.jsx');
@@ -133,6 +169,21 @@ test('create purchase order uses supplier-entered quotation lines without a fina
 
   assert.ok(purchaseOrders.includes('onLoadQuotes={onLoadQuotes}'));
   assert.ok(pageContent.includes('onLoadQuotes={actions.onLoadQuotes}'));
+});
+
+test('optional PO supporting documents can be reviewed, removed and emailed to the supplier', () => {
+  const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
+  const createRoute = source('../../backend/src/routes/workflows.js');
+  const emailRoute = source('../../backend/src/routes/purchase-order-pricing.js');
+
+  assert.match(purchaseOrders, /Supplier attachments.*optional/);
+  assert.match(purchaseOrders, /filesToAttachments\(selectedAttachments\)/);
+  assert.match(purchaseOrders, /onClick=\{\(\) => reviewAttachment\(file\)\}/);
+  assert.match(purchaseOrders, /Remove/);
+  assert.match(createRoute, /parsePurchaseOrderAttachments\(req\.body\.attachments\)/);
+  assert.match(createRoute, /INSERT INTO purchase_order_attachments/);
+  assert.match(emailRoute, /FROM purchase_order_attachments/);
+  assert.match(emailRoute, /content: attachment\.fileData/);
 });
 
 test('purchase order supplier action emails the saved signed PO directly', () => {
@@ -828,7 +879,7 @@ test('procurement request details do not expose monetary values', () => {
   assert.match(documentView, /Quantity/);
 
   const occurrences = (label) => documentView.split(label).length - 1;
-  assert.equal(occurrences('Back to Received Requests'), 2, 'only the error and header links should remain');
+  assert.equal(occurrences('Back to Received Requests'), 0, 'page navigation is provided by breadcrumbs');
   assert.equal(occurrences('Continue Procurement Processing'), 1, 'only the header button should remain');
 });
 

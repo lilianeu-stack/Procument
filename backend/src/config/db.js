@@ -699,7 +699,7 @@ export async function applySchemaMigrations() {
     { table: 'petty_cash_instructions', column: 'status', values: PETTY_INSTRUCTION_STATUSES, required: "'Awaiting Payment Confirmation'", definition: `ENUM(${PETTY_INSTRUCTION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
     { table: 'requisitions', column: 'request_type', values: ['GOODS', 'SERVICE'], required: "'GOODS'", definition: "ENUM('GOODS','SERVICE') NULL" },
-    { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }
+    { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed', 'Completed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed','Completed') NOT NULL DEFAULT 'Sent'" }
   ];
   for (const update of enumUpdates) {
     const [rows] = await pool.query(
@@ -858,6 +858,19 @@ export async function applySchemaMigrations() {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT fk_req_attach_req FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE CASCADE,
       CONSTRAINT fk_req_attach_user FOREIGN KEY (uploader_id) REFERENCES users(id) ON DELETE SET NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS purchase_order_attachments (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      purchase_order_id INT UNSIGNED NOT NULL,
+      uploader_id INT UNSIGNED NULL,
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(150) NOT NULL,
+      file_size INT UNSIGNED NOT NULL,
+      file_data LONGBLOB NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_po_attachment_order FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+      CONSTRAINT fk_po_attachment_uploader FOREIGN KEY (uploader_id) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_po_attachment_order (purchase_order_id, id)
     )`,
     `CREATE TABLE IF NOT EXISTS requisition_activity (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

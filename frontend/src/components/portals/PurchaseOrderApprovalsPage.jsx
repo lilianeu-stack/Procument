@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import SignatureUpload from '../ui/SignatureUpload.jsx';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import PurchaseOrderDocument from '../documents/PurchaseOrderDocument.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { useSavedSignature } from '../../utils/savedSignature.js';
@@ -84,8 +85,10 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
     const order = detail.purchaseOrder || {};
     const open = detail.status === 'Pending';
     return <div className="space-y-5">
-      <button type="button" onClick={() => { setDetail(null); setNotice(''); setError(''); }}
-        className="inline-flex items-center gap-2 text-sm font-bold text-black hover:underline"><ArrowLeft size={16} /> Back to approvals</button>
+      <Breadcrumbs items={[
+        { label: 'Purchase order approvals', onClick: () => { setDetail(null); setNotice(''); setError(''); } },
+        { label: order.reference || detail.purchaseOrder?.reference || 'Purchase order' }
+      ]} />
       <section className="rounded-xl border border-brand bg-white">
         <header className="border-b border-subtle px-5 py-4">
           <h2 className="text-sm font-extrabold text-black">Purchase order {order.reference || detail.purchaseOrder?.reference || ''}</h2>

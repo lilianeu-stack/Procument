@@ -477,6 +477,10 @@ router.use((req, res, next) => {
     || req.method === 'POST'
       && /^\/payments\/finance\/requests\/\d+\/(decision|payment-method|forward)$/.test(req.path)
   );
+  const financePackageReadRoute = req.method === 'GET' && (
+    req.path === '/goods-receipts/finance-packages'
+    || /^\/goods-receipts\/finance-package\/\d+(?:\/document\/[A-Za-z0-9_-]+|\/uploaded\/\d+)?$/.test(req.path)
+  );
   // Auditor access is permission-driven across the Admin workspace. The
   // permission middleware has already authorized this request when set.
   if (roles.has('auditor') && req.permissionAuthorized) return next();
@@ -502,6 +506,7 @@ router.use((req, res, next) => {
     || (roles.has('finance') || roles.has('approver') || roles.has('petty_cash'))
       && req.path.startsWith('/payments/')
     || approvalFinanceRoute
+    || roles.has('finance') && financePackageReadRoute
     || (roles.has('supervisor') || roles.has('requestor'))
       && (req.path === '/portal/department' || req.path.startsWith('/portal/department/')
         || req.path === '/portal/requisitions' || req.path.startsWith('/portal/requisitions/')

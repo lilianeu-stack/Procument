@@ -15,6 +15,10 @@ import { toDateInputValue } from '../utils/dates.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import { canAccessPermission, rolesForUser } from '../utils/access.js';
 import {
+  ATTACHMENT_ACCEPT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS,
+  filesToAttachments, formatFileSize, validateFiles
+} from '../utils/attachments.js';
+import {
   PURCHASE_ORDER_TYPES, calculatePurchaseTotals,
   configuredVatRate, formatRwf
 } from '../utils/purchaseCalculations.js';
@@ -38,6 +42,7 @@ const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center g
 const rowPrimaryActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-reference px-2.5 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 
 const TODAY = toDateInputValue();
+const MAX_PO_ATTACHMENT_TOTAL_BYTES = 7 * 1024 * 1024;
 
 function normalizeDetail(response) {
   return response?.purchaseOrder || response?.order || response || {};
@@ -280,6 +285,8 @@ export function OrderForm({
   });
   const [lines, setLines] = useState(initialSupplierLines);
   const [error, setError] = useState('');
+  const [selectedAttachments, setSelectedAttachments] = useState([]);
+  const [attachmentError, setAttachmentError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const selectedRfq = selectableRfqs.find((rfq) => rfq.__key === form.selection);
@@ -337,7 +344,37 @@ export function OrderForm({
     return () => { active = false; };
   }, [selectedKey, initialKey, initialItemsKey, recommendations, onLoadQuotes]);
 
-  function formPayload() {
+  function addAttachments(event) {
+    const chosen = Array.from(event.currentTarget.files || []);
+    event.currentTarget.value = '';
+    if (!chosen.length) return;
+    const result = validateFiles(chosen, selectedAttachments.length);
+    if (!result.files.length) {
+      setAttachmentError(result.error);
+      return;
+    }
+    const next = [...selectedAttachments, ...result.files];
+    if (next.reduce((total, file) => total + file.size, 0) > MAX_PO_ATTACHMENT_TOTAL_BYTES) {
+      setAttachmentError('Supporting documents must total no more than 7 MB.');
+      return;
+    }
+    setSelectedAttachments(next);
+    setAttachmentError(result.error);
+  }
+
+  function reviewAttachment(file) {
+    const url = URL.createObjectURL(file);
+    const preview = window.open(url, '_blank');
+    if (!preview) {
+      URL.revokeObjectURL(url);
+      setAttachmentError('Allow pop-ups to review the selected document.');
+      return;
+    }
+    preview.opener = null;
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  async function formPayload() {
     // The backend derives lines, VAT and totals from the quotation. When the
     // entry came from Procurement's recommendation, send that supplier so the
     // backend awards the matching quotation before saving the PO.
@@ -345,7 +382,8 @@ export function OrderForm({
       rfqId: Number(selectedRfq?.id),
       ...(selectedRfq?.__supplierId ? { supplierId: Number(selectedRfq.__supplierId) } : {}),
       deliveryDate: form.deliveryDate,
-      type: form.type
+      type: form.type,
+      attachments: await filesToAttachments(selectedAttachments)
     };
   }
 
@@ -364,6 +402,7 @@ export function OrderForm({
     setBusy(true);
     try {
       if (!onSendIntent) throw new Error('Sending the official purchase order is not available.');
+      const payload = await formPayload();
       await onSendIntent({
         id: null,
         reference: 'New purchase order',
@@ -371,7 +410,7 @@ export function OrderForm({
         type: form.type,
         total: calculatePurchaseTotals(lines, configuredVatRate()).total,
         deliveryDate: form.deliveryDate,
-        __createPayload: formPayload()
+        __createPayload: payload
       });
     } catch (exception) {
       setError(exception.message || 'The Purchase Order could not be saved.');
@@ -425,6 +464,38 @@ export function OrderForm({
         </dl>
         <p className="mt-2 text-[10px] text-black">Registered details come from the awarded or Procurement-recommended supplier quotation and are printed on the official purchase order.</p>
       </section>
+
+        <section className="space-y-3 rounded-lg border border-brand bg-white p-4">
+          <div>
+            <h3 className="text-xs font-extrabold uppercase tracking-wide text-black">Supplier attachments <span className="font-semibold normal-case">(optional)</span></h3>
+            <p className="mt-1 text-[10px] text-black">Selected supporting documents will be emailed to the Supplier with the approved Purchase Order. You can review or remove them before saving.</p>
+          </div>
+          <label className="block text-xs font-bold">Add documents
+            <input type="file" multiple accept={ATTACHMENT_ACCEPT} onChange={addAttachments}
+              className="field mt-1 w-full bg-white" />
+          </label>
+          <p className="text-[10px] text-black/70">Up to {MAX_ATTACHMENTS} files, {formatFileSize(MAX_ATTACHMENT_BYTES)} each and 7 MB total.</p>
+          {selectedAttachments.length > 0
+            ? <ul className="space-y-2" aria-label="Selected supplier attachments">
+              {selectedAttachments.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-subtle px-3 py-2">
+                <span className="min-w-0">
+                  <span className="block break-all text-xs font-semibold">{file.name}</span>
+                  <span className="text-[10px] text-black">{formatFileSize(file.size)}</span>
+                </span>
+                <span className="flex gap-2">
+                  <button type="button" disabled={busy} onClick={() => reviewAttachment(file)}
+                    className="rounded-lg border border-brand px-3 py-1.5 text-[10px] font-bold">Review</button>
+                  <button type="button" disabled={busy} onClick={() => {
+                    setSelectedAttachments((current) => current.filter((_, selectedIndex) => selectedIndex !== index));
+                    setAttachmentError('');
+                  }} className="rounded-lg border border-brand px-3 py-1.5 text-[10px] font-bold">Remove</button>
+                </span>
+              </li>)}
+            </ul>
+            : <p className="text-xs text-black">No supporting documents selected.</p>}
+          {attachmentError && <p role="alert" className="text-xs font-semibold text-danger">{attachmentError}</p>}
+        </section>
 
       <p className="text-[10px] text-black">The Prepared by line of the official purchase order carries the signature saved on your Profile page.</p>
 

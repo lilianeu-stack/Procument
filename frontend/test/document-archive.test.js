@@ -97,11 +97,13 @@ test('opening a month shows document-bearing weeks, then days, before its docume
   assert.match(page, /Week \{entry\.week\}/);
   assert.match(page, /weekRangeLabel\(entry\)/);
   assert.match(page, /dayName\(entry\.date\)/);
-  assert.match(page, /ArchiveBreadcrumbs/);
+  assert.match(page, /<Breadcrumbs items=/);
+  assert.match(page, /yearBreadcrumb/);
+  assert.match(page, /monthBreadcrumb/);
   assert.match(page, /setSelectedDay\(null\)/);
   assert.doesNotMatch(page, /\/months\/\$\{selectedMonth\}\/weeks/);
   assert.match(page, /Documents in \{archivePeriod\}/);
-  assert.match(page, /All months of \{selectedYear\}/);
+  assert.match(page, /label: 'Document Archive', onClick: resetArchive/);
   assert.match(page, /No days available/);
   assert.match(page, /No weeks available/);
   assert.match(page, /No months available/);

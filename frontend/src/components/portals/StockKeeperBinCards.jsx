@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownToLine, ArrowLeft, ArrowUpFromLine, FileText, Search, SlidersHorizontal
+  ArrowDownToLine, ArrowUpFromLine, FileText, Search, SlidersHorizontal
 } from 'lucide-react';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import PageCard from '../ui/PageCard.jsx';
 import Modal from '../ui/Modal.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
@@ -365,8 +366,10 @@ export default function StockKeeperBinCards({
   </div>;
 
   return <div className="space-y-5">
-    {selectedId && <button type="button" onClick={() => { setSelectedId(''); setCard(null); navigate('Bin Card'); }}
-      className="inline-flex items-center gap-1 text-xs font-bold text-black hover:underline"><ArrowLeft size={14} />All Bin Cards</button>}
+    {selectedId && <Breadcrumbs items={[
+      { label: 'Bin Cards', onClick: () => { setSelectedId(''); setCard(null); navigate('Bin Card'); } },
+      { label: card?.itemName || card?.item?.name || 'Bin Card details' }
+    ]} />}
     {selectedId ? loading && !card ? <LoadingState label="Loading Bin Card…" /> : card ?
       <>
         {notice && <div role="status" className="rounded-lg border border-brand bg-white px-4 py-3 text-xs text-black">{notice}</div>}

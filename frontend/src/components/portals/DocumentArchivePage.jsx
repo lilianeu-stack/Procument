@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, CalendarDays, ChevronRight, ClipboardCheck, Download, FileSearch,
+  CalendarDays, ChevronRight, ClipboardCheck, Download, FileSearch,
   FolderArchive, Inbox, Plus, Search, Send, Share2, Trash2, X
 } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
@@ -13,6 +13,7 @@ import { dateTimeLabel } from '../../utils/format.js';
 import { rolesForUser } from '../../utils/access.js';
 import RecordDocument from '../documents/RecordDocument.jsx';
 import ArchiveDocumentForm, { archiveFormTypeForSource } from './ArchiveDocumentForm.jsx';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import DocumentShareModal from './DocumentShareModal.jsx';
 import DocumentSharesModal from './DocumentSharesModal.jsx';
 import { EmptyState, ErrorState, LoadingState, TableScroll, secondaryButtonClass } from './PortalUi.jsx';
@@ -207,17 +208,6 @@ function DayCard({ entry, onOpen }) {
       Open day <ChevronRight size={12} />
     </span>
   </button>;
-}
-
-function ArchiveBreadcrumbs({ entries }) {
-  return <nav aria-label="Archive breadcrumb" className="flex flex-wrap items-center gap-1 text-[11px]">
-    {entries.map((entry, index) => <span key={`${entry.label}-${index}`} className="inline-flex items-center gap-1">
-      {index > 0 && <ChevronRight size={12} className="text-black" aria-hidden="true" />}
-      {entry.onClick
-        ? <button type="button" onClick={entry.onClick} className="font-semibold text-black hover:underline">{entry.label}</button>
-        : <span aria-current="page" className="font-extrabold text-black">{entry.label}</span>}
-    </span>)}
-  </nav>;
 }
 
 function SelectionBar({
@@ -879,6 +869,21 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     onDownloadDocument={(item) => { void download(item); }} /> : null;
 
   let content = null;
+  const resetArchive = () => {
+    setSelectedYear(null);
+    setSelectedMonth(null);
+    setSelectedWeek(null);
+    setSelectedDay(null);
+  };
+  const yearBreadcrumb = { label: String(selectedYear), onClick: () => {
+    setSelectedMonth(null);
+    setSelectedWeek(null);
+    setSelectedDay(null);
+  } };
+  const monthBreadcrumb = { label: periodLabel(selectedYear, monthName), onClick: () => {
+    setSelectedWeek(null);
+    setSelectedDay(null);
+  } };
   if (!selectedYear) {
     content = <>
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -912,11 +917,10 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     </>;
   } else if (!selectedMonth) {
     content = <>
-      <ArchiveBreadcrumbs entries={[{ label: String(selectedYear) }]} />
-      <button type="button" onClick={() => setSelectedYear(null)}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-        <ArrowLeft size={14} />All archive years
-      </button>
+      <Breadcrumbs items={[
+        { label: 'Document Archive', onClick: resetArchive },
+        { label: String(selectedYear) }
+      ]} />
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Year archive</p>
@@ -949,14 +953,11 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     </>;
   } else if (!selectedWeek) {
     content = <>
-      <ArchiveBreadcrumbs entries={[
-        { label: String(selectedYear), onClick: () => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); } },
-        { label: periodLabel(selectedYear, monthName) }
+      <Breadcrumbs items={[
+        { label: 'Document Archive', onClick: resetArchive },
+        yearBreadcrumb,
+        { label: monthBreadcrumb.label }
       ]} />
-      <button type="button" onClick={() => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); }}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-        <ArrowLeft size={14} />All months of {selectedYear}
-      </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Monthly archive</p>
@@ -982,15 +983,12 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
   } else if (!selectedDay) {
     const weekLabel = selectedWeekEntry ? `Week ${selectedWeekEntry.week}` : `Week of ${dateLabel(selectedWeek)}`;
     content = <>
-      <ArchiveBreadcrumbs entries={[
-        { label: String(selectedYear), onClick: () => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); } },
-        { label: periodLabel(selectedYear, monthName), onClick: () => { setSelectedWeek(null); setSelectedDay(null); } },
+      <Breadcrumbs items={[
+        { label: 'Document Archive', onClick: resetArchive },
+        yearBreadcrumb,
+        monthBreadcrumb,
         { label: weekLabel }
       ]} />
-      <button type="button" onClick={() => { setSelectedWeek(null); setSelectedDay(null); }}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-        <ArrowLeft size={14} />Weeks in {monthName} {selectedYear}
-      </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Weekly archive</p>
@@ -1009,16 +1007,13 @@ export default function DocumentArchivePage({ portal = 'admin', query = {}, user
     const archivePeriod = dayLabel(selectedDayEntry);
     const weekLabel = selectedWeekEntry ? `Week ${selectedWeekEntry.week}` : `Week of ${dateLabel(selectedWeek)}`;
     content = <>
-      <ArchiveBreadcrumbs entries={[
-        { label: String(selectedYear), onClick: () => { setSelectedMonth(null); setSelectedWeek(null); setSelectedDay(null); } },
-        { label: periodLabel(selectedYear, monthName), onClick: () => { setSelectedWeek(null); setSelectedDay(null); } },
+      <Breadcrumbs items={[
+        { label: 'Document Archive', onClick: resetArchive },
+        yearBreadcrumb,
+        monthBreadcrumb,
         { label: weekLabel, onClick: () => setSelectedDay(null) },
         { label: archivePeriod }
       ]} />
-      <button type="button" onClick={() => setSelectedDay(null)}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-        <ArrowLeft size={14} />Days in {weekLabel}
-      </button>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">

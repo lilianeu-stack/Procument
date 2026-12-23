@@ -552,6 +552,13 @@ export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actor
     deliveryDate: record.row.deliveryDate ? String(record.row.deliveryDate).slice(0, 10) : '',
     message
   });
+  const [storedAttachments] = await pool.query(
+    `SELECT file_name AS fileName, mime_type AS mimeType, file_data AS fileData
+       FROM purchase_order_attachments
+      WHERE purchase_order_id = ?
+      ORDER BY id`,
+    [purchaseOrderId]
+  );
 
   // The send action itself is the handoff to the Storekeeper queue. Queue the
   // lines before attempting delivery so an offline/unconfigured email provider
@@ -576,7 +583,14 @@ export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actor
 
   const result = await sendEmail({
     ...email,
-    attachments: [{ filename, contentType: 'application/pdf', content: pdf }]
+    attachments: [
+      { filename, contentType: 'application/pdf', content: pdf },
+      ...storedAttachments.map((attachment) => ({
+        filename: attachment.fileName,
+        contentType: attachment.mimeType,
+        content: attachment.fileData
+      }))
+    ]
   });
   await writeAudit(pool, actorUser.id, 'purchase_order_email_sent', 'purchase_order', purchaseOrderId, {
     recipientEmail: supplierEmail,

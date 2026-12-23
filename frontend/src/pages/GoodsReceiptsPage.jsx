@@ -1,10 +1,9 @@
 ﻿import ViewButton from '../components/ui/ViewButton.jsx';
 import { useState } from 'react';
-import { Building2, Check, Plus, Send, X } from 'lucide-react';
+import { Building2, Check, Plus, X } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import SupplierGRNForm from '../components/ui/SupplierGRNForm.jsx';
-import SendToFinancePage from './SendToFinancePage.jsx';
 import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
   DocumentSheet, DocumentTitle
@@ -45,19 +44,12 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
   const [grnOrder, setGrnOrder] = useState(null);
   const [decidingOrder, setDecidingOrder] = useState(null);
   const [error, setError] = useState('');
-  const [financeOrder, setFinanceOrder] = useState(null);
   const canCreate = ['admin', 'storekeeper', 'procurement'].includes(user?.role);
 
   function openSupplierGRN(order) {
     setSelectedSupplier(null);
     setError('');
     setGrnOrder(order);
-  }
-
-  function openSendToFinance(order) {
-    setSelectedSupplier(null);
-    setError('');
-    setFinanceOrder(order);
   }
 
   async function decide(order, decision) {
@@ -74,10 +66,6 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
     } finally {
       setDecidingOrder(null);
     }
-  }
-
-  if (financeOrder) {
-    return <SendToFinancePage order={financeOrder} onBack={() => setFinanceOrder(null)} />;
   }
 
   return <>
@@ -148,10 +136,6 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
                     title={receivableLines(order).length ? 'Create a Good Received Note' : 'Every line has been received or rejected'}
                     onClick={() => openSupplierGRN(order)} className={rowPrimaryActionClass}>
                     <Plus size={12} aria-hidden="true" />Create GRN
-                  </button>}
-                  {canCreate && order && order.grnDecision === 'Allowed' && <button type="button"
-                    onClick={() => openSendToFinance(order)} className={rowActionClass}>
-                    <Send size={12} aria-hidden="true" />Send to Finance
                   </button>}
                 </div>
               </td>
@@ -231,13 +215,6 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
             >
               <Plus size={15} aria-hidden="true" />Create GRN
             </button>
-            {order.grnDecision === 'Allowed' && <button
-              type="button"
-              onClick={() => openSendToFinance(order)}
-              className={decisionButtonClass}
-            >
-              <Send size={14} aria-hidden="true" />Send to Finance
-            </button>}
           </div>}
 
           <div className="overflow-x-auto">

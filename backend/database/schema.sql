@@ -333,7 +333,7 @@ CREATE TABLE IF NOT EXISTS rfqs (
   due_date DATETIME NULL,
   instructions TEXT NULL,
   terms TEXT NULL,
-  status ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent',
+  status ENUM('Draft','Sent','Evaluating','Awarded','Closed','Completed') NOT NULL DEFAULT 'Sent',
   selected_quotation_id INT UNSIGNED NULL,
   issued_at DATETIME NULL,
   message TEXT NULL,
@@ -520,6 +520,20 @@ CREATE TABLE IF NOT EXISTS purchase_order_items (
   unit_price DECIMAL(12,4) NOT NULL DEFAULT 0,
   line_total DECIMAL(12,2) NOT NULL DEFAULT 0,
   CONSTRAINT fk_po_line_order FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS purchase_order_attachments (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  purchase_order_id INT UNSIGNED NOT NULL,
+  uploader_id INT UNSIGNED NULL,
+  file_name VARCHAR(255) NOT NULL,
+  mime_type VARCHAR(150) NOT NULL,
+  file_size INT UNSIGNED NOT NULL,
+  file_data LONGBLOB NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_po_attachment_order FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_po_attachment_uploader FOREIGN KEY (uploader_id) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_po_attachment_order (purchase_order_id, id)
 );
 
 -- Storekeeper pre-delivery queue. One row is created for each purchase-order

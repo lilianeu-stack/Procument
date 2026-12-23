@@ -1,10 +1,11 @@
 import ViewButton from '../ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Building2, CalendarDays, Check,
+  ArrowDown, ArrowUp, ArrowUpDown, Building2, CalendarDays, Check,
   ChevronLeft, ChevronRight, Clock3, History, IdCard, Mail, PackageSearch,
   Phone, RefreshCw, Search, UsersRound, UserCheck, UserRound, X
 } from 'lucide-react';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import PageCard from '../ui/PageCard.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import { dateTimeLabel } from '../../utils/format.js';
@@ -307,9 +308,10 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
     const issueSummary = detail?.issueSummary || {};
     return <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button type="button" onClick={backToList} className="inline-flex items-center gap-2 text-xs font-bold text-black hover:text-black">
-          <ArrowLeft size={15} />Back to Requesters
-        </button>
+        <Breadcrumbs items={[
+          { label: 'Requesters', onClick: backToList },
+          { label: requester.name }
+        ]} />
         <button type="button" onClick={() => openHistory(requester)}
           className="inline-flex items-center gap-2 rounded-lg bg-brand px-3.5 py-2.5 text-xs font-bold text-black hover:bg-brand">
           <History size={14} />View Stock Issue History
@@ -391,12 +393,13 @@ export default function StockKeeperRequesters({ portalApi, initial, user = {} })
     const rows = historyData?.movements || [];
     return <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button type="button" onClick={() => openDetails(selectedRequester)}
-          className="inline-flex items-center gap-2 text-xs font-bold text-black hover:text-black">
-          <ArrowLeft size={15} />Back to requester details
-        </button>
+        <Breadcrumbs items={[
+          { label: 'Requesters', onClick: backToList },
+          { label: selectedRequester.name, onClick: () => openDetails(selectedRequester) },
+          { label: 'Stock issue history' }
+        ]} />
         <span className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-2 text-xs font-semibold text-black">
-          <UserRound size={14} />{selectedRequester.name} · #{selectedRequester.id}
+          <UserRound size={14} />#{selectedRequester.id}
         </span>
       </div>
       <ReportToolbar

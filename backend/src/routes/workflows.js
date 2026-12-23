@@ -11,6 +11,7 @@ import { PROCUREMENT_READY_STATUSES, REQUISITION_STATUS } from '../utils/requisi
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import { committeeTally } from '../services/committee-review.js';
 import { buildPurchaseOrder, loadAwardedRfq } from '../services/purchase-order-builder.js';
+import { parsePurchaseOrderAttachments } from '../lib/purchase-order-attachments.js';
 import {
   createRfqEmailDeliveries, createRfqSharedLink, listRfqDeliveries, sendRfqDeliveries
 } from '../services/rfq-email.js';
@@ -49,7 +50,7 @@ const committee = ['admin', 'committee'];
 const finance = ['admin', 'finance'];
 const stores = ['admin', 'storekeeper', 'procurement'];
 const PO_APPROVAL_LINK_HOURS = 72;
-const RFQ_STATUSES = ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'];
+const RFQ_STATUSES = ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed', 'Completed'];
 const RFQ_SORT_FIELDS = {
   reference: 'f.reference',
   requisition: 'r.reference',
@@ -698,6 +699,7 @@ router.get('/rfqs/stats', async (_req, res, next) => {
         COALESCE(SUM(f.status = 'Sent'), 0) AS sent,
         COALESCE(SUM(f.status = 'Evaluating'), 0) AS evaluating,
         COALESCE(SUM(f.status = 'Awarded'), 0) AS awarded,
+        COALESCE(SUM(f.status = 'Completed'), 0) AS completed,
         COALESCE(SUM(f.status = 'Sent' AND COALESCE(qc.responses, 0) = 0), 0) AS awaitingResponses,
         COALESCE(SUM(COALESCE(qc.responses, 0) > 0), 0) AS receivedQuotations,
         COALESCE(SUM(f.status = 'Closed'), 0) AS closed
@@ -713,6 +715,7 @@ router.get('/rfqs/stats', async (_req, res, next) => {
         sent: Number(row?.sent) || 0,
         evaluating: Number(row?.evaluating) || 0,
         awarded: Number(row?.awarded) || 0,
+        completed: Number(row?.completed) || 0,
         awaitingResponses: Number(row?.awaitingResponses) || 0,
         receivedQuotations: Number(row?.receivedQuotations) || 0,
         closed: Number(row?.closed) || 0
@@ -1207,6 +1210,8 @@ router.get('/purchase-orders', async (req, res, next) => {
     const clause = dateFilterClause(filter, columns, params);
     const [orders] = await pool.query(
       `SELECT p.id, p.reference, p.type, p.status,
+        (SELECT pr.status FROM payment_requests pr
+          WHERE pr.purchase_order_id = p.id ORDER BY pr.id DESC LIMIT 1) AS paymentStatus,
         p.supplier_pricing_status AS supplierPricingStatus,
         p.delivery_date AS deliveryDate,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
@@ -1261,6 +1266,12 @@ router.get('/purchase-orders', async (req, res, next) => {
 router.post('/purchase-orders', allowRoles(...procurement), async (req, res, next) => {
   const rfqId = Number(req.body.rfqId);
   if (!Number.isInteger(rfqId)) return res.status(400).json({ message: 'Choose an awarded RFQ.' });
+  let attachments;
+  try {
+    attachments = parsePurchaseOrderAttachments(req.body.attachments);
+  } catch (error) {
+    return res.status(error.status || 400).json({ message: error.message });
+  }
   // Procurement may create the PO directly from its committee-recommended
   // supplier. Without an explicit supplier the awarded quotation stays authoritative.
   const supplierId = req.body.supplierId === undefined || req.body.supplierId === null || req.body.supplierId === ''
@@ -1325,6 +1336,14 @@ router.post('/purchase-orders', allowRoles(...procurement), async (req, res, nex
     const created = await buildPurchaseOrder(connection, {
       rfq, type, deliveryDate, preparedSignature, approvedSignature, userId: req.user.id
     });
+    for (const attachment of attachments) {
+      await connection.execute(
+        `INSERT INTO purchase_order_attachments
+           (purchase_order_id, uploader_id, file_name, mime_type, file_size, file_data)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [created.id, req.user.id, attachment.fileName, attachment.mimeType, attachment.fileData.length, attachment.fileData]
+      );
+    }
     return {
       status: 201,
       body: {
@@ -1994,7 +2013,9 @@ async function financePackageForPurchaseOrder(connection, purchaseOrderId) {
     [po.rfqId]
   );
   const [paymentRequests] = await connection.execute(
-    `SELECT id, reference, status FROM payment_requests WHERE purchase_order_id = ? ORDER BY id DESC`,
+    `SELECT id, reference, status, finance_decision AS financeDecision,
+        finance_reason AS financeReason
+       FROM payment_requests WHERE purchase_order_id = ? ORDER BY id DESC`,
     [purchaseOrderId]
   );
   const paymentRequest = paymentRequests[0] || null;
@@ -2028,11 +2049,39 @@ async function financePackageForPurchaseOrder(connection, purchaseOrderId) {
     paymentRequest,
     uploads: uploads.map((file) => ({
       ...file,
-      viewUrl: documentUrl(`upload/${file.id}`)
+      viewUrl: `/goods-receipts/finance-package/${purchaseOrderId}/uploaded/${file.id}`
     })),
     po
   };
 }
+
+router.get('/goods-receipts/finance-packages', allowRoles('finance'), async (_req, res, next) => {
+  try {
+    const [packages] = await pool.execute(
+      `SELECT pr.id AS paymentRequestId, pr.reference AS paymentReference,
+          pr.purchase_order_id AS purchaseOrderId, pr.status,
+          po.reference AS purchaseOrderReference, po.total AS amount,
+          COALESCE(pr.supplier_name, s.name) AS supplierName, d.name AS department,
+          sent.sentAt,
+          (SELECT COUNT(*) FROM payment_documents pd
+            WHERE pd.payment_request_id = pr.id AND pd.document_type = 'Supporting') AS documentCount
+         FROM payment_requests pr
+         JOIN purchase_orders po ON po.id = pr.purchase_order_id
+         LEFT JOIN suppliers s ON s.id = po.supplier_id
+         LEFT JOIN departments d ON d.id = pr.department_id
+         JOIN (
+           SELECT payment_request_id, MAX(created_at) AS sentAt
+             FROM payment_activity
+            WHERE destination = 'Finance'
+              AND (action = 'sent_to_finance'
+                OR comments LIKE 'Sent to Finance from goods receipt for %')
+            GROUP BY payment_request_id
+         ) sent ON sent.payment_request_id = pr.id
+        ORDER BY sent.sentAt DESC, pr.id DESC`
+    );
+    return res.json({ packages });
+  } catch (error) { return next(error); }
+});
 
 router.get('/goods-receipts/finance-package/:purchaseOrderId', allowRoles(...stores, 'finance'), async (req, res, next) => {
   try {
@@ -2121,6 +2170,32 @@ router.get('/goods-receipts/finance-package/:purchaseOrderId/document/:kind', al
     const content = await renderRecordPdf(record);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'inline; filename="finance-package.pdf"');
+    res.setHeader('Content-Length', content.length);
+    return res.send(content);
+  } catch (error) { return next(error); }
+});
+
+router.get('/goods-receipts/finance-package/:purchaseOrderId/uploaded/:documentId', allowRoles(...stores, 'finance'), async (req, res, next) => {
+  const purchaseOrderId = Number(req.params.purchaseOrderId);
+  const documentId = Number(req.params.documentId);
+  if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1
+    || !Number.isInteger(documentId) || documentId < 1) {
+    return res.status(400).json({ message: 'Invalid purchase order or document.' });
+  }
+  try {
+    const pkg = await financePackageForPurchaseOrder(pool, purchaseOrderId);
+    if (!pkg) return res.status(404).json({ message: 'Purchase order not found.' });
+    const [[file]] = await pool.execute(
+      `SELECT file_name AS fileName, mime_type AS mimeType, file_data AS fileData
+         FROM payment_documents
+        WHERE id = ? AND payment_request_id = ? AND document_type = 'Supporting'
+        LIMIT 1`,
+      [documentId, pkg.paymentRequest?.id || 0]
+    );
+    if (!file) return res.status(404).json({ message: 'Uploaded document not found.' });
+    const content = Buffer.from(file.fileData || []);
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="${String(file.fileName || 'document').replace(/["\\\r\n]/g, '_')}"`);
     res.setHeader('Content-Length', content.length);
     return res.send(content);
   } catch (error) { return next(error); }

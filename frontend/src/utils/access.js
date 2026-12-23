@@ -96,6 +96,7 @@ export const REQUESTER_PAGES = [
 export const FINANCE_PAGES = [
   'Finance Dashboard',
   'Payment Requests',
+  'Documents for payment',
   'Reports',
   'Messages',
   'Notifications',
@@ -138,6 +139,7 @@ export const PROCUREMENT_COMMITTEE_PAGE = 'Procurement Committee';
 // Existing global purchase-order workspace. It is reachable from Overview so the
 // dashboard's View All action has a real destination without inventing a route.
 export const PURCHASE_ORDERS_PAGE = 'Purchase orders';
+export const PAYMENT_DOCUMENTS_PAGE = 'Documents for payment';
 export const SETTINGS_PAGE = 'Settings';
 
 // These pages remain in the code for their own portals/history, but are no
@@ -174,6 +176,7 @@ export const PROCUREMENT_PAGES = [
   'Messages',
   'Notifications',
   PURCHASE_ORDERS_PAGE,
+  PAYMENT_DOCUMENTS_PAGE,
   'Goods receipts',
   'Suppliers',
   'Stock overview',
@@ -222,6 +225,7 @@ const restrictedPages = {
   Messages: ['admin', 'procurement'],
   [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'finance'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
+  [PAYMENT_DOCUMENTS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
   [ACCESS_CONTROL_PAGE]: ['admin'],
   'Audit logs': ['auditor']
@@ -314,6 +318,7 @@ const PAGE_PERMISSIONS = {
   'Department Messages': [['read', 'Message', 'own']],
   Notifications: [['read', 'Notification', 'own']],
   [PURCHASE_ORDERS_PAGE]: [['manage', 'PurchaseOrder']],
+  [PAYMENT_DOCUMENTS_PAGE]: [['manage', 'PurchaseOrder'], ['read', 'Payment']],
   'Goods receipts': [['manage', 'GoodsReceipt'], ['manage', 'Inventory']],
   Suppliers: [['read', 'Supplier']],
   'Stock overview': [['read', 'Inventory']],
@@ -373,10 +378,10 @@ const WORKSPACE_PAGE_GROUPS = [
     pages: [
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
       'RFQs', 'Email Inbox', 'Messages', 'Notifications', PURCHASE_ORDERS_PAGE,
-      'Goods receipts', 'Suppliers'
+      PAYMENT_DOCUMENTS_PAGE, 'Suppliers'
     ]
   },
-  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Store requests'] },
+  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Goods receipts', 'Store requests'] },
   { section: 'ADMINISTRATION', pages: ['Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE] },
   { section: 'SUPERVISOR', pages: SUPERVISOR_NAV_PAGES },
   { section: 'STOCK KEEPER', pages: STOCKKEEPER_PAGES },
@@ -415,7 +420,7 @@ export function portalForPage(user, page, currentPortal = null) {
     [PORTALS.ADMIN, [
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
       'RFQs', 'Email Inbox', 'Messages', 'Notifications',
-      PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
+      PURCHASE_ORDERS_PAGE, PAYMENT_DOCUMENTS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
       'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE
     ]],
     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
@@ -491,7 +496,7 @@ export function canAccessPage(roleOrUser, page) {
         return !ADMIN_HIDDEN_PAGES.has(target)
           && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
       }
-      if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
+      if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target) || target === 'Users';
       if (assignedRole === 'committee') {
         const committeePages = ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
         const paymentApprovalPages = hasPaymentApprovalPermission(user)

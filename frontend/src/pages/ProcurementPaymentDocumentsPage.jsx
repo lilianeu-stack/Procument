@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { Eye, FileText } from 'lucide-react';
 import PageCard, { EmptyState } from '../components/ui/PageCard.jsx';
+import StatusBadge from '../components/ui/StatusBadge.jsx';
 import SendToFinancePage from './SendToFinancePage.jsx';
 import { dateLabel } from '../utils/format.js';
+import { paymentDocumentStatus } from '../utils/status.js';
 
 const actionClass = 'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1';
 
@@ -12,8 +14,8 @@ export default function ProcurementPaymentDocumentsPage({ orders = [] }) {
   if (selectedOrder) {
     return <SendToFinancePage
       order={selectedOrder}
-      onBack={() => setSelectedOrder(null)}
-      backLabel="Back to Documents for payment"
+      onNavigateToParent={() => setSelectedOrder(null)}
+      parentLabel="Documents for payment"
     />;
   }
 
@@ -32,7 +34,7 @@ export default function ProcurementPaymentDocumentsPage({ orders = [] }) {
             <td className="px-3 py-3 font-bold text-black">{order.reference}</td>
             <td className="px-3 py-3 text-black">{order.supplier || 'Supplier not recorded'}</td>
             <td className="px-3 py-3 text-black">{order.requisitionDisplayReference || order.requisition || '—'}</td>
-            <td className="px-3 py-3 text-black">{order.status || '—'}</td>
+            <td className="px-3 py-3"><StatusBadge value={paymentDocumentStatus(order.paymentStatus)} /></td>
             <td className="px-3 py-3 text-black">{order.createdAt ? dateLabel(order.createdAt) : '—'}</td>
             <td className="px-3 py-3">
               <button type="button" onClick={() => setSelectedOrder(order)} className={actionClass}>

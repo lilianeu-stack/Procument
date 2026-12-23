@@ -5358,6 +5358,51 @@ test('RFQ record downloads include requested items and submitted supplier prices
      VALUES (?, 'Payment Proof', 'payment-proof.pdf', 'application/pdf', 4, ?, ?)`,
     [paymentRequestId, Buffer.from('%PDF'), users.procurement.id]
   );
+  await pool.execute(
+    `INSERT INTO payment_activity
+       (payment_request_id, user_id, user_role, action, comments, previous_status, new_status, destination)
+     VALUES (?, ?, 'procurement', 'payment_request_created', ?, NULL, 'Pending Finance Review', 'Finance')`,
+    [paymentRequestId, users.procurement.id, `Sent to Finance from goods receipt for PO-EXP-${suffix}.`]
+  );
+  const financeUser = await createUser(
+    'QA Finance Package Viewer', `qa.finance.package.${suffix}@example.org`, 'finance', null
+  );
+  const incomingPackages = await request('/goods-receipts/finance-packages', { user: financeUser });
+  assert.equal(incomingPackages.response.status, 200, incomingPackages.data.message);
+  const incomingPackage = incomingPackages.data.packages.find((item) =>
+    Number(item.purchaseOrderId) === purchaseOrderId);
+  assert.ok(incomingPackage);
+  assert.equal(incomingPackage.supplierName, `QA RFQ Export Supplier ${suffix}`);
+  assert.equal(Number(incomingPackage.documentCount), 1);
+  const packageDetail = await request(`/goods-receipts/finance-package/${purchaseOrderId}`, { user: financeUser });
+  assert.equal(packageDetail.response.status, 200, packageDetail.data.message);
+  const uploadedFileUrl = packageDetail.data.package.uploads[0].viewUrl;
+  const uploadedFile = await binaryRequest(uploadedFileUrl, financeUser);
+  assert.equal(uploadedFile.response.status, 200);
+  assert.equal(uploadedFile.buffer.toString(), '%PDF');
+  const missingReasonDecision = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: financeUser, body: { decision: 'Approved', reason: '   ' }
+  });
+  assert.equal(missingReasonDecision.response.status, 400);
+  const approvedPayment = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: financeUser, body: {
+      decision: 'Approved', reason: 'The supplier documents and delivery note were reviewed.'
+    }
+  });
+  assert.equal(approvedPayment.response.status, 200, approvedPayment.data.message);
+  assert.equal(approvedPayment.data.status, 'Finance Approved');
+  const financeQueue = await request('/payments/finance/requests', { user: financeUser });
+  assert.equal(financeQueue.response.status, 200, financeQueue.data.message);
+  assert.ok(financeQueue.data.requests.some((item) => Number(item.id) === paymentRequestId));
+  const decidedPackage = await request(`/goods-receipts/finance-package/${purchaseOrderId}`, { user: financeUser });
+  assert.equal(decidedPackage.response.status, 200, decidedPackage.data.message);
+  assert.equal(decidedPackage.data.package.paymentRequest.financeDecision, 'Approved');
+  assert.equal(
+    decidedPackage.data.package.paymentRequest.financeReason,
+    'The supplier documents and delivery note were reviewed.'
+  );
+  const procurementList = await request('/goods-receipts/finance-packages', { user: users.procurement });
+  assert.equal(procurementList.response.status, 403);
 
   const removedDocument = await request(
     `/goods-receipts/finance-package/${purchaseOrderId}/documents/${uploadedDocument.insertId}`,

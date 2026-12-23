@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import {
@@ -10,7 +10,9 @@ import { dateTimeLabel } from '../../utils/format.js';
 import { RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
 import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 
-export default function ProcurementProcessingPage({ data, query = {}, actions, portalApi, navigate }) {
+export default function ProcurementProcessingPage({
+  data, query = {}, actions, portalApi, navigate, onReferenceChange
+}) {
   const requestId = Number(query.request || query.view);
   const validRequestId = Number.isInteger(requestId) && requestId > 0;
   const [request, setRequest] = useState(null);
@@ -29,6 +31,7 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
     .sort((first, second) => Number(second.id) - Number(first.id))[0] || null;
 
   const load = useCallback(async () => {
+    setRequest(null);
     if (!validRequestId) {
       setError('Open procurement processing from a department request document.');
       setLoading(false);
@@ -47,6 +50,11 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
   }, [portalApi, requestId, validRequestId]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (onReferenceChange) {
+      onReferenceChange(validRequestId ? requestId : '', request ? requisitionDisplayReference(request) : '');
+    }
+  }, [onReferenceChange, request, requestId, validRequestId]);
 
   function backToDocument() {
     navigate(RECEIVED_REQUESTS_PAGE, validRequestId ? { view: requestId } : {});
@@ -92,9 +100,6 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
 
   return <div className="space-y-5">
     <div className="no-print flex flex-wrap items-center justify-between gap-3">
-      <button type="button" onClick={backToDocument} className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:text-black">
-        <ArrowLeft size={14} />Back to request document
-      </button>
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Procurement workflow</span>
         {!responseLink && existingRfq && <button type="button" onClick={() => generateSharedLink(existingRfq)}
@@ -136,7 +141,6 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
     {loading && !request ? <LoadingState label="Opening procurement workflow…" /> : null}
     {!loading && (error || !request) ? <>
       <ErrorState message={error} onRetry={load} />
-      <button type="button" onClick={backToDocument} className={secondaryButtonClass()}>Back to Received Requests</button>
     </> : null}
 
     {request ? <PageCard title={`Processing ${requisitionDisplayReference(request)}`} description={request.title}>

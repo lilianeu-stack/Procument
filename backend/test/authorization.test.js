@@ -119,6 +119,25 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   ], requesterCreateRules), true);
 });
 
+test('user-management APIs require an all-scope Manage Users grant', () => {
+  const permissions = [
+    permissionsForApiRequest('GET', '/admin/users'),
+    permissionsForApiRequest('GET', '/admin/departments'),
+    permissionsForApiRequest('PUT', '/admin/rbac/users/42/roles')
+  ];
+  const manageUsers = [{ action: 'manage', subject: 'Users', ownUserOnly: false }];
+
+  for (const requirements of permissions) {
+    assert.equal(hasApiPermission(manageUsers, requirements), true);
+    assert.equal(hasApiPermission([
+      { action: 'manage', subject: 'Users', ownUserOnly: true }
+    ], requirements), false);
+    assert.equal(hasApiPermission([
+      { action: 'read', subject: 'Users', ownUserOnly: false }
+    ], requirements), false);
+  }
+});
+
 test('Payment approval permission opens only the Finance review workflow', () => {
   const approval = [{ action: 'approve', subject: 'Payment', ownUserOnly: false }];
   const financeQueueRules = permissionsForApiRequest('GET', '/payments/finance/requests');
@@ -132,6 +151,21 @@ test('Payment approval permission opens only the Finance review workflow', () =>
   assert.equal(hasApiPermission(approval, decisionRules), true);
   assert.equal(hasApiPermission(approval, forwardRules), true);
   assert.equal(hasApiPermission(approval, pettyCashRules), false);
+});
+
+test('Finance payment-document reads are permission-gated', () => {
+  const packageListRules = permissionsForApiRequest('GET', '/goods-receipts/finance-packages');
+  const packageRules = permissionsForApiRequest('GET', '/goods-receipts/finance-package/42');
+  const documentRules = permissionsForApiRequest('GET', '/goods-receipts/finance-package/42/uploaded/7');
+  const uploadRules = permissionsForApiRequest('POST', '/goods-receipts/finance-package/42/documents');
+  const financePermissions = [{ action: 'read', subject: 'Payment', ownUserOnly: false }];
+  const procurementPermissions = [{ action: 'manage', subject: 'GoodsReceipt', ownUserOnly: false }];
+
+  assert.equal(hasApiPermission(financePermissions, packageListRules), true);
+  assert.equal(hasApiPermission(financePermissions, packageRules), true);
+  assert.equal(hasApiPermission(financePermissions, documentRules), true);
+  assert.equal(hasApiPermission(financePermissions, uploadRules), false);
+  assert.equal(hasApiPermission(procurementPermissions, packageListRules), false);
 });
 
 test('Supervisor requisition API grants support the merged Requester workflow', () => {

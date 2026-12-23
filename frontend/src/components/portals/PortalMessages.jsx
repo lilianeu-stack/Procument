@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Check, ChevronRight, Eye, Megaphone, Paperclip, Send
+  Check, Eye, Megaphone, Paperclip, Send
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import UserAvatar from '../ui/UserAvatar.jsx';
 import {
   EmptyState, ErrorState, LoadingState, PageHeader,
@@ -69,6 +70,7 @@ export default function PortalMessages({
   const isSupervisor = portal === 'supervisor';
   const isCommittee = userRole === 'committee';
   const inboxPage = isSupervisor ? 'Department Messages' : 'Messages';
+  const dashboardPage = isSupervisor ? 'Supervisor Dashboard' : 'Requester Dashboard';
   const [conversations, setConversations] = useState(initial?.conversations || []);
   const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState('');
@@ -238,6 +240,10 @@ export default function PortalMessages({
   }
 
   return <>
+    <Breadcrumbs items={[
+      { label: 'Dashboard', onClick: () => navigate(dashboardPage) },
+      { label: inboxPage }
+    ]} />
     <PageHeader
       eyebrow={isCommittee ? 'Committee communication' : isSupervisor ? 'Department communication' : 'Your communication'}
       title={isSupervisor ? 'Department messages' : 'Messages'}
@@ -340,9 +346,5 @@ export default function PortalMessages({
       </PageCard>
     </div>
 
-    <button type="button" onClick={() => navigate(isSupervisor ? 'Supervisor Dashboard' : 'Requester Dashboard')}
-      className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} />Back to dashboard <ChevronRight size={12} className="hidden" />
-    </button>
   </>;
 }

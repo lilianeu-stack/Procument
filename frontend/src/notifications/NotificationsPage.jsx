@@ -3,6 +3,7 @@ import {
   AlertCircle, AlertTriangle, Bell, Check, CheckCheck, Info, PackageMinus, Trash2
 } from 'lucide-react';
 import PageCard from '../components/ui/PageCard.jsx';
+import Breadcrumbs from '../components/ui/Breadcrumbs.jsx';
 import { EmptyState, ErrorState, PortalBadge, primaryButtonClass } from '../components/portals/PortalUi.jsx';
 import { dateTimeLabel } from '../utils/format.js';
 import { parseRoute } from '../utils/routes.js';
@@ -55,6 +56,9 @@ export default function NotificationsPage({
     if (filter === 'read') return items.filter((item) => item.isRead);
     return items;
   }, [filter, items]);
+  const dashboardPage = portal === 'supervisor' ? 'Supervisor Dashboard'
+    : portal === 'stockkeeper' ? 'Dashboard'
+      : portal === 'requester' ? 'Requester Dashboard' : 'Overview';
 
   async function refresh() {
     setItems(await portalApi.getNotifications());
@@ -102,6 +106,10 @@ export default function NotificationsPage({
   }
 
   return <div className="space-y-5">
+    <Breadcrumbs items={[
+      { label: 'Dashboard', onClick: () => navigate(dashboardPage) },
+      { label: 'Notifications' }
+    ]} />
     <ErrorState message={error} onRetry={refresh} />
     <PageCard title="All notifications" description={unread ? `${unread} unread across this workspace` : 'You are all caught up.'}
       action={<div className="flex flex-wrap items-center gap-2">
@@ -179,10 +187,5 @@ export default function NotificationsPage({
       </div> : <EmptyState title="No notifications" description={filter === 'all' ? 'Notices will appear here when something needs your attention.' : `No notifications match ${filter}.`} />}
     </PageCard>
 
-    <button type="button" onClick={() => navigate(portal === 'supervisor' ? 'Supervisor Dashboard'
-      : portal === 'stockkeeper' ? 'Dashboard' : portal === 'requester' ? 'Requester Dashboard' : 'Overview')}
-      className="text-xs font-bold text-black hover:underline">
-      Back to dashboard
-    </button>
   </div>;
 }

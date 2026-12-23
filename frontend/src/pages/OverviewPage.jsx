@@ -134,6 +134,7 @@ export default function OverviewPage({ dashboard, user, loading, onNavigate }) {
         { label: 'Sent RFQs', value: rfqs.sent, icon: Send, onClick: canViewRfqs ? openRfq('Sent') : undefined },
         { label: 'Evaluating RFQs', value: rfqs.evaluating, icon: ClipboardCheck, onClick: canViewRfqs ? openRfq('Evaluating') : undefined },
         { label: 'Awarded RFQs', value: rfqs.awarded, icon: CheckCircle2, onClick: canViewRfqs ? openRfq('Awarded') : undefined },
+        { label: 'Completed RFQs', value: rfqs.completed, icon: CheckCircle2, onClick: canViewRfqs ? openRfq('Completed') : undefined },
         { label: 'Closed RFQs', value: rfqs.closed, icon: Archive, onClick: canViewRfqs ? openRfq('Closed') : undefined }
       ]
     },

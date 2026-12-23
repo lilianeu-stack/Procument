@@ -642,7 +642,7 @@ export default function RfqsPage({
           <span className="block text-[10px] font-bold uppercase leading-4 tracking-[.08em] text-black">RFQ status</span>
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="field mt-0">
             <option value="">All statuses</option>
-            {['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'].map((status) =>
+            {['Draft', 'Sent', 'Evaluating', 'Awarded', 'Completed', 'Closed'].map((status) =>
               <option key={status} value={status}>{status}</option>)}
           </select>
         </label>
