@@ -73,7 +73,7 @@ export default function CommitteeReviewModal({ rfqIds = [], onClose, onPreview, 
     try {
       await onSend({
         rfqIds: (report || []).map((section) => section.id),
-        memberIds: selectedMembers,
+        userIds: selectedMembers,
         recommendations
       });
       onClose();
@@ -104,7 +104,7 @@ export default function CommitteeReviewModal({ rfqIds = [], onClose, onPreview, 
       {!loading && report && <>
         <section className="rounded-xl border border-slate-200 p-4">
           <h3 className="text-xs font-extrabold uppercase tracking-wide">1. Select the people who will receive this form</h3>
-          <p className="mt-1 text-[11px] text-black">Committee members from the Procurement Committee directory.</p>
+          <p className="mt-1 text-[11px] text-black">Active Committee Member accounts in Finance → Procurement Committee.</p>
           {members.length ? <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {members.map((member) => {
               const checked = selectedMembers.includes(member.id);
@@ -116,7 +116,7 @@ export default function CommitteeReviewModal({ rfqIds = [], onClose, onPreview, 
                 </span>
               </label>;
             })}
-          </div> : <div className="mt-3"><EmptyState>No committee members have been added yet.</EmptyState></div>}
+          </div> : <div className="mt-3"><EmptyState>No active users are assigned to the Finance Procurement Committee subdepartment.</EmptyState></div>}
         </section>
 
         {(report || []).map((section, index) => {

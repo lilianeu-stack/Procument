@@ -686,6 +686,102 @@ function temporaryPassword() {
   return randomBytes(18).toString('base64url');
 }
 
+router.post('/users/import-committee-members', async (req, res, next) => {
+  const departmentId = parseId(req.body.departmentId);
+  const rawMemberIds = req.body.memberIds;
+  const parsedMemberIds = Array.isArray(rawMemberIds) ? rawMemberIds.map(parseId) : [];
+  if (!departmentId || !parsedMemberIds.length || parsedMemberIds.some((id) => !id)) {
+    return badRequest(res, 'Choose a Finance Procurement Committee subdepartment and valid committee members.');
+  }
+  const memberIds = [...new Set(parsedMemberIds)];
+  if (memberIds.length > MAX_BULK_ROWS) {
+    return badRequest(res, `Choose a Finance Procurement Committee subdepartment and between 1 and ${MAX_BULK_ROWS} committee members.`);
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[department]] = await connection.execute(
+      `SELECT d.id, d.name, d.parent_id AS parentId
+         FROM departments d
+         JOIN departments parent ON parent.id = d.parent_id
+        WHERE d.id = ? AND LOWER(parent.name) = 'finance'
+        LIMIT 1 FOR UPDATE`,
+      [departmentId]
+    );
+    if (!department || !['procurement committee', 'procurement commitee'].includes(department.name.toLowerCase())) {
+      await connection.rollback();
+      return badRequest(res, 'Choose the Procurement Committee subdepartment inside Finance.');
+    }
+
+    const [members] = await connection.query(
+      `SELECT id, first_name AS firstName, last_name AS lastName, email, phone
+         FROM procurement_committee_members
+        WHERE id IN (?) ORDER BY id FOR UPDATE`,
+      [memberIds]
+    );
+    if (members.length !== memberIds.length) {
+      await connection.rollback();
+      return badRequest(res, 'One or more selected committee members no longer exist.');
+    }
+
+    const [[committeeRole]] = await connection.execute(
+      "SELECT id FROM roles WHERE slug = 'committee' LIMIT 1"
+    );
+    if (!committeeRole) throw new Error('The Committee role is required to import committee members.');
+
+    const created = [];
+    const linked = [];
+    const skipped = [];
+    for (const member of members) {
+      const email = text(member.email, 190).toLowerCase();
+      const [[existing]] = await connection.execute(
+        `SELECT u.id, u.department_id AS departmentId, u.active
+           FROM users u WHERE LOWER(u.email) = LOWER(?) LIMIT 1 FOR UPDATE`,
+        [email]
+      );
+      if (existing) {
+        if (Number(existing.departmentId) === departmentId && Boolean(existing.active)) {
+          linked.push({ id: existing.id, email });
+        } else {
+          skipped.push({ email, reason: 'An account with this email already exists.' });
+        }
+        continue;
+      }
+
+      const password = temporaryPassword();
+      const passwordHash = await bcrypt.hash(password, 12);
+      const name = text(`${member.firstName} ${member.lastName}`, 150);
+      const [result] = await connection.execute(
+        `INSERT INTO users (department_id, name, email, phone, password_hash, role)
+         VALUES (?, ?, ?, ?, ?, 'committee')`,
+        [departmentId, name, email, member.phone || null, passwordHash]
+      );
+      await assignRole(connection, result.insertId, 'committee', req.user.id);
+      await writeAudit(connection, req.user.id, 'user_imported', 'user', String(result.insertId), {
+        email, role: 'committee', departmentId, source: 'procurement_committee'
+      });
+      created.push({
+        id: result.insertId,
+        name,
+        email,
+        temporaryPassword: password
+      });
+    }
+
+    await connection.commit();
+    return res.json({
+      message: 'Committee member account import completed.',
+      created,
+      linked,
+      skipped
+    });
+  } catch (error) {
+    try { await connection.rollback(); } catch {}
+    return next(error);
+  } finally { connection.release(); }
+});
+
 router.get('/users', async (req, res, next) => {
   try {
     const columns = { created: 'u.created_at', login: 'u.last_login_at', updated: 'u.updated_at' };

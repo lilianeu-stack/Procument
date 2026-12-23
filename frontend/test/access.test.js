@@ -340,11 +340,9 @@ test('procurement processing is an internal workflow page opened by the admin sh
   assert.equal(canAccessPage('requestor', PROCUREMENT_PROCESSING_PAGE), false);
 });
 
-test('Procurement Committee is available to administrators, procurement, committee and Finance', () => {
+test('Procurement Committee is not available to Committee accounts', () => {
   assert.equal(canAccessPage('admin', PROCUREMENT_COMMITTEE_PAGE), true);
-  assert.equal(canAccessPage('procurement', PROCUREMENT_COMMITTEE_PAGE), true);
-  assert.equal(canAccessPage('committee', PROCUREMENT_COMMITTEE_PAGE), true);
-  assert.equal(canAccessPage('finance', PROCUREMENT_COMMITTEE_PAGE), true);
+  assert.equal(canAccessPage('committee', PROCUREMENT_COMMITTEE_PAGE), false);
   assert.equal(canAccessPage('requestor', PROCUREMENT_COMMITTEE_PAGE), false);
   assert.equal(canAccessPage('supervisor', PROCUREMENT_COMMITTEE_PAGE), false);
 });
@@ -508,7 +506,7 @@ test('Finance, HOD and Petty Cash users have isolated payment workspaces', () =>
 test('Finance sidebar lists its workspace pages, Messages, Notifications, archive and Profile in order', () => {
   const finance = ROLE_NAVIGATION.finance[0];
   const menuItems = finance.links.map(({ name }) => name);
-  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Procurement Committee', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
+  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
   assert.equal(finance.section, 'FINANCE WORKSPACE');
   const sidebar = readFileSync(new URL('../src/components/portals/FinanceSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);

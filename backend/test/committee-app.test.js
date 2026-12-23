@@ -2040,10 +2040,30 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     });
     assert.equal(createdCommitteeMember.response.status, 201, createdCommitteeMember.data.message);
     createdCommitteeMemberIds.push(createdCommitteeMember.data.id);
+    const [[committeeDepartment]] = await pool.execute(
+      `SELECT d.id FROM departments d
+       JOIN departments parent ON parent.id = d.parent_id
+       WHERE LOWER(parent.name) = 'finance'
+         AND LOWER(d.name) = 'procurement committee'
+       LIMIT 1`
+    );
+    assert.ok(committeeDepartment, 'Finance must contain the Procurement Committee subdepartment.');
+    const committeeAccount = await createUser(
+      `QA Subdepartment Committee ${stamp}`,
+      committeeMember.email,
+      'committee',
+      Number(committeeDepartment.id)
+    );
     const deniedCommitteeSend = await request('/rfqs/send-to-committee', {
       method: 'POST', user: users.requesterA, body: { rfqIds: [rfq.data.id] }
     });
     assert.equal(deniedCommitteeSend.response.status, 403);
+    const committeePreview = await request(
+      `/rfqs/committee-preview?rfqIds=${rfq.data.id}`,
+      { user: users.procurement }
+    );
+    assert.equal(committeePreview.response.status, 200, committeePreview.data.message);
+    assert.ok(committeePreview.data.members.some((member) => Number(member.id) === committeeAccount.id));
 
     const openedStatus = await request(`/rfqs/${rfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.equal(openedStatus.data.summary.Opened, 3);
@@ -2102,7 +2122,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
 
     const committeeSend = await request('/rfqs/send-to-committee', {
       method: 'POST', user: users.procurement,
-      body: { rfqIds: [rfq.data.id, singleRfq.data.id], memberIds: [createdCommitteeMember.data.id] }
+      body: { rfqIds: [rfq.data.id, singleRfq.data.id], userIds: [committeeAccount.id] }
     });
     assert.equal(committeeSend.response.status, 200, committeeSend.data.message);
     assert.equal(committeeSend.data.failed, 0);

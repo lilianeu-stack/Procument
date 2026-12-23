@@ -167,6 +167,87 @@ function Notice({ notice, onClose }) {
   </div>;
 }
 
+function CommitteeAccountImportDialog({ members, department, onClose, onImport }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (busy || !department || !members.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      setResult(await onImport({
+        departmentId: department.id,
+        memberIds: members.map((member) => member.id)
+      }));
+    } catch (exception) {
+      setError(exception.message || 'Committee member accounts could not be imported.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyPassword(password) {
+    try {
+      await navigator.clipboard.writeText(password);
+    } catch {
+      setError('Could not copy the password. Select and copy it manually.');
+    }
+  }
+
+  return <Modal title="Import Procurement Committee users" onClose={() => !busy && onClose()}>
+    {result ? <div className="space-y-4">
+      <p className="text-sm font-bold">Account import completed</p>
+      <p className="text-xs text-black">
+        {result.created.length} account{result.created.length === 1 ? '' : 's'} created in Finance → {department.name};
+        {' '}{result.linked.length} already linked and {result.skipped.length} skipped.
+      </p>
+      {result.created.length > 0 && <>
+        <p className="text-xs text-black">Share these one-time temporary passwords securely. They will not be shown again.</p>
+        <div className="max-h-64 overflow-auto rounded-lg border border-subtle">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50"><tr>
+              {['Name', 'Email', 'Temporary password'].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}
+            </tr></thead>
+            <tbody className="divide-y">{result.created.map((account) => <tr key={account.id}>
+              <td className="px-3 py-2 font-semibold">{account.name}</td>
+              <td className="px-3 py-2">{account.email}</td>
+              <td className="px-3 py-2 font-mono">
+                <span>{account.temporaryPassword}</span>
+                <button type="button" onClick={() => copyPassword(account.temporaryPassword)} className="ml-2 underline">Copy</button>
+              </td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </>}
+      {result.linked.length > 0 && <p className="text-xs text-black">Already in this subdepartment: {result.linked.map((account) => account.email).join(', ')}</p>}
+      {result.skipped.length > 0 && <div className="text-xs text-black">
+        <p className="font-bold">Existing accounts left unchanged:</p>
+        <ul className="mt-1 list-disc pl-5">{result.skipped.map((account) => <li key={account.email}>{account.email} — {account.reason}</li>)}</ul>
+      </div>}
+      <ErrorMessage>{error}</ErrorMessage>
+      <div className="flex justify-end border-t border-subtle pt-3">
+        <button type="button" onClick={onClose} className={primaryActionClass}>Done</button>
+      </div>
+    </div> : <div className="space-y-4">
+      <p className="text-sm text-black">
+        Create user accounts for {members.length} contact{members.length === 1 ? '' : 's'} using the Committee Member role
+        and assign them to Finance → {department?.name || 'Procurement Committee'}.
+        Accounts with an existing email will not be changed.
+      </p>
+      {!department && <ErrorMessage>The Finance → Procurement Committee subdepartment is not available. Create it before importing.</ErrorMessage>}
+      <ErrorMessage>{error}</ErrorMessage>
+      <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+        <button type="button" disabled={busy} onClick={onClose} className={secondaryActionClass}>Cancel</button>
+        <button type="button" disabled={busy || !department || !members.length} onClick={submit} className={primaryActionClass}>
+          {busy ? 'Importing...' : `Import ${members.length} members`}
+        </button>
+      </div>
+    </div>}
+  </Modal>;
+}
+
 function UserForm({ departments, roleOptions, rolesLoading, initial, defaultDepartmentId, onClose, onSubmit }) {
   const editing = Boolean(initial);
   const assignedRoleSlugs = initial
@@ -887,7 +968,7 @@ export function AccessControlPage({
 }
 
 export function UsersPage({
-  users, departments, onCreateUser, onToggleUser, onCreateDepartment, onDepartmentUsers,
+  users, departments, committeeMembers = [], onCreateUser, onImportCommitteeMembers, onToggleUser, onCreateDepartment, onDepartmentUsers,
   onUpdateDepartment, onDeleteDepartment, onUpdateUser, onDeleteUser,
   onResetPassword, onBulkValidate, onBulkImport, onUserActivity, onReportFilters,
   onGetAssignableRoles
@@ -920,6 +1001,9 @@ export function UsersPage({
   const [pageIndex, setPageIndex] = useState(1);
   const requestSequence = useRef(0);
   const dialogSubmitting = useRef(false);
+  const committeeDepartment = departments.find((department) =>
+    department.parentName?.toLowerCase() === 'finance'
+    && department.name.toLowerCase() === 'procurement committee');
 
   useEffect(() => {
     if (!onReportFilters) return;
@@ -1146,6 +1230,7 @@ export function UsersPage({
         <button type="button" onClick={() => setDialog('department')} className={secondaryActionClass}><Building2 size={14} />Add department</button>
         <button type="button" onClick={() => setDialog('user')} className={primaryActionClass}><Plus size={14} />Add user</button>
         <button type="button" onClick={() => setDialog('bulk')} className={secondaryActionClass}><FileSpreadsheet size={14} />Add users by template</button>
+        {committeeMembers.length > 0 && <button type="button" onClick={() => setDialog('committee-import')} className={secondaryActionClass}><Users size={14} />Import committee members</button>}
       </div>}
     >
       <div className="overflow-x-auto p-5">
@@ -1351,6 +1436,16 @@ export function UsersPage({
       refreshCurrentDepartment();
       return result;
     }} onClose={closeDialog} />}
+    {dialog === 'committee-import' && <CommitteeAccountImportDialog
+      members={committeeMembers}
+      department={committeeDepartment}
+      onClose={closeDialog}
+      onImport={async (payload) => {
+        const result = await run(() => onImportCommitteeMembers(payload), 'Committee member accounts imported.');
+        refreshCurrentDepartment();
+        return result;
+      }}
+    />}
     {dialog === 'toggle-user' && selectedUser && <ConfirmDialog
       title={`${requestedActive ? 'Activate' : 'Deactivate'} account · ${selectedUser.name}`}
       message={`${requestedActive ? 'Activate' : 'Deactivate'} ${selectedUser.name} (${selectedUser.email})? Confirm only if this status change is intended.`}

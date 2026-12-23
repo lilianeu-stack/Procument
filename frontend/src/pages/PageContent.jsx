@@ -182,7 +182,6 @@ export default function PageContent({
       rfqs={data.rfqs} requisitions={data.requisitions} suppliers={data.suppliers}
       quotations={data.quotations} user={data.user} query={query}
       initialRequisitionId={query.requisition} autoOpenCreate={Boolean(query.requisition)}
-      committeeMembers={data.committeeMembers}
       onCreate={actions.onCreateRFQ} onLoadQuotes={actions.onLoadQuotes}
       onSendToCommittee={actions.onSendRfqToCommittee}
       onPreviewCommittee={actions.onPreviewCommittee}
@@ -226,7 +225,9 @@ export default function PageContent({
       user={data.user}
       users={data.users}
       departments={data.departments}
+      committeeMembers={data.committeeMembers}
       onCreateUser={actions.onCreateUser}
+      onImportCommitteeMembers={actions.onImportCommitteeMembers}
       onToggleUser={actions.onToggleUser}
       onCreateDepartment={actions.onCreateDepartment}
       onDepartmentUsers={actions.onDepartmentUsers}

@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
-  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PROCUREMENT_COMMITTEE_PAGE,
+  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS,
   PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
   RECEIVED_REQUESTS_PAGE, rolesForUser, STOCKKEEPER_PAGES
 } from './access.js';
@@ -23,7 +23,6 @@ const procurementIcons = {
   Overview: LayoutDashboard,
   [RECEIVED_REQUESTS_PAGE]: Inbox,
   [PROCUREMENT_PROCESSING_PAGE]: ClipboardCheck,
-  [PROCUREMENT_COMMITTEE_PAGE]: Users,
   RFQs: FileText,
   'Email Inbox': Mail,
   Messages: MessageSquare,

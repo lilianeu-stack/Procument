@@ -283,8 +283,9 @@ test('Send to Committee previews recipient content and stores one decision per l
 
   assert.match(rfqs, /openCommitteeReview/);
   assert.match(rfqs, /onSendToCommittee\(payload\)/);
-  assert.match(modal, /memberIds: selectedMembers/);
+  assert.match(modal, /userIds: selectedMembers/);
   assert.match(modal, /Select at least one committee member/);
+  assert.match(modal, /Active Committee Member accounts in Finance/);
   assert.match(modal, /Message from Procurement/);
   assert.match(modal, /Accept/);
   assert.match(modal, /Deny/);
@@ -709,7 +710,10 @@ test('Procurement Committee page exposes the contact fields and CRUD actions', (
   assert.match(page, /onCreate/);
   assert.match(page, /onUpdate\(editingMember\.id, form\)/);
   assert.match(page, /onDelete\(deletingMember\.id\)/);
-  assert.match(sidebar, /PROCUREMENT_COMMITTEE_PAGE, icon: Users/);
+  assert.doesNotMatch(sidebar, /PROCUREMENT_COMMITTEE_PAGE, icon: Users/);
+  const usersPage = source('../src/pages/AdminPages.jsx');
+  assert.match(usersPage, /Import committee members/);
+  assert.match(usersPage, /onImportCommitteeMembers/);
 });
 
 test('supplier page presents the public RFQ quotation form without internal prices', () => {

@@ -220,7 +220,7 @@ const restrictedPages = {
   [PROCUREMENT_PROCESSING_PAGE]: ['admin', 'procurement'],
   'Email Inbox': ['admin', 'procurement'],
   Messages: ['admin', 'procurement'],
-  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'committee', 'finance'],
+  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'finance'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
   [ACCESS_CONTROL_PAGE]: ['admin'],
@@ -493,7 +493,7 @@ export function canAccessPage(roleOrUser, page) {
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
       if (assignedRole === 'committee') {
-        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
+        const committeePages = ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
         const paymentApprovalPages = hasPaymentApprovalPermission(user)
           && ['Finance Dashboard', 'Payment Requests'].includes(target);
         return committeePages.includes(target) || paymentApprovalPages;
@@ -613,7 +613,7 @@ export function defaultPageForUser(user) {
       : role === 'procurement'
         ? [...PROCUREMENT_PAGES]
 
-        : role === 'committee' ? [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
+        : role === 'committee' ? ['RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
           : role === 'auditor' ? ['Audit logs', PROFILE_PAGE]
             : portalForRole(role) === PORTALS.SUPERVISOR ? SUPERVISOR_PAGES
               : portalForRole(role) === PORTALS.REQUESTER ? REQUESTER_PAGES

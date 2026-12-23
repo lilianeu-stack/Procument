@@ -114,7 +114,7 @@ async function indexExists(table, index) {
 export const DEPARTMENT_HIERARCHY = Object.freeze({
   Facility: ['IT'],
   Education: [],
-  Finance: ['Procurement', 'Petty Cash', 'Stores'],
+  Finance: ['Procurement', 'Procurement Committee', 'Petty Cash', 'Stores'],
   Family: [],
   'Leadership Institute': [],
   HHR: [],
@@ -128,6 +128,9 @@ const LEGACY_DEPARTMENT_NAMES = Object.freeze({
   Storekeeper: 'Stores',
   StoreKeeper: 'Stores',
   Procument: 'Procurement',
+  'Procument Committee': 'Procurement Committee',
+  'Procument Commitee': 'Procurement Committee',
+  'Procurement Commitee': 'Procurement Committee',
   'Petty Chash': 'Petty Cash'
 });
 const DEFAULT_DEPARTMENT_REASSIGNMENT = 'Procurement';
@@ -145,7 +148,8 @@ async function reassignDepartmentReferences(fromId, toId) {
 // Departments form a two-level hierarchy: department -> subdepartment. This
 // seeder is idempotent and prunes departments outside the approved structure.
 // Linked users and historical records are reassigned to Procurement, never
-// deleted.
+// deleted. Existing Procurement Committee departments are retained and placed
+// under Finance as part of the approved hierarchy.
 export async function seedDepartmentHierarchy() {
   const currentRows = async () => (await pool.execute(
     'SELECT id, name, parent_id AS parentId FROM departments ORDER BY id'

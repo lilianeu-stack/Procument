@@ -7,7 +7,7 @@ import {
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import {
-  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
+  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROFILE_PAGE,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser, workspacePageGroupsForUser
 } from '../../utils/access.js';
 import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
@@ -33,7 +33,6 @@ const groups = [
     { name: 'Users', icon: Users },
     { name: ACCESS_CONTROL_PAGE, icon: KeyRound },
     { name: 'Audit logs', icon: Activity },
-    { name: PROCUREMENT_COMMITTEE_PAGE, icon: Users },
     { name: PROFILE_PAGE, icon: UserRound }
   ] }
 ];

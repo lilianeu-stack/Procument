@@ -374,7 +374,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
 }
 export default function RfqsPage({
   rfqs = [], requisitions = [], suppliers = [], quotations = [], user = {}, query = {},
-  committeeMembers = [], initialRequisitionId, autoOpenCreate = false,
+  initialRequisitionId, autoOpenCreate = false,
   onCreate, onLoadQuotes, onAward, onLoadEmailDeliveries,
   onRetryFailedEmails, onResendRfqEmail, onSendToCommittee, onPreviewCommittee,
   onLoadCommitteeReviews, onResendCommitteeReview,
@@ -877,7 +877,6 @@ export default function RfqsPage({
 
     {reviewOpen && <CommitteeReviewModal
       rfqIds={reviewRfqIds}
-      members={committeeMembers}
       onClose={() => setReviewOpen(false)}
       onPreview={onPreviewCommittee}
       onSend={sendCommitteeReview}

@@ -1092,6 +1092,7 @@ export default function App() {
     onStoreDecision: (id, decision) => mutate(`/store-requests/${id}/decision`, { decision }, 'PATCH'),
     onIssueStoreRequest: (id) => mutate(`/store-requests/${id}/issue`, {}, 'PATCH'),
     onCreateUser: (form) => mutate('/admin/users', form),
+    onImportCommitteeMembers: (form) => mutate('/admin/users/import-committee-members', form),
     onToggleUser: (id, active) => mutate(`/admin/users/${id}/status`, { active }, 'PATCH'),
     onCreateDepartment: (form) => mutate('/admin/departments', form),
     onDepartmentUsers: (id) => api(`/admin/departments/${id}/users`),

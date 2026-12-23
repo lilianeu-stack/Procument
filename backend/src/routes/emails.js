@@ -16,6 +16,39 @@ import { requisitionDisplayReference } from '../utils/requisition-display.js';
 const router = Router();
 const managers = ['admin', 'procurement'];
 
+async function listCommitteeAccounts(connection, userIds = []) {
+  const selectedClause = userIds.length
+    ? `AND u.id IN (${userIds.map(() => '?').join(',')})`
+    : '';
+  const [rows] = await connection.execute(
+    `SELECT u.id AS userId, u.name, u.email, u.phone,
+        cm.id AS committeeMemberId
+       FROM users u
+       JOIN departments d ON d.id = u.department_id
+       JOIN departments parent ON parent.id = d.parent_id
+       LEFT JOIN procurement_committee_members cm ON LOWER(cm.email) = LOWER(u.email)
+      WHERE u.active = TRUE
+        AND LOWER(parent.name) = 'finance'
+        AND LOWER(d.name) = 'procurement committee'
+        ${selectedClause}
+      ORDER BY u.name, u.id`,
+    userIds
+  );
+  return rows.map((row) => {
+    const [firstName, ...lastName] = String(row.name || '').trim().split(/\s+/);
+    return {
+      id: row.userId,
+      userId: row.userId,
+      committeeMemberId: row.committeeMemberId || null,
+      firstName: firstName || '',
+      lastName: lastName.join(' '),
+      name: row.name,
+      email: row.email,
+      phone: row.phone || ''
+    };
+  });
+}
+
 router.get('/rfqs/:id/email-deliveries', allowRoles(...managers), async (req, res, next) => {
   try {
     const [[rfq]] = await pool.execute('SELECT id, reference FROM rfqs WHERE id = ?', [req.params.id]);
@@ -30,11 +63,7 @@ router.get('/rfqs/:id/email-deliveries', allowRoles(...managers), async (req, re
 router.get('/rfqs/committee-preview', allowRoles(...managers), async (req, res, next) => {
   try {
     const report = await buildCommitteeReport(req.query.rfqIds);
-    const [members] = await pool.execute(
-      `SELECT id, first_name AS firstName, last_name AS lastName, email
-       FROM procurement_committee_members
-       ORDER BY last_name, first_name, id`
-    );
+    const members = await listCommitteeAccounts(pool);
     return res.json({ report, members });
   } catch (error) { return next(error); }
 });
@@ -56,38 +85,31 @@ function readableGeneratedAt(value, settings) {
 
 router.post('/rfqs/send-to-committee', allowRoles(...managers), async (req, res, next) => {
   const rfqIds = parseRfqIds(req.body?.rfqIds);
-  const selectedMemberIds = req.body?.memberIds;
+  const selectedUserIds = req.body?.userIds;
   const recommendationsInput = req.body?.recommendations;
 
   try {
     let members;
-    if (selectedMemberIds !== undefined && selectedMemberIds !== null) {
-      if (!Array.isArray(selectedMemberIds) || !selectedMemberIds.length) {
-        return res.status(400).json({ message: 'Select at least one committee member to receive this review.' });
+    if (req.body?.memberIds !== undefined && selectedUserIds === undefined) {
+      return res.status(400).json({ message: 'Select users from the Finance Procurement Committee subdepartment.' });
+    }
+    if (selectedUserIds !== undefined) {
+      if (!Array.isArray(selectedUserIds) || !selectedUserIds.length) {
+        return res.status(400).json({ message: 'Select at least one Finance Procurement Committee user to receive this review.' });
       }
-      const memberIds = [...new Set(selectedMemberIds.map(Number))];
-      if (memberIds.some((id) => !Number.isSafeInteger(id) || id < 1)) {
-        return res.status(400).json({ message: 'One or more selected committee members are invalid.' });
+      const userIds = [...new Set(selectedUserIds.map(Number))];
+      if (userIds.some((id) => !Number.isSafeInteger(id) || id < 1)) {
+        return res.status(400).json({ message: 'One or more selected committee users are invalid.' });
       }
-      [members] = await pool.execute(
-        `SELECT id, first_name AS firstName, last_name AS lastName, email
-         FROM procurement_committee_members
-         WHERE id IN (${memberIds.map(() => '?').join(',')})
-         ORDER BY last_name, first_name, id`,
-        memberIds
-      );
-      if (members.length !== memberIds.length) {
-        return res.status(404).json({ message: 'One or more selected committee members could not be found.' });
+      members = await listCommitteeAccounts(pool, userIds);
+      if (members.length !== userIds.length) {
+        return res.status(404).json({ message: 'One or more selected committee users could not be found in Finance → Procurement Committee.' });
       }
     } else {
-      [members] = await pool.query(
-        `SELECT id, first_name AS firstName, last_name AS lastName, email
-         FROM procurement_committee_members
-         ORDER BY last_name, first_name, id`
-      );
+      members = await listCommitteeAccounts(pool);
     }
     if (!members.length) {
-      return res.status(409).json({ message: 'Add Procurement Committee members before sending an RFQ.' });
+      return res.status(409).json({ message: 'Add users to the Finance Procurement Committee subdepartment before sending an RFQ.' });
     }
 
     const report = await buildCommitteeReport(rfqIds);
@@ -151,7 +173,7 @@ router.post('/rfqs/send-to-committee', allowRoles(...managers), async (req, res,
              (rfq_id, token, committee_member_id, created_by, recipient_name, recipient_email,
               recommended_supplier_id, reason, report_snapshot, status)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
-          [section.id, token, member.id || null, req.user.id, recipientName, member.email,
+          [section.id, token, member.committeeMemberId || null, req.user.id, recipientName, member.email,
             recommendation?.supplierId || null, recommendation?.reason || null,
             JSON.stringify(snapshot)]
         );
