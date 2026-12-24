@@ -133,7 +133,7 @@ export default function NotificationsPage({
           <CheckCheck size={14} />Mark all as read
         </button>}
         {totalCount > 0 && <button type="button" disabled={busyAll || busyId !== null} onClick={removeAll}
-          className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">
+          className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-black transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">
           <Trash2 size={14} />Delete all
         </button>}
       </div>}>

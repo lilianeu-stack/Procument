@@ -7,8 +7,8 @@ import {
 } from 'lucide-react';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
-  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PROCUREMENT_COMMITTEE_PAGE,
-  PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
+  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PAYMENT_DOCUMENTS_PAGE,
+  PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
   RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, STOCKKEEPER_PAGES
 } from './access.js';
 
@@ -31,6 +31,7 @@ const procurementIcons = {
   Notifications: Bell,
   [PROFILE_PAGE]: UserRound,
   'Purchase orders': ShoppingCart,
+  [PAYMENT_DOCUMENTS_PAGE]: FileText,
   'Goods receipts': ArrowDownToLine,
   Suppliers: Truck,
   'Stock overview': Boxes,
@@ -44,6 +45,7 @@ const ROLE_NAVIGATION = {
       ['Supervisor Dashboard', LayoutDashboard],
       ['My Procurement Requests', ClipboardList, 'My Requests'],
       ['Stock Overview', Boxes],
+      ['Good Received Notes', ClipboardCheck],
       [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       [DOCUMENT_ARCHIVE_PAGE, Archive],
@@ -79,13 +81,14 @@ const ROLE_NAVIGATION = {
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
       [FINANCE_PAGES[1], Wallet],
+      [PAYMENT_DOCUMENTS_PAGE, FileText],
       [PROCUREMENT_COMMITTEE_PAGE, Users],
-      [FINANCE_PAGES[3], MessageSquare],
+      [FINANCE_PAGES[4], MessageSquare],
       [INTERNAL_MEETINGS_PAGE, Video],
-      [FINANCE_PAGES[5], Bell],
-      [FINANCE_PAGES[6], Archive],
-      [FINANCE_PAGES[7], UserRound],
-      [FINANCE_PAGES[2], FileText]
+      [FINANCE_PAGES[6], Bell],
+      [FINANCE_PAGES[7], Archive],
+      [FINANCE_PAGES[8], UserRound],
+      [FINANCE_PAGES[3], FileText]
     ) }
   ],
   petty_cash: [
@@ -108,7 +111,7 @@ const ROLE_NAVIGATION = {
       [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       ['Purchase orders', ShoppingCart],
-      ['Goods receipts', ArrowDownToLine],
+      ['Documents for payment', FileText],
       ['Suppliers', Truck],
       [PROCUREMENT_PROCESSING_PAGE, ClipboardCheck]
     ) },
@@ -116,6 +119,7 @@ const ROLE_NAVIGATION = {
     { section: 'INVENTORY', links: links(
       ['Stock overview', Boxes],
       ['Stock movements', Activity],
+      ['Goods receipts', ArrowDownToLine],
       ['Store requests', ArrowDownToLine]
     ) },
     { section: 'ADMINISTRATION', links: links(
@@ -128,13 +132,20 @@ const ROLE_NAVIGATION = {
   ],
   procurement: [
     { section: 'PROCUREMENT WORKSPACE', links: [
-      ...PROCUREMENT_PAGES.map((name) => ({
+      ...PROCUREMENT_PAGES.filter((name) => name !== 'Goods receipts').map((name) => ({
         name,
         label: name === 'Overview' ? 'Dashboard' : undefined,
         icon: procurementIcons[name] || ClipboardCheck
       })),
       { name: PROFILE_PAGE, icon: UserRound }
-    ] }
+    ] },
+    { section: 'INVENTORY', links: links(
+      ['Stock overview', Boxes],
+      ['Stock movements', Activity],
+      ['Goods receipts', ArrowDownToLine],
+      ['Store requests', ArrowDownToLine]
+    ) },
+    { section: 'ADMINISTRATION', links: links(['Users', Users]) }
   ],
   committee: [
     { section: 'COMMITTEE WORKSPACE', links: links(
@@ -165,6 +176,8 @@ export function roleNavigationGroupsForUser(user) {
     const portal = portalForRole(role);
     const roleGroups = role === 'auditor' ? ROLE_NAVIGATION.admin : ROLE_NAVIGATION[role] || [];
     for (const group of roleGroups) {
+      if (role === 'procurement' && group.section === 'ADMINISTRATION'
+        && (assignedRoles.has('admin') || assignedRoles.has('auditor'))) continue;
       const visibleLinks = group.links
         .filter((link) => canAccessPage(user, link.name))
         .map((link) => ({ ...link, portal }));

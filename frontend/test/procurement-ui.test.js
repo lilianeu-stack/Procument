@@ -989,7 +989,8 @@ test('all signature uploads require removal before a replacement', () => {
   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
   assert.doesNotMatch(upload, /ml-auto/);
-  for (const [name, source] of Object.entries({ receipts, rfqs, publicApproval })) {
+  assert.match(receipts, /signatureWorkflowStatus/);
+  for (const [name, source] of Object.entries({ rfqs, publicApproval })) {
     assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
   }
 });

@@ -23,7 +23,7 @@ export default function Breadcrumbs({ items = [], className = '', wrap = true, i
   return <nav aria-label="Breadcrumb" className={`no-print ${className}`.trim()}>
     <ol className={`flex ${wrap ? 'flex-wrap' : 'flex-nowrap whitespace-nowrap'} items-center gap-x-2 gap-y-1 text-xs`}>
       {items.map((item, index) => <li key={`${item.label}-${index}`} className="inline-flex items-center gap-2">
-        {index > 0 && <span aria-hidden="true" className="text-black/50">&gt;</span>}
+        {index > 0 && <span aria-hidden="true" className="text-black">&gt;</span>}
         {item.onClick
           ? <button type="button" onClick={item.onClick}
             className="rounded-sm font-semibold text-black hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">

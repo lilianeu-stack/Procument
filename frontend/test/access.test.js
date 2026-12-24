@@ -245,7 +245,7 @@ test('Finance and Petty Cash multi-role navigation excludes every unassigned por
   });
   assert.deepEqual(groups.map(({ section }) => section), ['FINANCE WORKSPACE', 'PETTY CASH WORKSPACE']);
   assert.deepEqual(groups.map(({ links }) => links.map(({ name }) => name)), [
-    ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Profile', 'Reports'],
+    ['Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Messages', 'Notifications', 'Profile', 'Reports'],
     ['Petty Cash Dashboard', 'Instructions', 'Notifications', 'Profile', 'Reports']
   ]);
   assert.deepEqual(groups.map(({ portal }) => portal), ['finance', 'petty-cash']);
@@ -510,7 +510,7 @@ test('Finance sidebar lists its workspace pages, Messages, Notifications, archiv
   const finance = ROLE_NAVIGATION.finance[0];
   const menuItems = finance.links.map(({ name }) => name);
   assert.deepEqual(menuItems, [
-    'Finance Dashboard', 'Payment Requests', 'Procurement Committee', 'Messages',
+    'Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Procurement Committee', 'Messages',
     INTERNAL_MEETINGS_PAGE, 'Notifications', 'Document Archive', 'Profile', 'Reports'
   ]);
   assert.equal(finance.section, 'FINANCE WORKSPACE');
