@@ -116,10 +116,11 @@ export default function PurchaseOrderDocument({ order = {} }) {
     <section className="official-po-approval">
       <p className="official-po-signoff">Sincerely Yours,</p>
       <div className="official-po-signature-grid">
-        <SignatureLine label="Prepared By:" name={order.preparedBy} signature={order.preparedSignature} />
-        {order.approvedSignature
-          ? <SignatureLine label="Approved By:" name={order.approvedBy} date={dateLabel(order.approvedAt)} signature={order.approvedSignature} />
-          : null}
+        {approved
+          ? order.approvedSignature
+            ? <SignatureLine label="Approved By:" name={order.approvedBy} date={dateLabel(order.approvedAt)} signature={order.approvedSignature} />
+            : null
+          : <SignatureLine label="Prepared By:" name={order.preparedBy} signature={order.preparedSignature} />}
       </div>
     </section>
 

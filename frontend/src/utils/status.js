@@ -138,6 +138,14 @@ export function statusLabel(value) {
   return STATUS_LABELS[value] || String(value);
 }
 
+export function paymentDocumentStatus(value) {
+  if (['Finance Approved', 'Payment Completed'].includes(value)) return 'Completed';
+  if (['Finance Rejected', 'Petty Cash Rejected'].includes(value)) return 'Rejected';
+  if (value === 'Payment Disputed') return 'Payment Disputed';
+  if (value === 'Cancelled') return 'Cancelled';
+  return 'Pending';
+}
+
 export function statusTone(value) {
   return STATUS_TONES[value] || 'slate';
 }

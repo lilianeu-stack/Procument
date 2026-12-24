@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import Modal from './Modal.jsx';
 import { ErrorMessage, FormActions } from './PageCard.jsx';
-import SignatureUpload from './SignatureUpload.jsx';
 import {
   DocumentField, DocumentHeader, DocumentInfo, DocumentTitle
 } from '../documents/DocumentTemplate.jsx';
@@ -21,10 +20,6 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
 
   const [form, setForm] = useState({
     grnDate: TODAY,
-    receivedByName: '',
-    verifiedByName: '',
-    receivedBySignature: null,
-    verifiedBySignature: null,
     lines: receivableLines.map((line) => ({
       purchaseOrderItemId: line.purchaseOrderItemId,
       quantity: String(line.outstandingQuantity),
@@ -50,17 +45,11 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
     try {
       if (!form.grnDate) throw new Error('Choose the GRN date.');
       if (form.grnDate < TODAY) throw new Error('The GRN date cannot be in the past.');
-      if (!form.receivedBySignature) throw new Error('Upload the Received by signature image.');
-      if (!form.verifiedBySignature) throw new Error('Upload the Verified by signature image.');
       const response = await onSubmit({
         purchaseOrderId: Number(order.id),
         source: `${supplier?.supplierName || 'Supplier'} · ${order.reference}`,
         suppliedBy: supplierBlock(supplier),
         grnDate: form.grnDate,
-        receivedByName: form.receivedByName,
-        verifiedByName: form.verifiedByName,
-        receivedBySignature: form.receivedBySignature,
-        verifiedBySignature: form.verifiedBySignature,
         lines: form.lines.map((line) => ({
           purchaseOrderItemId: Number(line.purchaseOrderItemId),
           quantity: Number(line.quantity),
@@ -86,9 +75,15 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
       {result && <div role="status" className="rounded-xl border border-brand bg-hover px-4 py-3 text-xs leading-5 text-black">
         <p className="font-extrabold">{result.message}</p>
         <p className="mt-1">
-          {result.emailDelivery?.ok
+          {result.signatureWorkflowStatus === 'Pending forwarding'
+            ? 'The note is saved and must be forwarded to the Reviewer (Supervisor) for the Verified by signature.'
+            : result.signatureWorkflowStatus === 'Pending supervisor'
+              ? 'The note was forwarded to the Reviewer (Supervisor) for the Verified by signature.'
+              : result.emailDelivery?.ok
             ? `Emailed to ${result.emailRecipient || supplier?.supplierEmail || 'the supplier'}.`
-            : `The GRN was recorded, but the email was not delivered: ${result.emailDelivery?.error?.message || result.emailDelivery?.reason || 'unknown email error'}`}
+              : result.emailDelivery
+                ? `The GRN was recorded, but the email was not delivered: ${result.emailDelivery?.error?.message || result.emailDelivery?.reason || 'unknown email error'}`
+                : 'The Good Received Note was recorded.'}
         </p>
       </div>}
       <section className="official-document business-document">
@@ -103,7 +98,7 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
           <DocumentField label="GRN date" value={form.grnDate} />
         </DocumentInfo>
 
-        {receivableLines.length ? <div className="overflow-x-auto">
+        {receivableLines.length ? <div className="overflow-x-auto rounded-lg border border-subtle">
           <table className="official-table">
             <colgroup>
               <col style={{ width: '12%' }} />
@@ -163,37 +158,10 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
               }} className="field mt-2" />
             </label>
           </div>
-          <div className="grid gap-6 sm:grid-cols-2">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Received by:</p>
-              <label className="mt-2 block text-xs font-bold text-black">Name
-                <input required value={form.receivedByName} onChange={(event) => setForm({ ...form, receivedByName: event.target.value })} className="field" />
-              </label>
-              <div className="mt-3">
-                <SignatureUpload
-                  label="Received by signature"
-                  value={form.receivedBySignature}
-                  onChange={(value) => setForm({ ...form, receivedBySignature: value })}
-                  disabled={busy}
-                />
-              </div>
-            </div>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-[.08em] text-black">Verified by:</p>
-              <label className="mt-2 block text-xs font-bold text-black">Name
-                <input required value={form.verifiedByName} onChange={(event) => setForm({ ...form, verifiedByName: event.target.value })} className="field" />
-              </label>
-              <div className="mt-3">
-                <SignatureUpload
-                  label="Verified by signature"
-                  value={form.verifiedBySignature}
-                  onChange={(value) => setForm({ ...form, verifiedBySignature: value })}
-                  disabled={busy}
-                />
-              </div>
-            </div>
-          </div>
-          <p className="mt-3 text-[10px] text-black">Upload both signature photos to create the GRN.</p>
+          <p className="rounded-lg border border-brand bg-hover px-3 py-3 text-xs leading-5 text-black">
+            Creating the note forwards it to the assigned Reviewer (Supervisor) for the Verified by signature.
+            Procurement adds the Received by signature after the Reviewer returns it.
+          </p>
         </div>
       </section>
 
@@ -204,7 +172,7 @@ export default function SupplierGRNForm({ supplier, order, onClose, onSubmit }) 
         </button>
       </div> : <FormActions
         busy={busy}
-        disabled={!receivableLines.length || !form.receivedBySignature || !form.verifiedBySignature}
+        disabled={!receivableLines.length}
         close={onClose}
         label="Create GRN"
         busyLabel="Creating…"

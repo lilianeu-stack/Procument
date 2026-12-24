@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, FileCheck2 } from 'lucide-react';
+import { FileCheck2 } from 'lucide-react';
 import PrintButton from '../ui/PrintButton.jsx';
 import PrintHeader from '../ui/PrintHeader.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
@@ -27,7 +27,9 @@ function Section({ title, icon: Icon, children, id }) {
   </section>;
 }
 
-export default function ProcurementDocumentView({ id, portalApi, navigate, query = {} }) {
+export default function ProcurementDocumentView({
+  id, portalApi, navigate, query = {}, onReferenceChange
+}) {
   const [request, setRequest] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -39,6 +41,7 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
+    setRequest(null);
     try {
       const response = await portalApi.getReceivedRequest(id);
       setRequest(response.requisition);
@@ -50,6 +53,11 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   }, [portalApi, id]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (onReferenceChange) {
+      onReferenceChange(id, request ? requisitionDisplayReference(request) : '');
+    }
+  }, [id, onReferenceChange, request]);
 
   function back() {
     const next = { ...query };
@@ -66,9 +74,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
   if (loading && !request) return <LoadingState label="Opening request document…" />;
   if (error || !request) return <>
     <ErrorState message={error} onRetry={load} />
-    <button type="button" onClick={back} className={primaryButtonClass()}>
-      <ArrowLeft size={14} />Back to Received Requests
-    </button>
   </>;
 
   const items = request.items || [];
@@ -83,10 +88,6 @@ export default function ProcurementDocumentView({ id, portalApi, navigate, query
 
     <div className="no-print flex flex-wrap items-center justify-between gap-3 border border-brand bg-white px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={back}
-          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-black hover:underline">
-          <ArrowLeft size={14} />Back to Received Requests
-        </button>
         <DownloadButton type="requisition" id={id} format="pdf" label="Download PDF" />
         <DownloadButton type="requisition" id={id} format="xlsx" label="Download Excel" />
         <PrintButton label="Print Document" />

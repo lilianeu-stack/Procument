@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, notifyRoles, writeAudit } from '../lib/events.js';
+import { completeProcurementWorkflow } from '../lib/procurement-completion.js';
 import { allowRoles, apiError } from '../middleware/auth.js';
 import { createMessage } from '../services/message-service.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -27,6 +28,13 @@ const DOCUMENT_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 ]);
 const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
+const PROCUREMENT_FINANCE_TRANSFER_SQL = `EXISTS (
+  SELECT 1 FROM payment_activity procurementTransfer
+   WHERE procurementTransfer.payment_request_id = pr.id
+     AND procurementTransfer.destination = 'Finance'
+     AND (procurementTransfer.action = 'sent_to_finance'
+       OR procurementTransfer.comments LIKE 'Sent to Finance from goods receipt for %')
+)`;
 
 // Attach the HHR/<department>/<MM>/<YY>/<0001> display reference of the
 // originating requisition. Stored PR-/PAY- references are left untouched.
@@ -187,7 +195,8 @@ async function activity(connection, requestId, instructionId, paymentId, user, a
 
 async function requestById(connection, requestId, lock = false) {
   const [rows] = await connection.execute(
-    `SELECT pr.id, pr.reference, pr.requisition_id AS requisitionId, pr.original_document_ref AS originalDocumentRef,
+    `SELECT pr.id, pr.reference, pr.requisition_id AS requisitionId,
+       pr.purchase_order_id AS purchaseOrderId, pr.original_document_ref AS originalDocumentRef,
        pr.department_id AS departmentId, pr.requester_id AS requesterId,
        pr.finance_reviewer_id AS financeReviewerId, pr.is_emergency AS isEmergency,
        pr.supervisor_id AS supervisorId,
@@ -208,6 +217,7 @@ async function requestById(connection, requestId, lock = false) {
        r.finance_notes AS financeNotes,
        r.justification, r.required_by AS requisitionRequiredBy, r.hod_destination AS hodDestination,
        r.finance_forwarded_at AS financeForwardedAt,
+       ${PROCUREMENT_FINANCE_TRANSFER_SQL} AS procurementFinanceForwarded,
        d.name AS department, requester.name AS requesterName, supervisor.name AS supervisorName,
        hod.name AS hodName, finance.name AS financeName, financeReviewer.name AS financeReviewerName,
        i.id AS instructionId,
@@ -247,7 +257,11 @@ async function paymentDetail(connection, row, { includeMomoIdentification = fals
          FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
       [row.requisitionId]
     )
-    : [[]];
+    : await connection.execute(
+      `SELECT item_name AS itemName, description, quantity, unit, NULL AS estimatedUnitCost
+         FROM payment_request_items WHERE payment_request_id = ? ORDER BY id`,
+      [row.id]
+    );
   const [documents] = await connection.execute(
     `SELECT id, instruction_id AS instructionId, payment_id AS paymentId, document_type AS documentType,
        file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
@@ -323,9 +337,8 @@ async function assertFinanceRequest(connection, requestId, user, lock = false) {
   const row = await requestById(connection, requestId, lock);
   const isAssignedEmergency = row?.isEmergency &&
     Number(row.financeReviewerId) === Number(user?.id);
-  // Emergency requests are restricted to the assigned Finance approver; all
-  // other Finance requests retain the existing forwarding checks.
-  if (!row || (!row.financeForwardedAt && !isAssignedEmergency)) {
+  const isProcurementForwarded = Number(row?.procurementFinanceForwarded) === 1;
+  if (!row || (!row.financeForwardedAt && !isAssignedEmergency && !isProcurementForwarded)) {
     throw httpError(404, 'Finance payment request not found.');
   }
   return row;
@@ -387,7 +400,7 @@ router.get('/hod/requests/:id', allowRoles('approver'), async (req, res, next) =
 router.get('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), async (req, res, next) => {
   try {
     const [requests] = await pool.execute(
-      `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.amount,
+      `SELECT pr.id, pr.reference, pr.title, pr.purpose AS description, pr.request_type AS requestType, pr.amount,
           pr.currency, pr.required_payment_date AS requestedDate, pr.status,
           pr.finance_decision AS financeDecision, pr.finance_reason AS financeReason,
           pr.created_at AS createdAt,
@@ -480,6 +493,29 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
   } catch (error) {
     return res.status(error.status || 400).json({ message: error.message });
   }
+  const requestType = String(req.body?.requestType || '').trim().toUpperCase();
+  const isService = requestType === 'SERVICE';
+  const isGoods = requestType === 'GOODS';
+  if (!isGoods && !isService) {
+    return res.status(400).json({ message: 'Select Goods or Service as the request type.' });
+  }
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const items = rawItems
+    .map((item) => ({
+      itemName: text(item?.itemName ?? item?.item_name ?? item?.name, 255),
+      description: text(item?.description, 2000),
+      quantity: Number(item?.quantity),
+      unit: text(item?.unit, 50) || 'unit',
+      remarks: text(item?.remarks, 500)
+    }))
+    .filter((item) => item.itemName || item.description || item.remarks || (Number.isFinite(item.quantity) && item.quantity > 0));
+  if (isGoods && items.length === 0) {
+    return res.status(400).json({ message: 'Add at least one item for a goods emergency request.' });
+  }
+  for (const [index, item] of items.entries()) {
+    if (!item.itemName) return res.status(400).json({ message: `Item ${index + 1} needs a name.` });
+    if (!Number.isFinite(item.quantity) || item.quantity < 1) return res.status(400).json({ message: `Item ${index + 1} needs a quantity of at least 1.` });
+  }
   if (!title) return res.status(400).json({ message: 'Enter a title for the emergency payment request.' });
   if (!description) return res.status(400).json({ message: 'Enter a description for the emergency payment request.' });
   if (!recipientName) return res.status(400).json({ message: 'Enter the name of the person who will approve or reject the request.' });
@@ -497,11 +533,19 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
     const [created] = await connection.execute(
       `INSERT INTO payment_requests
         (reference, original_document_ref, requester_id, finance_reviewer_id, is_emergency,
-         title, purpose, amount, currency, required_payment_date, status)
-       VALUES (?, 'Petty Cash Emergency', ?, NULL, 1, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
-      [reference, req.user.id, title, description, amountFromCents(amountCents), requestedDate]
+         title, purpose, request_type, amount, currency, required_payment_date, status)
+       VALUES (?, 'Petty Cash Emergency', ?, NULL, 1, ?, ?, ?, ?, 'RWF', ?, 'Pending Finance Review')`,
+      [reference, req.user.id, title, description, requestType, amountFromCents(amountCents), requestedDate]
     );
     const requestId = Number(created.insertId);
+    for (const item of items) {
+      await connection.execute(
+        `INSERT INTO payment_request_items
+          (payment_request_id, item_name, description, quantity, unit, remarks)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [requestId, item.itemName, item.description || null, item.quantity, item.unit || null, item.remarks || null]
+      );
+    }
     const [[displayData]] = await connection.execute(
       `SELECT pr.created_at AS createdAt, d.name AS displayDepartment,
           (SELECT COUNT(*) FROM payment_requests rr
@@ -573,6 +617,7 @@ router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, ne
           COALESCE(SUM(pr.status = 'Finance Rejected'), 0) AS rejected
          FROM payment_requests pr LEFT JOIN requisitions r ON r.id = pr.requisition_id
         WHERE r.finance_forwarded_at IS NOT NULL
+           OR ${PROCUREMENT_FINANCE_TRANSFER_SQL}
            OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?)`,
       [req.user.id]
     );
@@ -584,7 +629,8 @@ router.get('/finance/requests', allowRoles(...FINANCE_ROLES), async (req, res, n
   try {
     const status = text(req.query.status, 80);
     const search = text(req.query.search, 120);
-    const conditions = ['(r.finance_forwarded_at IS NOT NULL OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?))'];
+    const conditions = [`(r.finance_forwarded_at IS NOT NULL OR ${PROCUREMENT_FINANCE_TRANSFER_SQL}
+      OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?))`];
     const params = [req.user.id];
     if (status && status.toLowerCase() !== 'all') {
       const statuses = status.split(',').map((item) => item.trim()).filter(Boolean);
@@ -881,9 +927,10 @@ router.post('/finance/requests/:id/complete', allowRoles(...FINANCE_ROLES), asyn
       `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = NOW() WHERE id = ?`,
       [amountFromCents(amountCents), newStatus, requestId]
     );
-    if (row.requisitionId) {
-      await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [newStatus, row.requisitionId]);
-    }
+    await completeProcurementWorkflow(connection, {
+      requisitionId: row.requisitionId,
+      purchaseOrderId: row.purchaseOrderId
+    });
     const comments = `Bank transfer ${row.bankTransferNumber} via ${row.bankName}`;
     await activity(connection, requestId, null, null, req.user, 'Payment completed by bank transfer', comments, row.status, newStatus, 'Bank Transfer');
     await writeAudit(connection, req.user.id, 'payment_completed_bank_transfer', 'payment_request', requestId,

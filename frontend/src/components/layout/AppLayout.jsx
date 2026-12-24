@@ -3,27 +3,33 @@ import { RefreshCw } from 'lucide-react';
 import Sidebar from './Sidebar.jsx';
 import Topbar from './Topbar.jsx';
 import { PROFILE_PAGE, RECEIVED_REQUESTS_PAGE } from '../../utils/access.js';
+import useHeaderBreadcrumbs, { HeaderBreadcrumbContext } from './useHeaderBreadcrumbs.js';
 
 export default function AppLayout({
   user, portal, page, counts = {}, notifications, mobileNav, notificationsOpen, refreshing,
   portalLabel = 'Administrator Portal', onNavigate, onNotification, onToggleNotifications,
   onMarkNotificationRead, onMarkAllNotificationsRead, onDeleteNotification, onViewAllNotifications,
-  notificationBusy, onOpenMenu, onCloseMenu, onLogout, onRefresh, children
+  notificationBusy, onOpenMenu, onCloseMenu, onLogout, onRefresh, headerBreadcrumbs, children
 }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const isOverview = page === 'Overview';
+  const { breadcrumbRegistry, headerBreadcrumbs: headerItems } = useHeaderBreadcrumbs({
+    portal, page, onNavigate, headerBreadcrumbs
+  });
 
-  return <div className="min-h-screen bg-canvas">
+  return <HeaderBreadcrumbContext.Provider value={breadcrumbRegistry}>
+    <div className="min-h-screen bg-canvas">
     <Sidebar user={user} portal={portal} page={page} counts={counts} open={mobileNav} collapsed={sidebarCollapsed}
       onNavigate={onNavigate} onClose={onCloseMenu} onToggleCollapse={() => setSidebarCollapsed((value) => !value)} />
     <main className={`min-h-screen ${sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-[248px]'}`}>
       <Topbar page={page} user={user} notifications={notifications} counts={counts} open={notificationsOpen}
+        headerBreadcrumbs={headerItems}
         onToggle={onToggleNotifications} onMenu={onOpenMenu} onNotification={onNotification}
         onMarkNotificationRead={onMarkNotificationRead} onMarkAllNotificationsRead={onMarkAllNotificationsRead}
         onDeleteNotification={onDeleteNotification} onViewAllNotifications={onViewAllNotifications}
         busy={notificationBusy} onLogout={onLogout} onProfile={() => onNavigate(PROFILE_PAGE)} />
       <div className="w-full max-w-none px-5 pb-10 pt-7 sm:px-8">
-        {page !== 'Suppliers' && page !== 'Purchase orders' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
+        {page !== 'Suppliers' && page !== 'Purchase orders' && page !== 'Documents for payment' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
           page !== 'Email Inbox' && page !== RECEIVED_REQUESTS_PAGE && page !== 'RFQs' && (isOverview ? <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <h1 className="display-font text-[30px] font-extrabold leading-tight tracking-[-0.02em] sm:text-[34px]">Dashboard</h1>
@@ -60,5 +66,6 @@ export default function AppLayout({
         {children}
       </div>
     </main>
-  </div>;
+    </div>
+  </HeaderBreadcrumbContext.Provider>;
 }

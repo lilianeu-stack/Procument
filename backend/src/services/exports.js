@@ -1171,24 +1171,47 @@ const RECORD_QUERIES = {
     requisitionColumn: 'requisition',
     sql: `
       SELECT f.id, f.reference, f.status, f.due_date AS dueDate,
-        f.instructions, f.terms,
+        f.instructions, f.terms, f.message AS invitationMessage,
         f.issued_at AS issuedAt, f.closed_at AS closedAt, f.created_at AS createdAt,
-        r.id AS requisitionId, r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
-        u.name AS createdBy,
+        r.id AS requisitionId, r.title, d.name AS department,
+        r.reference AS requisition, ${REQUISITION_DISPLAY_SQL}, u.name AS createdBy,
         supplier.name AS awardedSupplier
       FROM rfqs f JOIN requisitions r ON r.id = f.requisition_id
       JOIN users u ON u.id = f.created_by
+      LEFT JOIN departments d ON d.id = r.department_id
       LEFT JOIN quotations q ON q.id = f.selected_quotation_id
       LEFT JOIN suppliers supplier ON supplier.id = q.supplier_id
       WHERE f.id = ?`,
     itemsSql: `
-      SELECT s.name AS Supplier, COALESCE(s.contact_name, '') AS Contact,
-        COALESCE(s.email, '') AS Email, q.amount AS Amount,
-        q.delivery_days AS 'Delivery days', q.quality_score AS Quality,
-        q.rating_score AS Rating
-      FROM rfq_suppliers fs JOIN suppliers s ON s.id = fs.supplier_id
-      LEFT JOIN quotations q ON q.rfq_id = fs.rfq_id AND q.supplier_id = s.id
-      WHERE fs.rfq_id = ? ORDER BY q.amount, s.name`,
+      SELECT item_name AS Item, COALESCE(description, '') AS Description,
+        quantity AS Quantity, unit AS Unit
+      FROM requisition_items
+      WHERE requisition_id = (SELECT requisition_id FROM rfqs WHERE id = ?)
+      ORDER BY id`,
+    quotationsSql: `
+      SELECT q.id AS quotationId, s.name AS Supplier,
+        COALESCE(s.contact_name, '') AS Contact, COALESCE(s.email, '') AS Email,
+        COALESCE(s.phone, '') AS Phone, COALESCE(q.company, '') AS Company,
+        q.amount AS Amount, q.delivery_days AS 'Delivery days',
+        q.delivery_date AS 'Delivery date', COALESCE(q.quality_score, 0) AS 'Quality score',
+        COALESCE(q.rating_score, 0) AS 'Rating score', COALESCE(q.notes, '') AS Notes,
+        q.submitted_at AS Submitted,
+        IF(f.selected_quotation_id = q.id, 'Selected supplier', 'Submitted') AS Status
+      FROM quotations q
+      JOIN suppliers s ON s.id = q.supplier_id
+      JOIN rfqs f ON f.id = q.rfq_id
+      WHERE q.rfq_id = ?
+      ORDER BY q.amount, q.delivery_days, s.name`,
+    quotationItemsSql: `
+      SELECT qi.quotation_id AS quotationId, s.name AS Supplier,
+        qi.item_name AS Item, COALESCE(qi.description, '') AS Description,
+        qi.quantity AS Quantity, qi.unit AS Unit, qi.unit_price AS 'Unit price',
+        qi.line_total AS 'Line total', COALESCE(qi.comment, '') AS Comment
+      FROM quotation_items qi
+      JOIN quotations q ON q.id = qi.quotation_id
+      JOIN suppliers s ON s.id = q.supplier_id
+      WHERE q.rfq_id = ?
+      ORDER BY q.amount, q.delivery_days, s.name, qi.id`,
     auditSql: `
       SELECT a.action AS Action, COALESCE(u.name, 'System') AS Actor,
         a.created_at AS 'Timestamp', a.previous_status AS 'Previous status',
@@ -1201,17 +1224,31 @@ const RECORD_QUERIES = {
     label: 'RFQ Quotation',
     requisitionColumn: 'requisition',
     sql: `
-      SELECT q.id, CONCAT(s.name, ' · ', f.reference) AS reference,
-        s.name AS supplier, f.reference AS rfq, r.id AS requisitionId,
+      SELECT q.id, CONCAT(s.name, ' / ', f.reference) AS reference,
+        s.name AS supplier, s.contact_name AS supplierContact,
+        s.email AS supplierEmail, s.phone AS supplierPhone,
+        f.reference AS rfq, f.status AS rfqStatus, f.due_date AS dueDate,
+        f.instructions, f.terms, f.message AS invitationMessage,
+        r.id AS requisitionId, r.title, d.name AS department,
         r.reference AS requisition, ${REQUISITION_DISPLAY_SQL},
-        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate, q.company AS company,
+        q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate,
+        q.validity_days AS validityDays, q.company AS company,
         q.quality_score AS qualityScore, q.rating_score AS ratingScore,
-        q.notes, q.submitted_at AS submittedAt
+        q.notes, q.submitted_at AS submittedAt,
+        IF(q.submitted_at IS NULL, 'Pending', 'Submitted') AS status
       FROM quotations q
       JOIN suppliers s ON s.id = q.supplier_id
       JOIN rfqs f ON f.id = q.rfq_id
       JOIN requisitions r ON r.id = f.requisition_id
-      WHERE q.id = ?`
+      LEFT JOIN departments d ON d.id = r.department_id
+      WHERE q.id = ?`,
+    itemsSql: `
+      SELECT item_name AS Item, COALESCE(description, '') AS Description,
+        quantity AS Quantity, unit AS Unit, unit_price AS 'Unit price',
+        line_total AS 'Line total', COALESCE(comment, '') AS Comment
+      FROM quotation_items
+      WHERE quotation_id = ?
+      ORDER BY id`
   },
   purchaseOrder: {
     roles: ['admin', 'procurement'],
@@ -1322,7 +1359,8 @@ const RECORD_QUERIES = {
         g.supplied_by AS suppliedBy, g.receiving_department AS receivingDepartment,
         g.received_by_name AS receivedByName, g.verified_by_name AS verifiedByName,
         g.received_signature AS receivedSignature, g.verified_signature AS verifiedSignature,
-        g.grn_date AS grnDate, p.reference AS purchaseOrder
+        g.grn_date AS grnDate, g.supervisor_signed_at AS verifiedAt,
+        g.procurement_signed_at AS receivedAt, p.reference AS purchaseOrder
       FROM goods_receipts g JOIN users u ON u.id = g.received_by
       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
       WHERE g.id = ?`,
@@ -1375,6 +1413,8 @@ function recordMeta(row, definition) {
     supervisorDecision: 'Supervisor decision', supervisorDecisionAt: 'Supervisor decision date',
     approvedAt: 'Approved', approvedBy: 'Approved by', issuedAt: 'Issued',
     paidAt: 'Paid', dueDate: 'Due date', deliveryDate: 'Delivery date',
+    deliveryDays: 'Delivery days', validityDays: 'Validity days',
+    qualityScore: 'Quality score', ratingScore: 'Rating score', rfqStatus: 'RFQ status',
     receivedAt: 'Received', expectedAt: 'Expected', receivedBy: 'Received by',
     createdAt: 'Created', createdBy: 'Created by', supplier: 'Supplier',
     contactName: 'Contact', supplierEmail: 'Supplier email',
@@ -1383,7 +1423,8 @@ function recordMeta(row, definition) {
     justification: 'Justification', budgetCode: 'Budget code', priority: 'Priority',
     purpose: 'Purpose', source: 'Source', awardedSupplier: 'Awarded supplier',
     location: 'Location', remarks: 'Remarks', type: 'Type',
-    supplierContact: 'Supplier contact', supplierAddress: 'Supplier address',
+    supplierContact: 'Supplier contact', supplierPhone: 'Supplier phone',
+    supplierAddress: 'Supplier address',
     registeredAddress: 'Registered address', subtotal: 'Subtotal',
     vatRate: 'VAT rate', vatAmount: 'VAT amount', amountInWords: 'Amount in words',
     preparedBy: 'Prepared by', requisitionId: 'Requisition ID', rfqId: 'RFQ ID',
@@ -1392,6 +1433,7 @@ function recordMeta(row, definition) {
     registeredSupplierEmail: 'Registered supplier email', validity: 'Quotation validity',
     leadTime: 'Delivery lead time', technicalRemarks: 'Technical remarks',
     submittedAt: 'Submitted', awarded: 'Awarded', deadline: 'Submission deadline',
+    invitationMessage: 'Invitation message', instructions: 'Instructions', terms: 'Terms',
     currency: 'Currency', awardComment: 'Award comment',
     originalRequest: 'Original request', recipient: 'Recipient',
     paymentPurpose: 'Purpose', paidBy: 'Paid by', confirmedAt: 'Payment confirmed on', deliveryDate: 'Delivery date', company: 'Company',
@@ -1474,10 +1516,18 @@ export async function fetchRecord(type, id, user) {
   }
   const itemsQuery = definition.itemsSql ? definition.itemsSql : null;
   const paymentsQuery = definition.paymentsSql || null;
+  const quotationsQuery = definition.quotationsSql || null;
+  const quotationItemsQuery = definition.quotationItemsSql || null;
   const historyQuery = definition.activitySql || definition.auditSql;
   const [items] = itemsQuery ? await pool.query(itemsQuery, [id]) : [[]];
   const [payments] = paymentsQuery ? await pool.query(paymentsQuery, [id]) : [[]];
+  const [quotationRows] = quotationsQuery ? await pool.query(quotationsQuery, [id]) : [[]];
+  const [quotationItems] = quotationItemsQuery ? await pool.query(quotationItemsQuery, [id]) : [[]];
   const [activity] = historyQuery ? await pool.query(historyQuery, [id]) : [[]];
+  const quotations = quotationRows.map((quotation) => ({
+    ...quotation,
+    items: quotationItems.filter((item) => Number(item.quotationId) === Number(quotation.quotationId))
+  }));
   return {
     type,
     label: definition.label,
@@ -1488,6 +1538,8 @@ export async function fetchRecord(type, id, user) {
     row,
     meta: recordMeta(row, definition),
     items,
+    quotations,
+    quotationItems,
     payments,
     activity,
     notes: row.supervisorNotes || row.justification || row.purpose || ''
@@ -1504,17 +1556,30 @@ function paintDocumentPage(doc) {
   return inset;
 }
 
-function recordFooter(doc) {
+function recordFooter(doc, record = null) {
   const pages = doc.bufferedPageRange();
   const generated = `Generated ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC`;
   for (let index = pages.start; index < pages.start + pages.count; index += 1) {
     doc.switchToPage(index);
-    const footerY = doc.page.height - doc.page.margins.bottom - 12;
-    doc.font('Helvetica').fontSize(8).fillColor(THEME.muted)
-      .text(generated, 40, footerY, { width: 260, lineBreak: false });
-    doc.text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, footerY, {
-      width: doc.page.width - 80, align: 'right', lineBreak: false
-    });
+    const footerY = doc.page.height - doc.page.margins.bottom - (record?.type === 'purchaseOrder' ? 34 : 12);
+    if (record?.type === 'purchaseOrder') {
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+        .text(BRAND.organization, 40, footerY, { width: 260, lineBreak: false });
+      doc.font('Helvetica').fontSize(7).fillColor(THEME.muted)
+        .text('Procurement & Stores — official document', 40, footerY + 11, { width: 260, lineBreak: false });
+      doc.text(`Ref: ${documentValue(record.reference)}`, 40, footerY - 5,
+        { width: doc.page.width - 80, align: 'right', lineBreak: false });
+      doc.text(`Status: ${documentValue(record.row.status)}`, 40, footerY + 4,
+        { width: doc.page.width - 80, align: 'right', lineBreak: false });
+      doc.text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, footerY + 13,
+        { width: doc.page.width - 80, align: 'right', lineBreak: false });
+    } else {
+      doc.font('Helvetica').fontSize(8).fillColor(THEME.muted)
+        .text(generated, 40, footerY, { width: 260, lineBreak: false });
+      doc.text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, footerY, {
+        width: doc.page.width - 80, align: 'right', lineBreak: false
+      });
+    }
   }
 }
 
@@ -1621,7 +1686,7 @@ async function signatureBuffer(value) {
   } catch { return null; }
 }
 
-async function drawSignatureField(doc, label, value, signature, x, y, width) {
+async function drawSignatureField(doc, label, value, signature, x, y, width, date = '') {
   const panelHeight = 92;
   doc.save().rect(x - 8, y - 8, width, panelHeight).fill(THEME.stripe).restore();
   doc.save().rect(x - 8, y - 8, 3, panelHeight).fill(THEME.teal).restore();
@@ -1636,6 +1701,33 @@ async function drawSignatureField(doc, label, value, signature, x, y, width) {
   doc.moveTo(x, y + 70).lineTo(x + width - 16, y + 70).strokeColor(THEME.rule).stroke();
   doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
     .text(documentValue(value), x, y + 74, { width: width - 16, lineBreak: false, ellipsis: true });
+  if (date) {
+    doc.font('Helvetica').fontSize(7).fillColor(THEME.navy)
+      .text(documentValue(date), x, y + 84, { width: width - 16, lineBreak: false, ellipsis: true });
+  }
+}
+
+async function drawGoodsReceiptSignatureField(doc, label, name, signature, signedAt, x, y, width) {
+  const panelHeight = 92;
+  doc.save().rect(x - 8, y - 8, width, panelHeight).fill(THEME.stripe).restore();
+  doc.save().rect(x - 8, y - 8, 3, panelHeight).fill(THEME.teal).restore();
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+    .text(label, x, y, { width: width - 16, lineBreak: false });
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+    .text(documentValue(name) || 'Name not recorded', x, y + 12, {
+      width: width - 16, lineBreak: false, ellipsis: true
+    });
+  const image = await signatureBuffer(signature);
+  if (image) {
+    try {
+      doc.image(image, x, y + 25, { fit: [width - 24, 42], align: 'left', valign: 'bottom' });
+    } catch { /* a corrupt cached signature must not block the document */ }
+  }
+  doc.moveTo(x, y + 70).lineTo(x + width - 16, y + 70).strokeColor(THEME.rule).stroke();
+  doc.font('Helvetica').fontSize(7).fillColor(THEME.navy)
+    .text(signedAt ? `Signed: ${documentDate(signedAt)}` : 'Date not recorded', x, y + 76, {
+      width: width - 16, lineBreak: false, ellipsis: true
+    });
 }
 
 function drawOfficialTable(doc, { columns, rows, y, emptyRows = 0, pageStart, rowHeight = 22 }) {
@@ -1874,11 +1966,11 @@ async function drawGoodsReceiptDocument(doc, record) {
   y = ensureSpace(doc, y, 120, pageStart);
   const signatureWidth = (doc.page.width - 100) / 2;
   const signatureX = 40 + signatureWidth + 20;
-  await drawSignatureField(
-    doc, 'Received by:', row.receivedByName, row.receivedSignature, 40, y, signatureWidth
+  await drawGoodsReceiptSignatureField(
+    doc, 'RECEIVED BY', row.receivedByName, row.receivedSignature, row.receivedAt, 40, y, signatureWidth
   );
-  await drawSignatureField(
-    doc, 'Verified by:', row.verifiedByName, row.verifiedSignature, signatureX, y, signatureWidth
+  await drawGoodsReceiptSignatureField(
+    doc, 'VERIFIED BY', row.verifiedByName, row.verifiedSignature, row.verifiedAt, signatureX, y, signatureWidth
   );
 }
 
@@ -1945,6 +2037,446 @@ async function drawGenericRecordDocument(doc, record) {
   table('Activity and approval history', record.activity);
 }
 
+function drawRfqDocument(doc, record) {
+  const pageStart = officialPageStart(record, 'REQUEST FOR QUOTATION');
+  const margin = 40;
+  const columnWidth = (doc.page.width - 100) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
+
+  function section(title) {
+    y = ensureSpace(doc, y, 34, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(title.toUpperCase(), margin, y, { width: doc.page.width - 80 });
+    y += 16;
+  }
+
+  function fields(entries) {
+    for (let index = 0; index < entries.length; index += 2) {
+      y = ensureSpace(doc, y, 38, pageStart);
+      const leftHeight = drawWrappedField(doc, entries[index].label, entries[index].value,
+        margin, y, columnWidth, 30);
+      const right = entries[index + 1];
+      const rightHeight = right
+        ? drawWrappedField(doc, right.label, right.value, secondColumnX, y, columnWidth, 30) : 0;
+      y += Math.max(leftHeight, rightHeight) + 3;
+    }
+  }
+
+  const mainFields = record.meta.filter((field) => field.label !== 'Invitation message');
+  fields(mainFields);
+
+  if (documentValue(record.row.invitationMessage)) {
+    section('Invitation sent to suppliers');
+    y = drawWrappedField(doc, 'Message from Procurement', record.row.invitationMessage,
+      margin, y, doc.page.width - 80, 36) + y + 6;
+  }
+
+  section('Items included in the invitation');
+  if (record.items.length) {
+    y = drawOfficialTable(doc, {
+      columns: [
+        { key: 'Item', label: 'Item', weight: 2 },
+        { key: 'Quantity', label: 'Quantity', weight: 0.8, align: 'right' },
+        { key: 'Unit', label: 'Unit', weight: 0.8 }
+      ],
+      rows: record.items,
+      y,
+      pageStart
+    });
+    for (const item of record.items) {
+      if (!documentValue(item.Description)) continue;
+      y = ensureSpace(doc, y, 42, pageStart);
+      y = drawWrappedField(doc, 'Requested item details',
+        `${documentValue(item.Item)}: ${documentValue(item.Description)}`,
+        margin, y, doc.page.width - 80, 30) + y + 4;
+    }
+  } else {
+    y = drawWrappedField(doc, 'Items', 'No requested item details were found.',
+      margin, y, doc.page.width - 80, 30) + y + 4;
+  }
+
+  section(`Supplier responses (${record.quotations.length})`);
+  if (!record.quotations.length) {
+    y = drawWrappedField(doc, 'Responses', 'No supplier responses have been received.',
+      margin, y, doc.page.width - 80, 30) + y + 4;
+    return;
+  }
+
+  for (const quote of record.quotations) {
+    y = ensureSpace(doc, y, 38, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(`SUPPLIER QUOTATION: ${documentValue(quote.Supplier)}`, margin, y, {
+        width: doc.page.width - 80, lineBreak: false, ellipsis: true
+      });
+    y += 18;
+
+    fields([
+      { label: 'Supplier', value: quote.Supplier },
+      { label: 'Company', value: quote.Company },
+      { label: 'Contact', value: quote.Contact },
+      { label: 'Email', value: quote.Email },
+      { label: 'Phone', value: quote.Phone },
+      { label: 'Amount (RWF)', value: moneyText(quote.Amount) },
+      { label: 'Delivery days', value: quote['Delivery days'] },
+      { label: 'Delivery date', value: documentDate(quote['Delivery date']) },
+      { label: 'Quality score', value: `${quote['Quality score']}/5` },
+      { label: 'Rating score', value: `${quote['Rating score']}/5` },
+      { label: 'Submitted', value: localDateTime(quote.Submitted) },
+      { label: 'Status', value: quote.Status }
+    ]);
+
+    if (documentValue(quote.Notes)) {
+      y = ensureSpace(doc, y, 42, pageStart);
+      y = drawWrappedField(doc, 'Supplier notes', quote.Notes, margin, y,
+        doc.page.width - 80, 30) + y + 6;
+    }
+
+    if (quote.items.length) {
+      y = ensureSpace(doc, y, 32, pageStart);
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+        .text('QUOTED ITEMS AND PRICES', margin, y, { width: doc.page.width - 80 });
+      y += 14;
+      y = drawOfficialTable(doc, {
+        columns: [
+          { key: 'Item', label: 'Item', weight: 1.8 },
+          { key: 'Quantity', label: 'Qty', weight: 0.6, align: 'right' },
+          { key: 'Unit', label: 'Unit', weight: 0.6 },
+          { key: 'Unit price', label: 'Unit price (RWF)', weight: 1, align: 'right' },
+          { key: 'Line total', label: 'Line total (RWF)', weight: 1, align: 'right' }
+        ],
+        rows: quote.items.map((item) => ({
+          ...item,
+          'Unit price': moneyText(item['Unit price']),
+          'Line total': moneyText(item['Line total'])
+        })),
+        y,
+        pageStart
+      });
+      for (const item of quote.items) {
+        y = ensureSpace(doc, y, 48, pageStart);
+        const details = [
+          documentValue(item.Description) ? `Description: ${documentValue(item.Description)}` : '',
+          `Supplier comment: ${documentValue(item.Comment) || '—'}`
+        ].filter(Boolean).join('\n');
+        y = drawWrappedField(doc, 'Quoted item details',
+          `${documentValue(item.Item)}\n${details}`,
+          margin, y, doc.page.width - 80, 36) + y + 4;
+      }
+    } else {
+      y = drawWrappedField(doc, 'Quoted items', 'No itemized prices were submitted.',
+        margin, y, doc.page.width - 80, 30) + y + 4;
+    }
+  }
+}
+
+function drawRfqQuotationDocument(doc, record) {
+  const row = record.row;
+  const pageStart = officialPageStart(record, 'RFQ QUOTATION');
+  const margin = 40;
+  const columnWidth = (doc.page.width - 100) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
+
+  function section(title) {
+    y = ensureSpace(doc, y, 34, pageStart);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+      .text(title.toUpperCase(), margin, y, { width: doc.page.width - 80 });
+    y += 16;
+  }
+
+  function fields(entries) {
+    const visible = entries.filter((entry) => documentValue(entry.value) !== '');
+    for (let index = 0; index < visible.length; index += 2) {
+      y = ensureSpace(doc, y, 38, pageStart);
+      const leftHeight = drawWrappedField(doc, visible[index].label, visible[index].value,
+        margin, y, columnWidth, 30);
+      const right = visible[index + 1];
+      const rightHeight = right
+        ? drawWrappedField(doc, right.label, right.value, secondColumnX, y, columnWidth, 30) : 0;
+      y += Math.max(leftHeight, rightHeight) + 3;
+    }
+  }
+
+  fields([
+    { label: 'Supplier', value: row.supplier },
+    { label: 'Company', value: row.company },
+    { label: 'Supplier contact', value: row.supplierContact },
+    { label: 'Supplier email', value: row.supplierEmail },
+    { label: 'Supplier phone', value: row.supplierPhone },
+    { label: 'RFQ reference', value: row.rfq },
+    { label: 'Requisition', value: row.requisition },
+    { label: 'Request title', value: row.title },
+    { label: 'Department', value: row.department },
+    { label: 'RFQ status', value: row.rfqStatus },
+    { label: 'Response deadline', value: documentDate(row.dueDate) },
+    { label: 'Quoted amount (RWF)', value: moneyText(row.amount) },
+    { label: 'Delivery days', value: row.deliveryDays },
+    { label: 'Delivery date', value: documentDate(row.deliveryDate) },
+    { label: 'Validity days', value: row.validityDays },
+    { label: 'Submitted', value: localDateTime(row.submittedAt) },
+    { label: 'Quotation status', value: row.status }
+  ]);
+
+  const invitationDetails = [
+    ['Invitation message', row.invitationMessage],
+    ['Instructions', row.instructions],
+    ['Terms', row.terms]
+  ].filter(([, value]) => documentValue(value));
+  if (invitationDetails.length) {
+    section('RFQ invitation details');
+    for (const [label, value] of invitationDetails) {
+      y = ensureSpace(doc, y, 42, pageStart);
+      y = drawWrappedField(doc, label, value, margin, y, doc.page.width - 80, 30) + y + 5;
+    }
+  }
+
+  section('Itemized prices');
+  if (record.items.length) {
+    y = drawOfficialTable(doc, {
+      columns: [
+        { key: 'Item', label: 'Item', weight: 2 },
+        { key: 'Quantity', label: 'Qty', weight: 0.7, align: 'right' },
+        { key: 'Unit', label: 'Unit', weight: 0.8 },
+        { key: 'Unit price', label: 'Unit price (RWF)', weight: 1.2, align: 'right' },
+        { key: 'Line total', label: 'Line total (RWF)', weight: 1.2, align: 'right' }
+      ],
+      rows: record.items.map((item) => ({
+        ...item,
+        'Unit price': moneyText(item['Unit price']),
+        'Line total': moneyText(item['Line total'])
+      })),
+      y,
+      pageStart
+    });
+  } else {
+    y = drawWrappedField(doc, 'Itemized prices', 'No itemized prices were submitted.',
+      margin, y, doc.page.width - 80, 30) + y + 4;
+  }
+
+  if (documentValue(row.notes)) {
+    section('Supplier notes');
+    y = drawWrappedField(doc, 'Notes', row.notes, margin, y,
+      doc.page.width - 80, 36) + y + 4;
+  }
+}
+
+function purchaseOrderDate(value) {
+  const text = documentValue(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : text;
+}
+
+function purchaseOrderPageStart(record) {
+  return (doc) => {
+    const inset = paintDocumentPage(doc);
+    const margin = 40;
+    const width = doc.page.width - margin * 2;
+    const bandY = inset + 22;
+    const bandHeight = 62;
+    const row = record.row;
+    doc.save().rect(margin, bandY, width, bandHeight).fill(THEME.teal).restore();
+
+    const logo = logoPath();
+    if (logo) {
+      try {
+        doc.image(logo, margin + 14, bandY + 10, { width: 42, height: 42, fit: [42, 42], contain: true });
+      } catch { /* Branding is optional if the asset cannot be read. */ }
+    }
+    const textX = margin + (logo ? 66 : 14);
+    doc.font('Helvetica-Bold').fontSize(13).fillColor(THEME.card)
+      .text(BRAND.organization.toUpperCase(), textX, bandY + 17, { width: 220, lineBreak: false });
+    doc.font('Helvetica-Bold').fontSize(8).fillColor('#D8DFDF')
+      .text(BRAND.caption, textX, bandY + 36, { width: 220, lineBreak: false });
+
+    const approvedAt = purchaseOrderDate(row.approvedAt || row.createdAt);
+    doc.font('Helvetica').fontSize(7).fillColor(THEME.card)
+      .text(documentValue(record.reference), margin + width - 150, bandY + 13, { width: 138, align: 'right', lineBreak: false });
+    doc.text(documentValue(row.status), margin + width - 150, bandY + 25, { width: 138, align: 'right', lineBreak: false });
+    doc.text(approvedAt, margin + width - 150, bandY + 37, { width: 138, align: 'right', lineBreak: false });
+
+    doc.font('Helvetica-Bold').fontSize(15).fillColor(THEME.navy)
+      .text('PURCHASE ORDER', margin, bandY + 76, { width, align: 'center', lineBreak: false });
+    const ruleY = bandY + 101;
+    doc.moveTo(margin, ruleY).lineTo(doc.page.width - margin, ruleY).strokeColor('#CFE5C8').stroke();
+    return ruleY + 14;
+  };
+}
+
+function drawPurchaseOrderTable(doc, rows, y, pageStart) {
+  const margin = 40;
+  const width = doc.page.width - margin * 2;
+  const columns = [
+    { key: 'number', label: 'Item No.', weight: 0.65, align: 'center' },
+    { key: 'quantity', label: 'Quantity', weight: 0.85, align: 'center' },
+    { key: 'unit', label: 'Unit', weight: 0.7 },
+    { key: 'description', label: 'Description', weight: 3.8 },
+    { key: 'amount', label: 'Amount', weight: 1.15, align: 'right' }
+  ];
+  const weightTotal = columns.reduce((sum, column) => sum + column.weight, 0);
+  const widths = columns.map((column) => width * column.weight / weightTotal);
+  let currentY = y;
+
+  function drawHeader() {
+    doc.save().rect(margin, currentY, width, 24).fill(THEME.stripeStrong).restore();
+    let x = margin;
+    columns.forEach((column, index) => {
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+        .text(column.label, x + 5, currentY + 7, {
+          width: widths[index] - 10, align: column.align || 'left', lineBreak: false, ellipsis: true
+        });
+      x += widths[index];
+    });
+    doc.save().rect(margin, currentY, width, 24).strokeColor('#CFE5C8').lineWidth(0.5).stroke().restore();
+    let verticalX = margin;
+    widths.slice(0, -1).forEach((columnWidth) => {
+        verticalX += columnWidth;
+        doc.moveTo(verticalX, currentY).lineTo(verticalX, currentY + 24).strokeColor('#CFE5C8').lineWidth(0.5).stroke();
+    });
+    currentY += 24;
+  }
+
+  drawHeader();
+  rows.forEach((row, rowIndex) => {
+    doc.font('Helvetica').fontSize(8);
+    const descriptionWidth = widths[3] - 10;
+    const nameHeight = doc.heightOfString(row.itemName || ' ', { width: descriptionWidth });
+    const detailHeight = row.description ? doc.heightOfString(row.description, { width: descriptionWidth }) : 0;
+    const descriptionHeight = nameHeight + (detailHeight ? detailHeight + 2 : 0);
+    const rowHeight = Math.max(22, descriptionHeight + 10);
+    if (currentY + rowHeight > doc.page.height - 110) {
+      doc.addPage();
+      currentY = pageStart(doc);
+      drawHeader();
+    }
+    if (rowIndex % 2 === 1) doc.save().rect(margin, currentY, width, rowHeight).fill(THEME.stripe).restore();
+    let x = margin;
+    columns.forEach((column, index) => {
+      if (index === 3) {
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+          .text(documentValue(row.itemName), x + 5, currentY + 5, { width: widths[index] - 10 });
+        if (row.description) {
+          doc.font('Helvetica').fontSize(7).fillColor(THEME.muted)
+            .text(documentValue(row.description), x + 5, currentY + 5 + nameHeight + 1,
+              { width: widths[index] - 10 });
+        }
+      } else {
+        doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+          .text(documentValue(row[column.key]), x + 5, currentY + 5, {
+            width: widths[index] - 10,
+            align: column.align || 'left',
+            lineBreak: false,
+            ellipsis: true
+          });
+      }
+      x += widths[index];
+    });
+    doc.save().rect(margin, currentY, width, rowHeight).strokeColor('#CFE5C8').lineWidth(0.5).stroke().restore();
+    let verticalX = margin;
+    widths.slice(0, -1).forEach((columnWidth) => {
+      verticalX += columnWidth;
+      doc.moveTo(verticalX, currentY).lineTo(verticalX, currentY + rowHeight).strokeColor('#CFE5C8').lineWidth(0.5).stroke();
+    });
+    currentY += rowHeight;
+  });
+  return currentY + 8;
+}
+
+function drawPurchaseOrderField(doc, label, value, x, y, width) {
+  const labelWidth = 94;
+  const valueX = x + labelWidth;
+  const valueWidth = width - labelWidth;
+  const text = documentValue(value) || '—';
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+    .text(label, x, y, { width: labelWidth - 4 });
+  doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+    .text(text, valueX, y, { width: valueWidth });
+  const height = doc.heightOfString(text, { width: valueWidth });
+  return Math.max(14, height + 2);
+}
+
+async function drawPurchaseOrderDocument(doc, record) {
+  const row = record.row;
+  const pageStart = purchaseOrderPageStart(record);
+  const margin = 40;
+  const columnWidth = (doc.page.width - margin * 2 - 20) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
+  const fieldRows = [
+    [['Supplier:', row.supplier], ['P.O No:', record.reference]],
+    [['Supplier Contact:', row.supplierContact], ['Type:', row.type || 'Standard']],
+    [['Address:', row.supplierAddress], ['Date:', purchaseOrderDate(row.createdAt)]],
+    [['Date of Delivery:', purchaseOrderDate(row.deliveryDate)], null]
+  ];
+  for (const [left, right] of fieldRows) {
+    const leftHeight = drawPurchaseOrderField(doc, left[0], left[1], margin, y, columnWidth);
+    const rightHeight = right
+      ? drawPurchaseOrderField(doc, right[0], right[1], secondColumnX, y, columnWidth)
+      : leftHeight;
+    y += Math.max(leftHeight, rightHeight) + 7;
+  }
+
+  y += 4;
+  doc.save().rect(margin, y, doc.page.width - margin * 2, 34).fill(THEME.stripe).restore();
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+    .text('Gentlemen:', margin + 8, y + 6, { width: doc.page.width - margin * 2 - 16, lineBreak: false });
+  doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+    .text('Please furnish this office the following articles subject to the terms and conditions contained herein:',
+      margin + 8, y + 19, { width: doc.page.width - margin * 2 - 16, lineBreak: false, ellipsis: true });
+  y += 42;
+
+  const items = (record.items || []).map((item, index) => ({
+    number: String(index + 1),
+    quantity: documentValue(item.Quantity),
+    unit: documentValue(item.Unit) || 'unit',
+    itemName: documentValue(item.Item),
+    description: documentValue(item.Description),
+    amount: moneyText(item['Line total'])
+  }));
+  y = drawPurchaseOrderTable(doc, items.length ? items : [{
+    number: '', quantity: '', unit: '', itemName: '', description: '', amount: ''
+  }], y, pageStart);
+
+  const totalsX = margin + (doc.page.width - margin * 2) * 0.55;
+  const totalsWidth = doc.page.width - margin - totalsX;
+  if (row.subtotal !== null && row.subtotal !== undefined) {
+    doc.save().rect(totalsX, y, totalsWidth, 20).fill(THEME.stripe).restore();
+    doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+      .text('Subtotal', totalsX + 6, y + 6, { width: totalsWidth * 0.5 });
+    doc.text(moneyText(row.subtotal), totalsX + totalsWidth * 0.5, y + 6,
+      { width: totalsWidth - 10, align: 'right' });
+    y += 20;
+  }
+  doc.save().rect(totalsX, y, totalsWidth, 20).fill(THEME.stripe).restore();
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+    .text('Total', totalsX + 6, y + 6, { width: totalsWidth * 0.5 });
+  doc.text(moneyText(row.total), totalsX + totalsWidth * 0.5, y + 6,
+    { width: totalsWidth - 10, align: 'right' });
+  y += 28;
+
+  doc.save().rect(margin, y, doc.page.width - margin * 2, 22).fill(THEME.stripe).restore();
+  doc.font('Helvetica').fontSize(7).fillColor(THEME.navy)
+    .text('In case of failure to make the full delivery within the time specified and specification above.',
+      margin + 6, y + 7, { width: doc.page.width - margin * 2 - 12, lineBreak: false, ellipsis: true });
+  y += 34;
+  y = ensureSpace(doc, y, 110, pageStart);
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+    .text('Sincerely Yours,', margin, y, { width: doc.page.width - margin * 2 });
+  y += 18;
+  const approved = Boolean(row.approvedAt)
+    || ['Approved', 'Partially received', 'Received', 'Completed'].includes(row.status);
+  if (approved && row.approvedSignature) {
+    await drawSignatureField(
+      doc, 'Approved By:', row.approvedBy, row.approvedSignature, margin, y, columnWidth,
+      purchaseOrderDate(row.approvedAt)
+    );
+  } else if (!approved) {
+    await drawSignatureField(
+      doc, 'Prepared By:', row.preparedBy, row.preparedSignature, margin, y, columnWidth
+    );
+  }
+}
+
 export async function renderRecordPdf(record) {
   const doc = new PDFDocument({
     size: 'A4', margin: 40, compress: false, bufferPages: true,
@@ -1958,10 +2490,12 @@ export async function renderRecordPdf(record) {
   });
 
   if (record.type === 'requisition') await drawRequisitionDocument(doc, record);
+  else if (record.type === 'rfq') drawRfqDocument(doc, record);
+  else if (record.type === 'rfqQuotation') drawRfqQuotationDocument(doc, record);
   else if (record.type === 'purchaseOrder') await drawPurchaseOrderDocument(doc, record);
   else if (record.type === 'goodsReceipt') await drawGoodsReceiptDocument(doc, record);
   else await drawGenericRecordDocument(doc, record);
-  recordFooter(doc);
+  recordFooter(doc, record);
   doc.end();
   return done;
 }
@@ -2068,6 +2602,10 @@ export async function renderRecordXlsx(record) {
     sheet.headerFooter.oddFooter = '&CPage &P of &N';
   }
   addSheet('Items', record.items);
+  if (record.type === 'rfq') {
+    addSheet('Supplier responses', record.quotations.map(({ items, ...quotation }) => quotation));
+    addSheet('Quoted item prices', record.quotationItems);
+  }
   addSheet('Payments', record.payments);
   addSheet('Activity', record.activity);
   summary.headerFooter.oddFooter = '&CPage &P of &N';

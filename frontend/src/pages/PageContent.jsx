@@ -7,6 +7,7 @@ import ProcurementCommitteePage from './ProcurementCommitteePage.jsx';
 import RfqsPage from './RfqsPage.jsx';
 import PurchaseOrdersPage from './PurchaseOrdersPage.jsx';
 import GoodsReceiptsPage from './GoodsReceiptsPage.jsx';
+import ProcurementPaymentDocumentsPage from './ProcurementPaymentDocumentsPage.jsx';
 
 import StoreRequestsPage from './StoreRequestsPage.jsx';
 import { AccessControlPage, AuditLogsPage, UsersPage } from './AdminPages.jsx';
@@ -54,7 +55,8 @@ function baseReportParams(page, query = {}, data = {}) {
 
 export default function PageContent({
   page, data, query = {}, actions, portalApi, navigate, dateFilter, onDateFilterChange,
-  getPurchaseOrder, updatePurchaseOrder, loading, counts, onOpenNotification
+  getPurchaseOrder, updatePurchaseOrder, loading, counts, onOpenNotification,
+  onRequestReferenceChange
 }) {
   const documentId = query.view || query.request;
   const report = reportForPage(page);
@@ -148,6 +150,7 @@ export default function PageContent({
   } else if (page === PROCUREMENT_PROCESSING_PAGE) {
     content = <ProcurementProcessingPage
       data={data} query={query} actions={actions} portalApi={portalApi} navigate={navigate}
+      onReferenceChange={onRequestReferenceChange}
       getPurchaseOrder={getPurchaseOrder} updatePurchaseOrder={updatePurchaseOrder}
     />;
   } else if (page === 'Requisitions' || page === 'Approvals') {
@@ -156,7 +159,10 @@ export default function PageContent({
     // Notification links use `?request=<id>`; the in-app View uses `?view=<id>`.
     // Honour both so a copied notification link opens the full document directly.
     content = documentId
-      ? <ProcurementDocumentView id={documentId} portalApi={portalApi} navigate={navigate} query={query} />
+      ? <ProcurementDocumentView
+          id={documentId} portalApi={portalApi} navigate={navigate} query={query}
+          onReferenceChange={onRequestReferenceChange}
+        />
       : <ReceivedRequests
           portalApi={portalApi} query={query} navigate={navigate}
           initial={data.receivedRequests ? { requisitions: data.receivedRequests } : null}
@@ -185,7 +191,6 @@ export default function PageContent({
       rfqs={data.rfqs} requisitions={data.requisitions} suppliers={data.suppliers}
       quotations={data.quotations} user={data.user} query={query}
       initialRequisitionId={query.requisition} autoOpenCreate={Boolean(query.requisition)}
-      committeeMembers={data.committeeMembers}
       onCreate={actions.onCreateRFQ} onLoadQuotes={actions.onLoadQuotes}
       onSendToCommittee={actions.onSendRfqToCommittee}
       onPreviewCommittee={actions.onPreviewCommittee}
@@ -215,11 +220,15 @@ export default function PageContent({
       sendPurchaseOrderToSupplier={actions.sendPurchaseOrderToSupplier}
       sendPurchaseOrderToSuppliers={actions.sendPurchaseOrderToSuppliers}
       getPurchaseOrderStockKeepers={actions.getPurchaseOrderStockKeepers} />;
+  } else if (page === 'Documents for payment') {
+    content = <ProcurementPaymentDocumentsPage orders={data.purchaseOrders} />;
   } else if (page === 'Goods receipts') {
     content = <GoodsReceiptsPage
       user={data.user}
       sentSuppliers={data.grnSuppliers}
+      pendingProcurementSignatures={data.pendingProcurementSignatures}
       onCreateSupplierGRN={actions.onCreateSupplierGRN}
+      onSignProcurementGRN={actions.onSignProcurementGRN}
       onSupplierDecision={actions.onSupplierDecision}
     />;
   } else if (page === 'Store requests') {
@@ -229,7 +238,9 @@ export default function PageContent({
       user={data.user}
       users={data.users}
       departments={data.departments}
+      committeeMembers={data.committeeMembers}
       onCreateUser={actions.onCreateUser}
+      onImportCommitteeMembers={actions.onImportCommitteeMembers}
       onToggleUser={actions.onToggleUser}
       onCreateDepartment={actions.onCreateDepartment}
       onDepartmentUsers={actions.onDepartmentUsers}
@@ -243,6 +254,8 @@ export default function PageContent({
       onUserActivity={actions.onUserActivity}
       onReportFilters={setLocalParams}
       onGetAssignableRoles={actions.onGetAssignableRoles}
+      onGetUserPermissions={actions.onGetUserPermissions}
+      onUpdateUserPermissions={actions.onUpdateUserPermissions}
     />;
   }
 

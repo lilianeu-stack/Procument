@@ -1,8 +1,9 @@
 import {
-  ArrowLeft, Bell, Building2, ClipboardCheck, ClipboardList,
+  Bell, Building2, ClipboardCheck, ClipboardList,
   FilePlus2, History, UserRound, UsersRound
 } from 'lucide-react';
 import SharedUserProfile from './SharedUserProfile.jsx';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import { dateLabel } from '../../utils/format.js';
 import { defaultPageForPortal } from '../../utils/access.js';
 
@@ -26,9 +27,10 @@ export default function PortalPlaceholder({ portal, page, user, summary, notific
     : defaultPageForPortal(portal) || 'Dashboard';
 
   return <div className="space-y-5">
-    <button onClick={() => onNavigate(dashboardPage)} className="inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} /> Back to {dashboardPage}
-    </button>
+    <Breadcrumbs items={[
+      { label: 'Dashboard', onClick: () => onNavigate(dashboardPage) },
+      { label: page }
+    ]} />
 
     <section className="overflow-hidden rounded-xl border border-brand bg-white">
       <div className="flex flex-col gap-5 bg-white px-6 py-8 sm:flex-row sm:items-center sm:justify-between">

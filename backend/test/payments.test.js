@@ -15,6 +15,9 @@ let departmentId;
 const requisitionIds = [];
 const userIds = [];
 const paymentRequestIds = [];
+const purchaseOrderIds = [];
+const rfqIds = [];
+const supplierIds = [];
 const temporaryRolePermissions = [];
 
 async function freePort() {
@@ -128,6 +131,18 @@ after(async () => {
     await pool.execute(`DELETE FROM payment_documents WHERE payment_request_id IN (${marks})`, paymentRequestIds);
     await pool.execute(`DELETE FROM payment_activity WHERE payment_request_id IN (${marks})`, paymentRequestIds);
     await pool.execute(`DELETE FROM payment_requests WHERE id IN (${marks})`, paymentRequestIds);
+  }
+  if (purchaseOrderIds.length) {
+    const marks = purchaseOrderIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM purchase_orders WHERE id IN (${marks})`, purchaseOrderIds);
+  }
+  if (rfqIds.length) {
+    const marks = rfqIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM rfqs WHERE id IN (${marks})`, rfqIds);
+  }
+  if (supplierIds.length) {
+    const marks = supplierIds.map(() => '?').join(',');
+    await pool.execute(`DELETE FROM suppliers WHERE id IN (${marks})`, supplierIds);
   }
   for (const currentRequisitionId of requisitionIds) {
     await pool.execute('DELETE FROM requisition_activity WHERE requisition_id = ?', [currentRequisitionId]);
@@ -628,7 +643,9 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const missingPaymentMethod = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
+      requestType: 'Goods',
       title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
+      items: [{ itemName: 'Emergency supplies', quantity: 1 }],
       requestedDate: '2026-03-10', amount: '250.50',
       recipientName: 'QA External Approver',
       recipientEmail: 'external-approver@example.test'
@@ -639,7 +656,9 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const submitted = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
+      requestType: 'Goods',
       title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
+      items: [{ itemName: 'Emergency supplies', quantity: 1 }],
       requestedDate: '2026-03-10', amount: '250.50',
       paymentMethod: 'MoMo', momoIdentificationType: 'PHONE_NUMBER',
       momoIdentificationValue: '+250780123456',
@@ -692,13 +711,17 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   });
   assert.equal(decision.status, 200, JSON.stringify(decision.data));
   assert.equal(decision.data.approval.status, 'Approved');
-  assert.equal(decision.data.approval.paymentStatus, 'Pending Petty Cash Acceptance');
+  assert.equal(decision.data.approval.paymentStatus, 'Payment Completed');
   const approvedFinanceQueue = await request('/payments/finance/emergency-payments', { user: financeUser });
   const financeApprovedEmergency = approvedFinanceQueue.data.payments.find((item) => Number(item.id) === requestId);
   assert.ok(financeApprovedEmergency);
   assert.equal(financeApprovedEmergency.approvalStatus, 'Approved');
+  assert.equal(financeApprovedEmergency.paymentStatus, 'Payment Completed');
   assert.equal(financeApprovedEmergency.title, 'Emergency supplies');
   assert.equal(financeApprovedEmergency.requestedPaymentMethod, 'MoMo (Phone: +250780123456)');
+  const approvedRequesterQueue = await request('/payments/petty-cash/emergency-requests', { user: requester });
+  const approvedRequesterEmergency = approvedRequesterQueue.data.requests.find((item) => Number(item.id) === requestId);
+  assert.equal(approvedRequesterEmergency.status, 'Payment Completed');
   const [financeNotifications] = await pool.execute(
     `SELECT title, body FROM notifications
       WHERE user_id = ? AND related_record_id = ?`,
@@ -712,7 +735,7 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
     'SELECT status, finance_decision AS decision, finance_reason AS reason FROM payment_requests WHERE id = ?',
     [requestId]
   );
-  assert.equal(requestState.status, 'Pending Petty Cash Acceptance');
+  assert.equal(requestState.status, 'Payment Completed');
   assert.equal(requestState.decision, 'Approved');
   assert.equal(requestState.reason, 'Approved for urgent supplies.');
 
@@ -771,7 +794,9 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const rejectedSubmission = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
+      requestType: 'Goods',
       title: 'Emergency repairs', description: 'Repair an urgent water leak.',
+      items: [{ itemName: 'Emergency repairs', quantity: 1 }],
       requestedDate: '2026-03-10', amount: '100.00',
       paymentMethod: 'In hand',
       recipientName: 'QA External Approver',
@@ -813,6 +838,7 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
   const hod = await createUser('QA In-hand Approver', 'approver');
   const finance = await createUser('QA In-hand Finance', 'finance');
   const pettyCash = await createUser('QA In-hand Officer', 'petty_cash');
+  const procurement = await createUser('QA In-hand Procurement', 'procurement');
   const reference = `PAYINH-${Date.now()}`.slice(0, 30);
   const [requisition] = await pool.execute(
     `INSERT INTO requisitions
@@ -829,6 +855,33 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
      VALUES (?, 'QA stationery', 'In-hand payment fixture', 1, 'pack', 75)`,
     [requisitionId]
   );
+  const stamp = Date.now();
+  const [supplier] = await pool.execute(
+    'INSERT INTO suppliers (name, email) VALUES (?, ?)',
+    [`QA In-hand Supplier ${stamp}`, `qa.inhand.${stamp}@example.org`]
+  );
+  const supplierId = Number(supplier.insertId);
+  supplierIds.push(supplierId);
+  const [rfq] = await pool.execute(
+    `INSERT INTO rfqs (reference, requisition_id, status, created_by)
+     VALUES (?, ?, 'Awarded', ?)`,
+    [`RFQ-INH-${stamp}`, requisitionId, requester.id]
+  );
+  const rfqId = Number(rfq.insertId);
+  rfqIds.push(rfqId);
+  const [quote] = await pool.execute(
+    `INSERT INTO quotations (rfq_id, supplier_id, amount, delivery_days)
+     VALUES (?, ?, 75, 1)`,
+    [rfqId, supplierId]
+  );
+  const [purchaseOrder] = await pool.execute(
+    `INSERT INTO purchase_orders
+      (reference, rfq_id, quotation_id, supplier_id, total, status, created_by)
+     VALUES (?, ?, ?, ?, 75, 'Received', ?)`,
+    [`PO-INH-${stamp}`, rfqId, quote.insertId, supplierId, requester.id]
+  );
+  const purchaseOrderId = Number(purchaseOrder.insertId);
+  purchaseOrderIds.push(purchaseOrderId);
 
   const routed = await request(`/portal/hod/requisitions/${requisitionId}/decision`, {
     method: 'POST', user: hod, body: { decision: 'Approve', destination: 'Finance' }
@@ -837,11 +890,18 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
   const [[payment]] = await pool.execute('SELECT id FROM payment_requests WHERE requisition_id = ?', [requisitionId]);
   const paymentRequestId = Number(payment.id);
   paymentRequestIds.push(paymentRequestId);
+  await pool.execute('UPDATE payment_requests SET purchase_order_id = ? WHERE id = ?', [purchaseOrderId, paymentRequestId]);
 
   const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
     method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved for cash handover.' }
   });
   assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  const financeApprovedOrders = await request('/purchase-orders', { user: procurement });
+  assert.equal(financeApprovedOrders.status, 200, JSON.stringify(financeApprovedOrders.data));
+  assert.equal(
+    financeApprovedOrders.data.purchaseOrders.find((order) => Number(order.id) === purchaseOrderId)?.paymentStatus,
+    'Finance Approved'
+  );
   const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
     method: 'POST', user: finance, body: { method: 'Petty Cash', amount: '75.00' }
   });
@@ -891,6 +951,8 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
 
   const [[pendingRequest]] = await pool.execute('SELECT status FROM payment_requests WHERE id = ?', [paymentRequestId]);
   assert.equal(pendingRequest.status, 'Pending');
+  const [[pendingRequisition]] = await pool.execute('SELECT status FROM requisitions WHERE id = ?', [requisitionId]);
+  assert.notEqual(pendingRequisition.status, 'Completed');
 
   const decision = await request(`/petty-cash-payment-confirmations/${token}/decision`, {
     method: 'POST', body: { decision: 'Approved', comment: 'I received the cash from Jane.' }
@@ -898,7 +960,7 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
   assert.equal(decision.status, 200, JSON.stringify(decision.data));
   assert.equal(decision.data.paymentStatus, 'Payment Completed');
   assert.equal(decision.data.instructionStatus, 'Completed');
-  assert.equal(decision.data.requisitionStatus, 'Payment Completed');
+  assert.equal(decision.data.requisitionStatus, 'Completed');
 
   const [[completedRequest]] = await pool.execute(
     'SELECT status, completed_at AS completedAt, amount_paid AS amountPaid FROM payment_requests WHERE id = ?',
@@ -908,7 +970,14 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
   assert.ok(completedRequest.completedAt);
   assert.equal(Number(completedRequest.amountPaid), 75);
   const [[completedRequisition]] = await pool.execute('SELECT status FROM requisitions WHERE id = ?', [requisitionId]);
-  assert.equal(completedRequisition.status, 'Payment Completed');
+  assert.equal(completedRequisition.status, 'Completed');
+  const [[completedRfq]] = await pool.execute('SELECT status FROM rfqs WHERE id = ?', [rfqId]);
+  assert.equal(completedRfq.status, 'Completed');
+  const completedOrders = await request('/purchase-orders', { user: procurement });
+  assert.equal(
+    completedOrders.data.purchaseOrders.find((order) => Number(order.id) === purchaseOrderId)?.paymentStatus,
+    'Payment Completed'
+  );
 
   const detail = await request(`/payments/petty-cash/instructions/${instructionId}`, { user: pettyCash });
   assert.equal(detail.status, 200);
@@ -917,4 +986,91 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
   assert.equal(detail.data.instruction.confirmations[0].status, 'Approved');
   assert.equal(detail.data.instruction.confirmations[0].decisionComment, 'I received the cash from Jane.');
   assert.equal(detail.data.instruction.confirmations[0].handoverDetails, 'Handed to Jane at the main office reception');
+});
+
+test('Finance bank-transfer completion closes the requisition and awarded RFQ', async () => {
+  const requester = await createUser('QA Bank Transfer Requester', 'supervisor');
+  const hod = await createUser('QA Bank Transfer Approver', 'approver');
+  const finance = await createUser('QA Bank Transfer Finance', 'finance');
+  const reference = `PAYBANK-${Date.now()}`.slice(0, 30);
+  const [requisition] = await pool.execute(
+    `INSERT INTO requisitions
+      (reference, requester_id, department_id, title, location, justification, budget_code,
+       required_by, status, request_type, supervisor_id, forwarded_to_hod_by, forwarded_to_hod_at, hod_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, CURDATE(), 'Pending HOD Review', 'SERVICE', ?, ?, NOW(), ?)`,
+    [reference, requester.id, departmentId, 'QA bank transfer request', 'Main office',
+      'Pay for completed procurement', 'QA-BANK-01', requester.id, requester.id, hod.id]
+  );
+  const requisitionId = Number(requisition.insertId);
+  requisitionIds.push(requisitionId);
+
+  const stamp = Date.now();
+  const [supplier] = await pool.execute(
+    'INSERT INTO suppliers (name, email) VALUES (?, ?)',
+    [`QA Bank Transfer Supplier ${stamp}`, `qa.bank.${stamp}@example.org`]
+  );
+  const supplierId = Number(supplier.insertId);
+  supplierIds.push(supplierId);
+  const [rfq] = await pool.execute(
+    `INSERT INTO rfqs (reference, requisition_id, status, created_by)
+     VALUES (?, ?, 'Awarded', ?)`,
+    [`RFQ-BANK-${stamp}`, requisitionId, requester.id]
+  );
+  const rfqId = Number(rfq.insertId);
+  rfqIds.push(rfqId);
+  const [quote] = await pool.execute(
+    `INSERT INTO quotations (rfq_id, supplier_id, amount, delivery_days)
+     VALUES (?, ?, 120, 1)`,
+    [rfqId, supplierId]
+  );
+  const [purchaseOrder] = await pool.execute(
+    `INSERT INTO purchase_orders
+      (reference, rfq_id, quotation_id, supplier_id, total, status, created_by)
+     VALUES (?, ?, ?, ?, 120, 'Received', ?)`,
+    [`PO-BANK-${stamp}`, rfqId, quote.insertId, supplierId, requester.id]
+  );
+  const purchaseOrderId = Number(purchaseOrder.insertId);
+  purchaseOrderIds.push(purchaseOrderId);
+
+  const routed = await request(`/portal/hod/requisitions/${requisitionId}/decision`, {
+    method: 'POST', user: hod, body: { decision: 'Approve', destination: 'Finance' }
+  });
+  assert.equal(routed.status, 200, JSON.stringify(routed.data));
+  const [[payment]] = await pool.execute('SELECT id FROM payment_requests WHERE requisition_id = ?', [requisitionId]);
+  const paymentRequestId = Number(payment.id);
+  paymentRequestIds.push(paymentRequestId);
+  await pool.execute('UPDATE payment_requests SET purchase_order_id = ? WHERE id = ?', [purchaseOrderId, paymentRequestId]);
+
+  const approved = await request(`/payments/finance/requests/${paymentRequestId}/decision`, {
+    method: 'POST', user: finance, body: { decision: 'Approved', reason: 'Approved for bank transfer.' }
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  const [[beforePayment]] = await pool.execute(
+    `SELECT r.status AS requisitionStatus, f.status AS rfqStatus
+       FROM requisitions r JOIN rfqs f ON f.requisition_id = r.id
+      WHERE r.id = ? AND f.id = ?`,
+    [requisitionId, rfqId]
+  );
+  assert.equal(beforePayment.requisitionStatus, 'Finance Approved');
+  assert.equal(beforePayment.rfqStatus, 'Awarded');
+
+  const method = await request(`/payments/finance/requests/${paymentRequestId}/payment-method`, {
+    method: 'POST', user: finance,
+    body: { method: 'Bank Transfer', amount: '120.00', bankName: 'QA Bank', bankTransferNumber: `TX-${stamp}` }
+  });
+  assert.equal(method.status, 200, JSON.stringify(method.data));
+  const completed = await request(`/payments/finance/requests/${paymentRequestId}/complete`, {
+    method: 'POST', user: finance
+  });
+  assert.equal(completed.status, 200, JSON.stringify(completed.data));
+  assert.equal(completed.data.status, 'Payment Completed');
+
+  const [[afterPayment]] = await pool.execute(
+    `SELECT r.status AS requisitionStatus, f.status AS rfqStatus
+       FROM requisitions r JOIN rfqs f ON f.requisition_id = r.id
+      WHERE r.id = ? AND f.id = ?`,
+    [requisitionId, rfqId]
+  );
+  assert.equal(afterPayment.requisitionStatus, 'Completed');
+  assert.equal(afterPayment.rfqStatus, 'Completed');
 });

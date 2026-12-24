@@ -114,7 +114,7 @@ async function indexExists(table, index) {
 export const DEPARTMENT_HIERARCHY = Object.freeze({
   Facility: ['IT'],
   Education: [],
-  Finance: ['Procurement', 'Petty Cash', 'Stores'],
+  Finance: ['Procurement', 'Procurement Committee', 'Petty Cash', 'Stores'],
   Family: [],
   'Leadership Institute': [],
   HHR: [],
@@ -128,6 +128,9 @@ const LEGACY_DEPARTMENT_NAMES = Object.freeze({
   Storekeeper: 'Stores',
   StoreKeeper: 'Stores',
   Procument: 'Procurement',
+  'Procument Committee': 'Procurement Committee',
+  'Procument Commitee': 'Procurement Committee',
+  'Procurement Commitee': 'Procurement Committee',
   'Petty Chash': 'Petty Cash'
 });
 const DEFAULT_DEPARTMENT_REASSIGNMENT = 'Procurement';
@@ -145,7 +148,8 @@ async function reassignDepartmentReferences(fromId, toId) {
 // Departments form a two-level hierarchy: department -> subdepartment. This
 // seeder is idempotent and prunes departments outside the approved structure.
 // Linked users and historical records are reassigned to Procurement, never
-// deleted.
+// deleted. Existing Procurement Committee departments are retained and placed
+// under Finance as part of the approved hierarchy.
 export async function seedDepartmentHierarchy() {
   const currentRows = async () => (await pool.execute(
     'SELECT id, name, parent_id AS parentId FROM departments ORDER BY id'
@@ -471,6 +475,14 @@ export async function applySchemaMigrations() {
     { table: 'goods_receipts', column: 'received_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN received_signature LONGTEXT NULL AFTER verified_by_name' },
     { table: 'goods_receipts', column: 'verified_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN verified_signature LONGTEXT NULL AFTER received_signature' },
     { table: 'goods_receipts', column: 'grn_date', ddl: 'ALTER TABLE goods_receipts ADD COLUMN grn_date DATE NULL AFTER verified_signature' },
+    { table: 'goods_receipts', column: 'supervisor_id', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_id INT UNSIGNED NULL AFTER grn_date' },
+    { table: 'goods_receipts', column: 'supervisor_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_signature LONGTEXT NULL AFTER supervisor_id' },
+    { table: 'goods_receipts', column: 'supervisor_signed_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_signed_by INT UNSIGNED NULL AFTER supervisor_signature' },
+    { table: 'goods_receipts', column: 'supervisor_signed_at', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_signed_at DATETIME NULL AFTER supervisor_signed_by' },
+    { table: 'goods_receipts', column: 'procurement_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signature LONGTEXT NULL AFTER supervisor_signed_at' },
+    { table: 'goods_receipts', column: 'procurement_signed_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signed_by INT UNSIGNED NULL AFTER procurement_signature' },
+    { table: 'goods_receipts', column: 'procurement_signed_at', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signed_at DATETIME NULL AFTER procurement_signed_by' },
+    { table: 'goods_receipts', column: 'signature_workflow_status', ddl: "ALTER TABLE goods_receipts ADD COLUMN signature_workflow_status ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Completed') NOT NULL DEFAULT 'Not required' AFTER procurement_signed_at" },
     { table: 'goods_receipt_items', column: 'comment', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN comment TEXT NULL AFTER quantity' },
     { table: 'goods_receipts', column: 'comments', ddl: 'ALTER TABLE goods_receipts ADD COLUMN comments TEXT NULL AFTER updated_at' },
     { table: 'goods_receipts', column: 'idempotency_key', ddl: 'ALTER TABLE goods_receipts ADD COLUMN idempotency_key VARCHAR(80) NULL AFTER comments' },
@@ -528,6 +540,42 @@ export async function applySchemaMigrations() {
     const [[row]] = await pool.query('SELECT name FROM schema_migrations WHERE name = ?', [name]);
     return Boolean(row);
   };
+
+  if (!(await migrationApplied('goods-receipt-signature-workflow-v1'))) {
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending supervisor','Pending procurement','Complete','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query(
+      `UPDATE goods_receipts SET signature_workflow_status = 'Completed'
+       WHERE signature_workflow_status = 'Complete'`
+    );
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending supervisor','Pending procurement','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('goods-receipt-signature-workflow-v1')");
+  }
+
+  if (!(await migrationApplied('goods-receipt-signature-workflow-v2'))) {
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Complete','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query(
+      `UPDATE goods_receipts SET signature_workflow_status = 'Completed'
+       WHERE signature_workflow_status = 'Complete'`
+    );
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('goods-receipt-signature-workflow-v2')");
+  }
 
   if (!(await migrationApplied('stock-issuance-notification-body-text'))) {
     await pool.query('ALTER TABLE notifications MODIFY COLUMN body TEXT NOT NULL');
@@ -695,7 +743,7 @@ export async function applySchemaMigrations() {
     { table: 'petty_cash_instructions', column: 'status', values: PETTY_INSTRUCTION_STATUSES, required: "'Awaiting Payment Confirmation'", definition: `ENUM(${PETTY_INSTRUCTION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
     { table: 'requisitions', column: 'request_type', values: ['GOODS', 'SERVICE'], required: "'GOODS'", definition: "ENUM('GOODS','SERVICE') NULL" },
-    { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed') NOT NULL DEFAULT 'Sent'" }
+    { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed', 'Completed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed','Completed') NOT NULL DEFAULT 'Sent'" }
   ];
   for (const update of enumUpdates) {
     const [rows] = await pool.query(
@@ -854,6 +902,19 @@ export async function applySchemaMigrations() {
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT fk_req_attach_req FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE CASCADE,
       CONSTRAINT fk_req_attach_user FOREIGN KEY (uploader_id) REFERENCES users(id) ON DELETE SET NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS purchase_order_attachments (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      purchase_order_id INT UNSIGNED NOT NULL,
+      uploader_id INT UNSIGNED NULL,
+      file_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(150) NOT NULL,
+      file_size INT UNSIGNED NOT NULL,
+      file_data LONGBLOB NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_po_attachment_order FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+      CONSTRAINT fk_po_attachment_uploader FOREIGN KEY (uploader_id) REFERENCES users(id) ON DELETE SET NULL,
+      INDEX idx_po_attachment_order (purchase_order_id, id)
     )`,
     `CREATE TABLE IF NOT EXISTS requisition_activity (
       id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -1674,6 +1735,26 @@ export async function applySchemaMigrations() {
   ];
   for (const migration of emergencyApprovalColumns) {
     if (!(await columnExists('emergency_payment_approval_requests', migration.column))) await pool.query(migration.ddl);
+  }
+  if (!(await migrationApplied('forward-pending-good-received-notes-v1'))) {
+    await pool.query(`
+      UPDATE goods_receipts
+         SET signature_workflow_status = 'Pending supervisor'
+       WHERE signature_workflow_status = 'Pending forwarding'
+         AND supervisor_id IS NOT NULL
+    `);
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('forward-pending-good-received-notes-v1')");
+  }
+  if (!(await migrationApplied('approved-emergency-payment-status-v1'))) {
+    await pool.query(`
+      UPDATE payment_requests pr
+      JOIN emergency_payment_approval_requests approval
+        ON approval.payment_request_id = pr.id AND approval.status = 'Approved'
+         SET pr.status = 'Payment Completed',
+             pr.completed_at = COALESCE(pr.completed_at, approval.decided_at, UTC_TIMESTAMP())
+       WHERE pr.is_emergency = 1 AND pr.status = 'Pending Petty Cash Acceptance'
+    `);
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('approved-emergency-payment-status-v1')");
   }
   if (!(await constraintExists('payment_requests', 'fk_payment_req_finance_reviewer'))) {
     await pool.query(

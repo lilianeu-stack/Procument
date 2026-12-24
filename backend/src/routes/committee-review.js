@@ -134,6 +134,7 @@ function reviewPayload(review) {
     requestedAt: review.requisitionSubmittedAt || review.requisitionCreatedAt || review.issuedAt || null,
     sentAt: review.sentAt || null,
     submittedAt: review.submittedAt || null,
+    decisionSubmitted: Boolean(review.submittedAt || review.status === 'Submitted'),
     recipientName: review.recipientName,
     recipientEmail: review.recipientEmail,
     responded: Boolean(review.submittedAt),

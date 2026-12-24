@@ -38,6 +38,42 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.doesNotMatch(workflow, /Unit cost|Total amount/);
 });
 
+test('procurement request breadcrumbs stay in the top header across list and processing views', () => {
+  const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
+  const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
+  const breadcrumbs = source('../src/components/ui/Breadcrumbs.jsx');
+  const breadcrumbHook = source('../src/components/layout/useHeaderBreadcrumbs.js');
+  const app = source('../src/App.jsx');
+  const layout = source('../src/components/layout/AppLayout.jsx');
+  const portalLayout = source('../src/components/portals/PortalLayout.jsx');
+  const sharedHeader = source('../src/components/portals/SharedHeader.jsx');
+  const pageContent = source('../src/pages/PageContent.jsx');
+  const topbar = source('../src/components/layout/Topbar.jsx');
+
+  assert.match(breadcrumbs, /<nav aria-label="Breadcrumb"/);
+  assert.match(breadcrumbs, /if \(registry && !inHeader\) return null/);
+  assert.match(breadcrumbHook, /label: dashboardLabel/);
+  assert.match(breadcrumbHook, /onClick: \(\) => onNavigate\(dashboardPage\)/);
+  assert.match(layout, /HeaderBreadcrumbContext\.Provider/);
+  assert.match(portalLayout, /useHeaderBreadcrumbs/);
+  assert.match(sharedHeader, /<Breadcrumbs items=\{headerBreadcrumbs\} wrap=\{false\} inHeader/);
+  assert.match(app, /headerBreadcrumbs = isProcessingPage \|\| isReceivedRequestsPage/);
+  assert.match(app, /label: 'Dashboard', onClick: \(\) => go\('admin', 'Overview'\)/);
+  assert.match(app, /label: 'Request received'/);
+  assert.match(app, /onRequestReferenceChange=\{onRequestReferenceChange\}/);
+  assert.match(pageContent, /onReferenceChange=\{onRequestReferenceChange\}/);
+  assert.match(workflow, /onReferenceChange\(validRequestId \? requestId : '', request \? requisitionDisplayReference\(request\) : ''\)/);
+  assert.match(documentView, /onReferenceChange\(id, request \? requisitionDisplayReference\(request\) : ''\)/);
+  assert.match(topbar, /<Breadcrumbs items=\{headerBreadcrumbs\} wrap=\{false\} inHeader/);
+  assert.match(workflow, /navigate\(RECEIVED_REQUESTS_PAGE,/);
+  assert.match(workflow, /navigate\(RECEIVED_REQUESTS_PAGE, validRequestId \? \{ view: requestId \} : \{\}\)/);
+  assert.match(breadcrumbs, /aria-current=\{index === items\.length - 1 \? 'page' : undefined\}/);
+  assert.match(app, /label: 'Continue processing'/);
+  assert.doesNotMatch(documentView, /<Breadcrumbs/);
+  assert.doesNotMatch(workflow, /Back to request document|Back to Received Requests/);
+  assert.doesNotMatch(workflow, /<Breadcrumbs/);
+});
+
 test('Purchase orders lists every order in one table with status tabs instead of recommendation cards', () => {
   const app = source('../src/App.jsx');
   const pageContent = source('../src/pages/PageContent.jsx');
@@ -62,7 +98,7 @@ test('Purchase orders lists every order in one table with status tabs instead of
 
   assert.match(purchaseOrders, /const pending = \(order\) => \(order\.status === 'Pending approval' \? 0 : 1\);/);
   assert.match(purchaseOrders, /supplierId: Number\(selectedRfq\.__supplierId\)/);
-  assert.match(purchaseOrders, /import\s*\{[^}]*\bPlus\b[^}]*\}\s*from 'lucide-react'/);
+  assert.doesNotMatch(purchaseOrders, /<Plus size=\{15\} \/>Create PO/);
 });
 
 
@@ -81,9 +117,8 @@ test('official purchase order follows the supplied template and requires image s
   assert.match(documentSource, /failure to make the full delivery/);
   assert.match(documentSource, /Sincerely Yours,/);
   assert.match(documentSource, /SignatureLine/);
-  assert.match(documentSource, /order\.preparedSignature/);
-  // Approved by only appears once the approver has signed the order.
-  assert.match(documentSource, /\{order\.approvedSignature\s*\? <SignatureLine label="Approved By:" name=\{order\.approvedBy\}/);
+  assert.match(documentSource, /: <SignatureLine label="Prepared By:" name=\{order\.preparedBy\} signature=\{order\.preparedSignature\} \/>/);
+  assert.match(documentSource, /approvedSignature\s*\? <SignatureLine label="Approved By:" name=\{order\.approvedBy\}/);
   assert.doesNotMatch(purchaseOrders, /SignatureUpload|Official signatures|Approval request ·|Revoke link/);
   assert.doesNotMatch(purchaseOrders, /<Pencil size=\{1[24]\} \/>Edit|'Type', 'Items'/);
   assert.match(purchaseOrders, /signature saved on your Profile page/);
@@ -136,6 +171,36 @@ test('create purchase order uses supplier-entered quotation lines without a fina
   assert.ok(pageContent.includes('onLoadQuotes={actions.onLoadQuotes}'));
 });
 
+test('optional PO supporting documents can be reviewed, removed and emailed to the supplier', () => {
+  const purchaseOrders = source('../src/pages/PurchaseOrdersPage.jsx');
+  const createRoute = source('../../backend/src/routes/workflows.js');
+  const emailRoute = source('../../backend/src/routes/purchase-order-pricing.js');
+
+  assert.match(purchaseOrders, /Supplier attachments.*optional/);
+  assert.match(purchaseOrders, /filesToAttachments\(selectedAttachments\)/);
+  assert.match(purchaseOrders, /onClick=\{\(\) => reviewAttachment\(file\)\}/);
+  assert.match(purchaseOrders, /Remove/);
+  assert.match(createRoute, /parsePurchaseOrderAttachments\(req\.body\.attachments\)/);
+  assert.match(createRoute, /INSERT INTO purchase_order_attachments/);
+  assert.match(emailRoute, /FROM purchase_order_attachments/);
+  assert.match(emailRoute, /content: attachment\.fileData/);
+});
+
+test('individual user permissions can be added, removed and refreshed into the account', () => {
+  const usersPage = source('../src/pages/AdminPages.jsx');
+  const pageContent = source('../src/pages/PageContent.jsx');
+  const app = source('../src/App.jsx');
+  const adminRoutes = source('../../backend/src/routes/admin.js');
+
+  assert.match(usersPage, /Manage direct permissions/);
+  assert.match(usersPage, /Save direct permissions/);
+  assert.match(usersPage, /await onSave\(person\.id, selectedSlugs\)/);
+  assert.match(pageContent, /onUpdateUserPermissions=\{actions\.onUpdateUserPermissions\}/);
+  assert.match(app, /api\('\/admin\/rbac\/users\/permissions'\)/);
+  assert.match(app, /mutate\(`\/admin\/rbac\/users\/\$\{id\}\/permissions`/);
+  assert.match(adminRoutes, /router\.get\('\/rbac\/users\/permissions', allowPermission\('manage', 'Users'\)/);
+});
+
 test('purchase order supplier action emails the saved signed PO directly', () => {
   const app = source('../src/App.jsx');
   const pageContent = source('../src/pages/PageContent.jsx');
@@ -147,8 +212,8 @@ test('purchase order supplier action emails the saved signed PO directly', () =>
   assert.ok(purchaseOrders.includes('async function sendOfficialPurchaseOrder(order, payload = {})'));
   assert.ok(purchaseOrders.includes('await sendPurchaseOrderToSupplier(id, payload)'));
   assert.ok(purchaseOrders.includes('async function emailPurchaseOrder(order)'));
-  assert.ok(purchaseOrders.includes('onClick={() => { void emailPurchaseOrder(order); }}'));
-  assert.ok(purchaseOrders.includes('onClick={() => { void emailPurchaseOrder(detail); }}'));
+  assert.ok(!purchaseOrders.includes('Send to Supplier'));
+  assert.ok(!purchaseOrders.includes('<Plus size={15} />Create PO'));
   assert.ok(purchaseOrders.includes('Save & Send PO'));
 
   // Link generation remains available for Procurement, while the direct PO
@@ -250,7 +315,7 @@ test('RFQ form has only start/deadline dates and a searchable multi-supplier dro
   assert.match(rfqs, /View responses \(\$\{rfq\.responses\.length\}\)/);
   assert.match(rfqs, /Send to Committee/);
   assert.match(rfqs, /View Commit Results/);
-  assert.match(rfqs, /bg-accent-tint px-3 py-2 text-xs font-bold text-black/);
+  assert.match(rfqs, /<ViewButton onClick=\{viewCommitteeResults\}[\s\S]*?View Commit Results<\/ViewButton>/);
   assert.match(rfqs, /disabled=\{!selectedRfq \|\| committeeBusy\}/);
   assert.match(rfqs, /function viewCommitteeResults\(\)[\s\S]*?viewQuotes\(selectedRfq\)/);
   assert.match(rfqs, /onSendToCommittee\(payload\)/);
@@ -268,7 +333,6 @@ test('RFQ form has only start/deadline dates and a searchable multi-supplier dro
   assert.match(purchaseOrders, /export function OrderForm/);
   assert.match(rfqs, /Invitation sent to suppliers/);
   assert.match(rfqs, /quote\.supplierEmail/);
-  assert.match(rfqs, /Overall supplier comment/);
   assert.match(rfqs, /quote\.items\.map/);
   assert.match(rfqs, /space-y-3/);
   assert.match(rfqs, /max-h-44/);
@@ -285,8 +349,9 @@ test('Send to Committee previews recipient content and stores one decision per l
 
   assert.match(rfqs, /openCommitteeReview/);
   assert.match(rfqs, /onSendToCommittee\(payload\)/);
-  assert.match(modal, /memberIds: selectedMembers/);
+  assert.match(modal, /userIds: selectedMembers/);
   assert.match(modal, /Select at least one committee member/);
+  assert.match(modal, /Active Committee Member accounts in Finance/);
   assert.match(modal, /Message from Procurement/);
   assert.match(modal, /Accept/);
   assert.match(modal, /Deny/);
@@ -318,13 +383,45 @@ test('Send to Committee previews recipient content and stores one decision per l
   assert.doesNotMatch(app, /CommitteeDecisionPage/);
 });
 
+test('RFQ document contains the request and all supplier response details in one document', () => {
+  const rfqs = source('../src/pages/RfqsPage.jsx');
+  assert.match(rfqs, /<DocumentTitle subtitle=\{loadedResponseDetails\.rfq\.title\}>REQUEST FOR QUOTATION<\/DocumentTitle>/);
+  assert.match(rfqs, /Supplier response · \{quote\.supplier\}/);
+  assert.doesNotMatch(rfqs, /<DocumentTitle subtitle=\{detailRfq\.title\}>RFQ QUOTATION<\/DocumentTitle>/);
+  for (const field of [
+    'RFQ reference', 'Requisition', 'Request title', 'Department', 'Response deadline',
+    'Supplier contact', 'Supplier email', 'Supplier phone', 'Amount', 'Delivery days',
+    'Delivery date', 'Company', 'Quality score', 'Rating score', 'Notes', 'Submitted', 'Status'
+  ]) {
+    assert.ok(rfqs.includes(`<DocumentField label="${field}"`), `RFQ document should include ${field}`);
+  }
+  assert.match(rfqs, /<DocumentSection title="Supplier itemized prices">/);
+  assert.match(rfqs, /Items included in the invitation/);
+  assert.match(rfqs, /Supplier comment/);
+});
+
 test('Committee RFQ workspace shows pending decisions and opens full quotation details', () => {
   const rfqs = source('../src/pages/RfqsPage.jsx');
+  const committeeReviews = source('../../backend/src/routes/committee-review.js');
   assert.match(rfqs, /const committeeOnly = assignedRoles\.includes\('committee'\)/);
   assert.match(rfqs, /committeeOnly && <div className="mb-6">[\s\S]*<CommitteeReviewsPanel/);
   assert.match(rfqs, /\{!committeeOnly && <>[\s\S]*<ReportToolbar/);
   assert.match(rfqs, /reviews\.filter\(\(review\) => !review\.decisionSubmitted\)/);
   assert.match(rfqs, /onClick=\{\(\) => \{ setSelectedReviewId\(review\.id\); setError\(''\); \}\}/);
+  assert.match(rfqs, /decisionSubmitted: true, responded: true/);
+  assert.match(rfqs, /setSelectedReviewId\(null\)/);
+  assert.match(rfqs, /title="Committee Quotations"/);
+  assert.match(rfqs, /<select value=\{reviewFilter\} onChange=\{\(event\) => setReviewFilter\(event\.target\.value\)\}/);
+  assert.match(rfqs, /aria-label="Filter committee quotations"/);
+  assert.match(rfqs, /<option value="pending">Pending \(\{pendingReviews\.length\}\)<\/option>/);
+  assert.match(rfqs, /<option value="submitted">Submitted \(\{submittedReviews\.length\}\)<\/option>/);
+  assert.match(rfqs, />Submitted<\/span>/);
+  assert.match(rfqs, /aria-label="Search committee reviews by title"/);
+  assert.match(rfqs, /filteredPendingReviews = pendingReviews\.filter\(matchesTitle\)/);
+  assert.match(rfqs, /filteredSubmittedReviews = submittedReviews\.filter\(matchesTitle\)/);
+  assert.match(rfqs, /onClick=\{\(\) => \{ setSelectedReviewId\(review\.id\); setError\(''\); \}\}[\s\S]*View/);
+  assert.match(rfqs, /review\.overallDecision\?\.reason/);
+  assert.match(committeeReviews, /decisionSubmitted: Boolean\(review\.submittedAt \|\| review\.status === 'Submitted'\)/);
   for (const detail of [
     'Requested items', 'Supplier quotations', 'Quoted item', 'Unit price', 'Line total',
     'Procurement recommendation', 'Submit decision'
@@ -368,6 +465,20 @@ test('Stock movements page hides its page header above the register controls', (
 
   assert.match(layout, /page !== 'Stock movements'/);
   assert.match(layout, /Review recorded receipts, issues, and inventory balance changes/);
+});
+
+test('Finance uploads can be reviewed before upload and after being saved', () => {
+  const finance = source('../src/pages/SendToFinancePage.jsx');
+
+  assert.match(finance, /function viewSelectedFile\(file, label\)/);
+  assert.match(finance, /URL\.createObjectURL\(file\)/);
+  assert.match(finance, /Review selected/);
+  assert.match(finance, /Review uploaded/);
+  assert.match(finance, /Remove selected/);
+  assert.match(finance, /async function removeUploadedFile\(file\)/);
+  assert.match(finance, /method: 'DELETE'/);
+  assert.match(finance, /Remove uploaded document/);
+  assert.match(finance, /onClick=\{\(\) => viewDocument\(file\.viewUrl/);
 });
 
 test('Goods receipts and Email Inbox hide their large page headers', () => {
@@ -689,7 +800,10 @@ test('Procurement Committee page exposes the contact fields and CRUD actions', (
   assert.match(page, /onCreate/);
   assert.match(page, /onUpdate\(editingMember\.id, form\)/);
   assert.match(page, /onDelete\(deletingMember\.id\)/);
-  assert.match(sidebar, /PROCUREMENT_COMMITTEE_PAGE, icon: Users/);
+  assert.doesNotMatch(sidebar, /PROCUREMENT_COMMITTEE_PAGE, icon: Users/);
+  const usersPage = source('../src/pages/AdminPages.jsx');
+  assert.match(usersPage, /Import committee members/);
+  assert.match(usersPage, /onImportCommitteeMembers/);
 });
 
 test('supplier page presents the public RFQ quotation form without internal prices', () => {
@@ -805,7 +919,7 @@ test('procurement request details do not expose monetary values', () => {
   assert.match(documentView, /Quantity/);
 
   const occurrences = (label) => documentView.split(label).length - 1;
-  assert.equal(occurrences('Back to Received Requests'), 2, 'only the error and header links should remain');
+  assert.equal(occurrences('Back to Received Requests'), 0, 'page navigation is provided by breadcrumbs');
   assert.equal(occurrences('Continue Procurement Processing'), 1, 'only the header button should remain');
 });
 

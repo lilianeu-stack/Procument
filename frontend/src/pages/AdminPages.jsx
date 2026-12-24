@@ -1,11 +1,12 @@
 import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, Eye,
+  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown,
   FileSpreadsheet, KeyRound, LoaderCircle, MoreHorizontal, Pencil, Plus, RefreshCw,
   Search, Trash2, Upload, Users, X
 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
+import Breadcrumbs from '../components/ui/Breadcrumbs.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel } from '../utils/format.js';
@@ -165,6 +166,87 @@ function Notice({ notice, onClose }) {
     <span className="flex-1">{notice.message}</span>
     <button onClick={onClose} aria-label="Dismiss" className="rounded p-0.5 hover:bg-white"><X size={14} /></button>
   </div>;
+}
+
+function CommitteeAccountImportDialog({ members, department, onClose, onImport }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (busy || !department || !members.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      setResult(await onImport({
+        departmentId: department.id,
+        memberIds: members.map((member) => member.id)
+      }));
+    } catch (exception) {
+      setError(exception.message || 'Committee member accounts could not be imported.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyPassword(password) {
+    try {
+      await navigator.clipboard.writeText(password);
+    } catch {
+      setError('Could not copy the password. Select and copy it manually.');
+    }
+  }
+
+  return <Modal title="Import Procurement Committee users" onClose={() => !busy && onClose()}>
+    {result ? <div className="space-y-4">
+      <p className="text-sm font-bold">Account import completed</p>
+      <p className="text-xs text-black">
+        {result.created.length} account{result.created.length === 1 ? '' : 's'} created in Finance → {department.name};
+        {' '}{result.linked.length} already linked and {result.skipped.length} skipped.
+      </p>
+      {result.created.length > 0 && <>
+        <p className="text-xs text-black">Share these one-time temporary passwords securely. They will not be shown again.</p>
+        <div className="max-h-64 overflow-auto rounded-lg border border-subtle">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50"><tr>
+              {['Name', 'Email', 'Temporary password'].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}
+            </tr></thead>
+            <tbody className="divide-y">{result.created.map((account) => <tr key={account.id}>
+              <td className="px-3 py-2 font-semibold">{account.name}</td>
+              <td className="px-3 py-2">{account.email}</td>
+              <td className="px-3 py-2 font-mono">
+                <span>{account.temporaryPassword}</span>
+                <button type="button" onClick={() => copyPassword(account.temporaryPassword)} className="ml-2 underline">Copy</button>
+              </td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </>}
+      {result.linked.length > 0 && <p className="text-xs text-black">Already in this subdepartment: {result.linked.map((account) => account.email).join(', ')}</p>}
+      {result.skipped.length > 0 && <div className="text-xs text-black">
+        <p className="font-bold">Existing accounts left unchanged:</p>
+        <ul className="mt-1 list-disc pl-5">{result.skipped.map((account) => <li key={account.email}>{account.email} — {account.reason}</li>)}</ul>
+      </div>}
+      <ErrorMessage>{error}</ErrorMessage>
+      <div className="flex justify-end border-t border-subtle pt-3">
+        <button type="button" onClick={onClose} className={primaryActionClass}>Done</button>
+      </div>
+    </div> : <div className="space-y-4">
+      <p className="text-sm text-black">
+        Create user accounts for {members.length} contact{members.length === 1 ? '' : 's'} using the Committee Member role
+        and assign them to Finance → {department?.name || 'Procurement Committee'}.
+        Accounts with an existing email will not be changed.
+      </p>
+      {!department && <ErrorMessage>The Finance → Procurement Committee subdepartment is not available. Create it before importing.</ErrorMessage>}
+      <ErrorMessage>{error}</ErrorMessage>
+      <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+        <button type="button" disabled={busy} onClick={onClose} className={secondaryActionClass}>Cancel</button>
+        <button type="button" disabled={busy || !department || !members.length} onClick={submit} className={primaryActionClass}>
+          {busy ? 'Importing...' : `Import ${members.length} members`}
+        </button>
+      </div>
+    </div>}
+  </Modal>;
 }
 
 function UserForm({ departments, roleOptions, rolesLoading, initial, defaultDepartmentId, onClose, onSubmit }) {
@@ -557,6 +639,72 @@ function PermissionGroups({
   </div>;
 }
 
+function UserPermissionsDialog({ person, onLoadPermissions, onSave, onClose }) {
+  const [permissions, setPermissions] = useState([]);
+  const [selectedSlugs, setSelectedSlugs] = useState(person.permissionSlugs || []);
+  const [search, setSearch] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const permissionLoader = useRef(onLoadPermissions);
+  permissionLoader.current = onLoadPermissions;
+
+  useEffect(() => {
+    let active = true;
+    permissionLoader.current()
+      .then((result) => {
+        if (active) setPermissions(result.permissions || []);
+      })
+      .catch((exception) => {
+        if (active) setError(exception.message || 'Unable to load available permissions.');
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await onSave(person.id, selectedSlugs);
+      onClose();
+    } catch (exception) {
+      setError(exception.message || 'Unable to update this user’s permissions.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title={`Direct permissions · ${person.name}`} size="xl" onClose={onClose}>
+    <form onSubmit={save} className="space-y-4">
+      <p className="text-xs leading-5 text-black">
+        These permissions are assigned directly to this account and add to role permissions. Uncheck and save to remove a direct grant. Role-based grants must be changed from Roles &amp; Permissions.
+      </p>
+      <label className="relative block w-full max-w-md">
+        <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
+        <input value={search} onChange={(event) => setSearch(event.target.value)}
+          className="field pl-9" placeholder="Search permissions…" aria-label="Search permissions" />
+      </label>
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
+      {loading ? <p role="status" className="py-6 text-center text-xs text-black">Loading permissions…</p>
+        : <PermissionGroups permissions={permissions} selectedSlugs={selectedSlugs}
+          search={search}
+          onToggle={(slug) => setSelectedSlugs((current) => current.includes(slug)
+            ? current.filter((value) => value !== slug)
+            : [...current, slug])} />}
+      <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-4">
+        <button type="button" disabled={busy} onClick={onClose}
+          className="rounded-lg border border-brand px-4 py-2 text-xs font-bold disabled:opacity-60">Cancel</button>
+        <button type="submit" disabled={loading || busy}
+          className="rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black disabled:opacity-60">
+          {busy ? 'Saving…' : 'Save direct permissions'}
+        </button>
+      </div>
+    </form>
+  </Modal>;
+}
+
 export function AccessControlPage({
   users, user, onGetRoles, onGetPermissions, onCreateRole, onUpdateRole, onDeleteRole, onUserActivity
 }) {
@@ -666,6 +814,7 @@ export function AccessControlPage({
 
   function startEditRole(role) {
     setEditingRoleSlug(role.slug);
+    setSelectedRoleSlug(role.slug);
     setError('');
     setRoleForm({
       name: role.name || '',
@@ -710,6 +859,33 @@ export function AccessControlPage({
       : isRoleUsers ? 'Search by name or email and open View to see the account details.'
         : isRoleDetails ? currentRole.description || 'Review the subjects and permissions granted by this role.'
           : 'Manage roles and the permissions assigned to each role. Assign roles to people from the Users page.';
+  function backToRoles() {
+    setRoleView('list');
+    setEditingRoleSlug(null);
+    setRoleForm({ name: '', description: '', permissionSlugs: [] });
+    setError('');
+  }
+  function openRoleDetails() {
+    setRoleView('details');
+    setError('');
+  }
+  const roleBreadcrumbItems = roleView === 'create'
+    ? [{ label: 'Roles & Permissions', onClick: backToRoles }, { label: 'Create Role' }]
+    : roleView === 'edit'
+      ? [
+        { label: 'Roles & Permissions', onClick: backToRoles },
+        { label: currentRole?.name || 'Role', onClick: openRoleDetails },
+        { label: 'Edit Role' }
+      ]
+      : isRoleUsers
+        ? [
+          { label: 'Roles & Permissions', onClick: backToRoles },
+          { label: currentRole.name, onClick: openRoleDetails },
+          { label: 'Users' }
+        ]
+        : isRoleDetails
+          ? [{ label: 'Roles & Permissions', onClick: backToRoles }, { label: currentRole.name }]
+          : [];
 
   async function viewRoleUser(person) {
     setError('');
@@ -721,6 +897,7 @@ export function AccessControlPage({
   }
 
   return <>
+    <Breadcrumbs items={roleBreadcrumbItems} className="mb-4" />
     <PageCard title={pageTitle} description={pageDescription} className="shadow-dashboard">
     <div className="space-y-5 p-5">
       {error && <ErrorMessage>{error}</ErrorMessage>}
@@ -769,8 +946,6 @@ export function AccessControlPage({
 
         {isRoleUsers && <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button type="button" onClick={() => { setRoleView('details'); setError(''); }}
-              className={secondaryActionClass}><ChevronLeft size={15} />Back to {currentRole.name}</button>
             <label className="relative block w-full max-w-md">
               <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
               <input value={roleUserSearch} onChange={(event) => setRoleUserSearch(event.target.value)}
@@ -801,12 +976,6 @@ export function AccessControlPage({
         </div>}
 
         {isRoleForm && <form onSubmit={saveRole} className="space-y-5">
-          <button type="button" onClick={() => {
-            setRoleView('list');
-            setEditingRoleSlug(null);
-            setRoleForm({ name: '', description: '', permissionSlugs: [] });
-            setError('');
-          }} className={`${secondaryActionClass} mb-1`}><ChevronLeft size={15} />Back to roles</button>
           <label className="block space-y-1.5 text-xs font-bold">Role Name
             <input required maxLength={100} value={roleForm.name}
               onChange={(event) => setRoleForm({ ...roleForm, name: event.target.value })}
@@ -847,8 +1016,6 @@ export function AccessControlPage({
 
         {isRoleDetails && <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" onClick={() => { setRoleView('list'); setError(''); }}
-              className={secondaryActionClass}><ChevronLeft size={15} />Back to roles</button>
             <div className="flex gap-2">
               <button type="button" onClick={() => { setRoleUserSearch(''); setRoleView('users'); setError(''); }}
                 className={secondaryActionClass}><Users size={15} />Access users ({usersWithRole(currentRole.slug).length})</button>
@@ -887,10 +1054,10 @@ export function AccessControlPage({
 }
 
 export function UsersPage({
-  users, departments, onCreateUser, onToggleUser, onCreateDepartment, onDepartmentUsers,
+  users, departments, committeeMembers = [], onCreateUser, onImportCommitteeMembers, onToggleUser, onCreateDepartment, onDepartmentUsers,
   onUpdateDepartment, onDeleteDepartment, onUpdateUser, onDeleteUser,
   onResetPassword, onBulkValidate, onBulkImport, onUserActivity, onReportFilters,
-  onGetAssignableRoles
+  onGetAssignableRoles, onGetUserPermissions, onUpdateUserPermissions
 }) {
   const { notify: pushFeedback } = useNotifications();
   const [roleOptions, setRoleOptions] = useState(FALLBACK_ROLE_OPTIONS);
@@ -920,6 +1087,9 @@ export function UsersPage({
   const [pageIndex, setPageIndex] = useState(1);
   const requestSequence = useRef(0);
   const dialogSubmitting = useRef(false);
+  const committeeDepartment = departments.find((department) =>
+    department.parentName?.toLowerCase() === 'finance'
+    && department.name.toLowerCase() === 'procurement committee');
 
   useEffect(() => {
     if (!onReportFilters) return;
@@ -1135,8 +1305,29 @@ export function UsersPage({
     } catch (exception) { notify(exception.message, 'error'); }
   }
 
+  const departmentBreadcrumbItems = selectedDepartment === null ? []
+    : isAllUsersView
+      ? [{ label: 'Users Management', onClick: resetView }, { label: 'All Users' }]
+      : isDepartmentView && !isSubdepartmentView && currentSubdepartments.length
+        ? [{ label: 'Users Management', onClick: resetView }, { label: `${parentOfSelected?.name || 'Department'} · Subdepartments` }]
+        : isDirectDepartmentUserView
+          ? isDirectLeafDepartmentUserView
+            ? [{ label: 'Users Management', onClick: resetView }, { label: activeDepartment?.name || 'Department' }]
+            : [
+              { label: 'Users Management', onClick: resetView },
+              { label: parentOfSelected?.name || 'Department', onClick: () => openDepartment(selectedDepartment) },
+              { label: 'Direct users' }
+            ]
+          : isSubdepartmentView
+            ? [
+              { label: 'Users Management', onClick: resetView },
+              { label: parentOfSelected?.name || 'Department', onClick: () => openDepartment(selectedDepartment) },
+              { label: activeDepartment?.name || 'Subdepartment' }
+            ]
+            : [];
+
   return <>
-    {null}
+    <Breadcrumbs items={departmentBreadcrumbItems} className="mb-4" />
 
     {selectedDepartment === null ? <PageCard
       title="Users Management"
@@ -1146,6 +1337,7 @@ export function UsersPage({
         <button type="button" onClick={() => setDialog('department')} className={secondaryActionClass}><Building2 size={14} />Add department</button>
         <button type="button" onClick={() => setDialog('user')} className={primaryActionClass}><Plus size={14} />Add user</button>
         <button type="button" onClick={() => setDialog('bulk')} className={secondaryActionClass}><FileSpreadsheet size={14} />Add users by template</button>
+        {committeeMembers.length > 0 && <button type="button" onClick={() => setDialog('committee-import')} className={secondaryActionClass}><Users size={14} />Import committee members</button>}
       </div>}
     >
       <div className="overflow-x-auto p-5">
@@ -1205,7 +1397,6 @@ export function UsersPage({
       title={`${parentOfSelected?.name || 'Department'} · Subdepartments`}
       description="Add users directly to this department or create subdepartments and manage users within them."
       action={<div className="flex flex-wrap gap-2">
-        <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>
         <button onClick={() => setDialog('user')} className="flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold"><Plus size={14} />Add user</button>
         <button onClick={() => { setCreatingSubdepartmentIn(parentOfSelected); setDialog('department'); }} className="flex items-center gap-1 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Plus size={14} />Add subdepartment</button>
       </div>}
@@ -1253,10 +1444,7 @@ export function UsersPage({
     </PageCard> : <section className="overflow-hidden rounded-xl border border-brand bg-white shadow-dashboard">
       <div className="flex flex-col gap-5 border-b border-subtle px-5 py-5 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          {isDirectDepartmentUserView ? <button onClick={isDirectLeafDepartmentUserView ? resetView : () => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />{isDirectLeafDepartmentUserView ? 'Back to Departments' : `Back to ${parentOfSelected?.name || 'subdepartments'}`}</button>
-            : isSubdepartmentView ? <button onClick={() => openDepartment(selectedDepartment)} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to {parentOfSelected?.name || 'subdepartments'}</button>
-            : <button onClick={resetView} className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold"><ChevronLeft size={14} />Back to Departments</button>}
-          <h2 className="mt-4 text-xl font-extrabold tracking-tight">{isAllUsersView ? 'All Users' : activeDepartment?.name || 'Subdepartment'}</h2>
+          <h2 className="text-xl font-extrabold tracking-tight">{isAllUsersView ? 'All Users' : activeDepartment?.name || 'Subdepartment'}</h2>
           {!isAllUsersView && activeDepartment?.description && <p className="mt-1 max-w-2xl text-xs text-black">{activeDepartment.description}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full bg-brand/10 px-3 py-1 font-bold text-black">{totalAccounts} total user(s)</span>
@@ -1305,8 +1493,12 @@ export function UsersPage({
             <td className="px-4 py-4 align-middle"><StatusBadge value={person.active ? 'Active' : 'Inactive'} /></td>
             <td className="whitespace-nowrap px-4 py-4 align-middle text-black">{dateLabel(person.createdAt)}</td>
             <td className="px-4 py-4 align-middle"><div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => viewDetails(person)} title="View account details" aria-label="View account details" className={iconActionClass}><Eye size={15} /></button>
+              <ViewButton onClick={() => viewDetails(person)} title="View account details" aria-label="View account details" />
               <button type="button" onClick={() => { setSelectedUser(person); setDialog('user'); }} title="Edit account" aria-label="Edit account" className={iconActionClass}><Pencil size={15} /></button>
+              {onGetUserPermissions && onUpdateUserPermissions && <button type="button"
+                onClick={() => { setSelectedUser(person); setDialog('permissions'); }}
+                title="Manage direct permissions" aria-label={`Manage direct permissions for ${person.name}`}
+                className={iconActionClass}><KeyRound size={15} /></button>}
               <button type="button" onClick={() => { setSelectedUser(person); setDialog('reset'); }} title="Reset password" aria-label="Reset password" className={iconActionClass}><KeyRound size={15} /></button>
               <div className="relative">
                 <button type="button" onClick={() => setMenuFor(menuFor === person.id ? null : person.id)} title="More actions" aria-label="More actions" className={iconActionClass}><MoreHorizontal size={15} /></button>
@@ -1334,6 +1526,12 @@ export function UsersPage({
       await run(() => id ? onUpdateUser(id, payload) : onCreateUser(payload), id ? 'Account updated.' : 'Account created.');
       refreshCurrentDepartment();
     }} />}
+    {dialog === 'permissions' && selectedUser && <UserPermissionsDialog
+      person={selectedUser}
+      onLoadPermissions={onGetUserPermissions}
+      onSave={onUpdateUserPermissions}
+      onClose={closeDialog}
+    />}
     {dialog === 'department' && <DepartmentForm
       initial={selectedDepartmentForEdit}
       parentId={selectedDepartmentForEdit ? selectedDepartmentForEdit.parentId : (creatingSubdepartmentIn?.id || null)}
@@ -1351,6 +1549,16 @@ export function UsersPage({
       refreshCurrentDepartment();
       return result;
     }} onClose={closeDialog} />}
+    {dialog === 'committee-import' && <CommitteeAccountImportDialog
+      members={committeeMembers}
+      department={committeeDepartment}
+      onClose={closeDialog}
+      onImport={async (payload) => {
+        const result = await run(() => onImportCommitteeMembers(payload), 'Committee member accounts imported.');
+        refreshCurrentDepartment();
+        return result;
+      }}
+    />}
     {dialog === 'toggle-user' && selectedUser && <ConfirmDialog
       title={`${requestedActive ? 'Activate' : 'Deactivate'} account · ${selectedUser.name}`}
       message={`${requestedActive ? 'Activate' : 'Deactivate'} ${selectedUser.name} (${selectedUser.email})? Confirm only if this status change is intended.`}

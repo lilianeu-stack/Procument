@@ -526,9 +526,8 @@ protectedRouter.get('/purchase-orders/:id/stock-keepers', allowRoles(...procurem
 export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actorUser, {
   deliveryLocation, deliveryDate = '', message = '', itemCategories = new Map(), assignedStockkeeperId = null
 }) {
-  // Reuse the exact record and renderer behind Download official PDF, so the
-  // supplier receives the created purchase order with its signatures rather
-  // than an RFQ or a pricing form.
+  // Use the official purchase-order renderer so the supplier receives the
+  // approved order rather than an RFQ or a pricing form.
   const record = await fetchRecord('purchaseOrder', purchaseOrderId, actorUser);
   if (record.row.status !== 'Approved') {
     throw httpError(409, 'Send the purchase order for approval first. It can be sent to the supplier once it has been approved.');
@@ -552,6 +551,13 @@ export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actor
     deliveryDate: record.row.deliveryDate ? String(record.row.deliveryDate).slice(0, 10) : '',
     message
   });
+  const [storedAttachments] = await pool.query(
+    `SELECT file_name AS fileName, mime_type AS mimeType, file_data AS fileData
+       FROM purchase_order_attachments
+      WHERE purchase_order_id = ?
+      ORDER BY id`,
+    [purchaseOrderId]
+  );
 
   // The send action itself is the handoff to the Storekeeper queue. Queue the
   // lines before attempting delivery so an offline/unconfigured email provider
@@ -576,7 +582,14 @@ export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actor
 
   const result = await sendEmail({
     ...email,
-    attachments: [{ filename, contentType: 'application/pdf', content: pdf }]
+    attachments: [
+      { filename, contentType: 'application/pdf', content: pdf },
+      ...storedAttachments.map((attachment) => ({
+        filename: attachment.fileName,
+        contentType: attachment.mimeType,
+        content: attachment.fileData
+      }))
+    ]
   });
   await writeAudit(pool, actorUser.id, 'purchase_order_email_sent', 'purchase_order', purchaseOrderId, {
     recipientEmail: supplierEmail,
@@ -1379,8 +1392,7 @@ publicRouter.get('/supplier-pricing/:token', async (req, res, next) => {
         isSubmitted,
         expiresAt: response.expiresAt
       },
-      // The exact purchase order created by Procurement, including the
-      // Prepared by and Approved by signatures, is shown to the supplier.
+      // Approved supplier copies show only the Approver's signature.
       purchaseOrder: {
         id: response.purchaseOrderId,
         reference: response.purchaseOrderReference,

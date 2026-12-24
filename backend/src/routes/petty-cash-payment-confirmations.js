@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
+import { completeProcurementWorkflow } from '../lib/procurement-completion.js';
 import { optionalAuthenticate } from '../middleware/auth.js';
 import {
   buildPettyCashPaymentDecisionEmail,
@@ -33,7 +34,8 @@ async function loadConfirmation(executor, token, lock = false) {
             pr.requester_id AS requesterId, pr.supervisor_id AS supervisorId,
             pr.hod_id AS hodId, pr.finance_decided_by AS financeId,
             i.reference AS instructionReference, i.status AS instructionStatus,
-            r.id AS requisitionId, r.status AS requisitionStatus
+            r.id AS requisitionId, r.status AS requisitionStatus,
+            pr.purchase_order_id AS purchaseOrderId
        FROM petty_cash_payment_confirmations c
        JOIN petty_cash_payments p ON p.id = c.payment_id
        JOIN payment_requests pr ON pr.id = c.payment_request_id
@@ -189,7 +191,7 @@ router.post('/petty-cash-payment-confirmations/:token/decision', optionalAuthent
         completed = authorized <= 0 || paid >= authorized;
         paymentStatus = completed ? 'Payment Completed' : 'Partially Paid';
         instructionStatus = completed ? 'Completed' : 'Partially Paid';
-        requisitionStatus = paymentStatus;
+        requisitionStatus = completed ? row.requisitionStatus : paymentStatus;
       } else {
         paymentStatus = 'Payment Disputed';
         instructionStatus = 'Payment Disputed';
@@ -213,8 +215,15 @@ router.post('/petty-cash-payment-confirmations/:token/decision', optionalAuthent
       'UPDATE petty_cash_instructions SET status = ? WHERE id = ?',
       [instructionStatus, row.instruction_id]
     );
-    if (row.requisitionId) {
+    if (row.requisitionId && !(decision === 'Approved' && completed && !otherPending)) {
       await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [requisitionStatus, row.requisitionId]);
+    }
+    if (decision === 'Approved' && completed && !otherPending) {
+      const completion = await completeProcurementWorkflow(connection, {
+        requisitionId: row.requisitionId,
+        purchaseOrderId: row.purchaseOrderId
+      });
+      if (completion.requisitionCompleted) requisitionStatus = 'Completed';
     }
 
     const reviewer = req.user?.name || row.recipient_name;

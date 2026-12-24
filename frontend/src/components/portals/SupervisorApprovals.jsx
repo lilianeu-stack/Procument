@@ -1,6 +1,6 @@
 import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
@@ -145,10 +145,7 @@ export default function SupervisorApprovals({ portalApi, query = {}, navigate, i
                 <td className="whitespace-nowrap px-4 py-3"><StatusBadge value={request.status} /></td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-1.5">
-                    <button type="button" onClick={() => navigate(PAGE, { ...query, request: request.id })}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-[10px] font-bold text-black hover:border-brand">
-                      <Eye size={13} />Review and route
-                    </button>
+                    <ViewButton onClick={() => navigate(PAGE, { ...query, request: request.id })}>Review and route</ViewButton>
                   </div>
                 </td>
               </tr>)}

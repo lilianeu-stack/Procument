@@ -84,7 +84,7 @@ const approved = {
   finance: {
     section: 'FINANCE WORKSPACE',
     portal: 'finance',
-    links: ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Profile', 'Reports']
+    links: ['Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Messages', 'Notifications', 'Profile', 'Reports']
   },
   petty_cash: {
     section: 'PETTY CASH WORKSPACE',

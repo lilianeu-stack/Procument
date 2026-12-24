@@ -493,7 +493,7 @@ async function loadGrnStage(requisitionId, requestType) {
               COALESCE(gri.delivered_quantity, gri.quantity + COALESCE(gri.damaged_quantity,0)) AS deliveredQuantity,
               gri.quantity AS receivedQuantity,
               COALESCE(gri.damaged_quantity,0) AS damagedQuantity,
-              GREATEST(COALESCE(poi.quantity,0) - COALESCE(gri.delivered_quantity, gri.quantity + COALESCE(gri.damaged_quantity,0)), 0) AS shortageQuantity,
+              GREATEST(CAST(COALESCE(poi.quantity,0) AS SIGNED) - CAST(COALESCE(gri.delivered_quantity, gri.quantity + COALESCE(gri.damaged_quantity,0)) AS SIGNED), 0) AS shortageQuantity,
               i.unit AS unit, COALESCE(gri.\`condition\`,'') AS \`condition\`, COALESCE(gri.comments, gri.comment,'') AS remarks
          FROM goods_receipt_items gri
          LEFT JOIN items i ON i.id = gri.item_id

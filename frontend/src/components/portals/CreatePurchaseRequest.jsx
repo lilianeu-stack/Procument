@@ -3,6 +3,7 @@ import {
   AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, ChevronUp, Info, Plus, Save, Send, Trash2
 } from 'lucide-react';
 import PageCard from '../ui/PageCard.jsx';
+import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import {
   EmptyState, ErrorState, KeyValue, LoadingState,
   TableScroll, primaryButtonClass, secondaryButtonClass
@@ -60,6 +61,7 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   const draftId = Number(query.request);
   const hasDraftId = Number.isInteger(draftId) && draftId > 0;
   const backPage = query.back || 'My Procurement Requests';
+  const currentPageLabel = editingId || hasDraftId ? 'Edit Purchase Request' : 'Create Purchase Request';
   const today = toDateInputValue();
 
   useEffect(() => {
@@ -294,16 +296,18 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
   </div> : null;
 
   if (loadingDraft) return <>
-    {!inModal && <button type="button" onClick={() => navigate(backPage)} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} />Back to {backPage}
-    </button>}
+    {!inModal && <Breadcrumbs items={[
+      { label: backPage, onClick: cancelRequest },
+      { label: currentPageLabel }
+    ]} />}
     <LoadingState label="Opening request…" />
   </>;
 
   if (locked) return <>
-    {!inModal && <button type="button" onClick={() => navigate(backPage)} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} />Back to {backPage}
-    </button>}
+    {!inModal && <Breadcrumbs items={[
+      { label: backPage, onClick: cancelRequest },
+      { label: currentPageLabel }
+    ]} />}
     <PageCard title="Editing locked">
       <div className="space-y-4 p-5 text-xs leading-5 text-black">
         <div className="flex items-start gap-3 rounded-lg border border-brand bg-white p-4">
@@ -314,17 +318,15 @@ export default function CreatePurchaseRequest({ portalApi, navigate, query = {},
           </div>
         </div>
         <p>Once the Head of Department approves a request, it is permanently locked. Its reference and approval history stay unchanged. Contact your Head of Department if a change is needed.</p>
-        <button type="button" onClick={() => navigate(backPage)} className={primaryButtonClass()}>
-          Back to {backPage}
-        </button>
       </div>
     </PageCard>
   </>;
 
   return <>
-    {!inModal && <button type="button" onClick={cancelRequest} className="mb-4 inline-flex items-center gap-1.5 text-xs font-bold text-black hover:underline">
-      <ArrowLeft size={14} />Back to {backPage}
-    </button>}
+    {!inModal && <Breadcrumbs items={[
+      { label: backPage, onClick: cancelRequest },
+      { label: currentPageLabel }
+    ]} />}
 
     {feedbackNode}
 

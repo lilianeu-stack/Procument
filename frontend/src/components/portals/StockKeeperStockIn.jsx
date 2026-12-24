@@ -1,6 +1,6 @@
 import ViewButton from '../ui/ViewButton.jsx';
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, CheckCircle2, Eye, FileText, PackagePlus, Plus, RefreshCw, Search, Trash2, Truck } from 'lucide-react';
+import { CalendarDays, CheckCircle2, FileText, PackagePlus, Plus, RefreshCw, Search, Trash2, Truck } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
 import PageCard from '../ui/PageCard.jsx';
 import {
@@ -445,8 +445,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
                   <td className="px-3 py-3">{dateTimeLabel(entry.receivedAt)}</td>
                   <td className="px-3 py-3">{itemCount} item line(s)</td>
                   <td className="px-3 py-3">{entry.receivedBy || '—'}</td>
-                  <td className="px-3 py-3"><button type="button" onClick={() => openHistoryDetail(entry.receiptReference)}
-                    className={secondaryButtonClass()}><Eye size={13} />Details</button></td>
+                  <td className="px-3 py-3"><ViewButton onClick={() => openHistoryDetail(entry.receiptReference)}>View details</ViewButton></td>
                 </tr>;
               })}
             </tbody>

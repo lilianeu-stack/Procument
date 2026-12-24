@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import SharedHeader from './SharedHeader.jsx';
+import useHeaderBreadcrumbs, { HeaderBreadcrumbContext } from '../layout/useHeaderBreadcrumbs.js';
 import {
   canAccessPage, defaultPageForPortal, pageDisplayLabel, PROFILE_PAGE, rolesForUser
 } from '../../utils/access.js';
@@ -18,8 +19,12 @@ export default function PortalLayout({
   const portalHomePage = rolesForUser(user).length > 1
     ? canAccessPage(user, 'Dashboard') ? 'Dashboard' : PROFILE_PAGE
     : defaultPageForPortal(portal);
+  const { breadcrumbRegistry, headerBreadcrumbs } = useHeaderBreadcrumbs({
+    portal, page, homePage: portalHomePage, onNavigate
+  });
 
-  return <div className="min-h-screen bg-canvas">
+  return <HeaderBreadcrumbContext.Provider value={breadcrumbRegistry}>
+    <div className="min-h-screen bg-canvas">
     <Sidebar
       user={user}
       portal={portal}
@@ -36,6 +41,7 @@ export default function PortalLayout({
         page={page}
         portal={portal}
         homePage={portalHomePage}
+        headerBreadcrumbs={headerBreadcrumbs}
         user={user}
         notifications={notifications}
         counts={counts}
@@ -62,5 +68,6 @@ export default function PortalLayout({
         {children}
       </div>
     </main>
-  </div>;
+    </div>
+  </HeaderBreadcrumbContext.Provider>;
 }
