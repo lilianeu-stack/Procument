@@ -103,28 +103,28 @@ function ReviewCard({ review, onSubmit }) {
   return <div className="rounded-xl border border-slate-200 bg-white p-4">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <p className="text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</p>
+        <p className="text-[10px] font-bold uppercase text-black">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</p>
         <h3 className="mt-1 text-sm font-extrabold">{review.title || 'Supplier recommendation review'}</h3>
         <p className="mt-1 text-xs text-black">Requested by {review.department || 'Department'} · Issued {dateTimeLabel(review.issuedAt || review.sentAt)}</p>
       </div>
-      <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${submitted ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+      <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold text-black ${submitted ? 'bg-emerald-50' : 'bg-amber-50'}`}>
         {submitted ? 'Decision submitted' : 'Awaiting your decision'}
       </span>
     </div>
 
     <div className="mt-4 rounded-lg border border-brand/30 bg-brand/5 p-3">
-      <p className="text-[10px] font-bold uppercase text-black/70">Recommended supplier (by Procurement)</p>
+      <p className="text-[10px] font-bold uppercase text-black">Recommended supplier (by Procurement)</p>
       <p className="mt-1 text-sm font-extrabold">{recommendation?.supplierName || 'No recommendation found'}</p>
       <p className="mt-1 text-xs text-black">{recommendation?.reason || ''}</p>
       {recommendation?.amount !== null && recommendation?.amount !== undefined && <p className="mt-1 text-xs font-semibold">Quoted amount: {Number(recommendation.amount).toLocaleString()}</p>}
     </div>
 
     {Array.isArray(review.responses) && review.responses.length > 0 && <div className="mt-4">
-      <p className="text-[10px] font-bold uppercase text-black/70 mb-2">Supplier responses</p>
+      <p className="text-[10px] font-bold uppercase text-black mb-2">Supplier responses</p>
       <div className="space-y-2">
         {review.responses.map((r) => <div key={r.supplierId} className="rounded-lg border border-slate-200 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-bold">{r.supplier}{r.company ? <span className="font-normal text-black/70"> · {r.company}</span> : null}</p>
+            <p className="text-xs font-bold">{r.supplier}{r.company ? <span className="font-normal text-black"> · {r.company}</span> : null}</p>
             <p className="text-xs font-semibold">{r.amount !== null && r.amount !== undefined ? Number(r.amount).toLocaleString() : 'No amount'}</p>
           </div>
           {r.notes && <p className="mt-1 text-xs text-black">{r.notes}</p>}
@@ -149,7 +149,7 @@ function ReviewCard({ review, onSubmit }) {
         <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} className="field h-auto py-2" placeholder="Give a reason for your decision" />
       </label>
       <ErrorMessage>{error}</ErrorMessage>
-      {saved && <p className="mt-2 text-xs font-semibold text-emerald-700">{saved}</p>}
+      {saved && <p className="mt-2 text-xs font-semibold text-black">{saved}</p>}
       <div className="mt-3 flex justify-end">
         <button type="button" disabled={busy} onClick={submit} className="rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black disabled:opacity-60">
           {busy ? 'Saving...' : submitted ? 'Update decision' : 'Submit decision'}

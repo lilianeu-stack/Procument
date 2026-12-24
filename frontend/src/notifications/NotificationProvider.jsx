@@ -12,12 +12,12 @@ const MAX_VISIBLE_TOASTS = 1;
 export const NOTIFICATION_TYPES = ['error', 'warning', 'success', 'information', 'stock_issuance', 'processing'];
 
 const TYPE_META = {
-  error: { label: 'Operation Failed', icon: AlertCircle, background: '#FEE2E2', border: '#FCA5A5', accent: '#991B1B', button: '#DC2626', iconColor: '#DC2626' },
-  warning: { label: 'Action Required', icon: AlertTriangle, background: '#FEE2E2', border: '#FCA5A5', accent: '#991B1B', button: '#DC2626', iconColor: '#DC2626' },
-  success: { label: 'Success', icon: CheckCircle2, background: '#F0FDF4', border: '#16A34A', accent: '#166534', button: '#166534', iconColor: '#16A34A' },
-  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: '#2563EB', accent: '#1D4ED8', button: '#1D4ED8', iconColor: '#2563EB' },
-  stock_issuance: { label: 'Stock Issuance', icon: PackageMinus, background: '#FFFFFF', border: '#4B5563', accent: '#111827', button: '#111827', iconColor: '#111827' },
-  processing: { label: 'Processing', icon: LoaderCircle, background: '#F9FAFB', border: '#4B5563', accent: '#111827', button: '#111827', iconColor: '#111827' }
+  error: { label: 'Error', icon: AlertCircle, background: '#FEF2F2', border: '#FCA5A5', accent: '#000000', button: '#FEE2E2' },
+  warning: { label: 'Warning', icon: AlertTriangle, background: '#FFFBEB', border: '#F59E0B', accent: '#000000', button: '#FEF3C7' },
+  success: { label: 'Success', icon: CheckCircle2, background: '#F0FDF4', border: '#16A34A', accent: '#000000', button: '#DCFCE7' },
+  information: { label: 'Information', icon: Info, background: '#EFF6FF', border: '#2563EB', accent: '#000000', button: '#DBEAFE' },
+  stock_issuance: { label: 'Stock Issuance', icon: PackageMinus, background: '#FFFFFF', border: '#4B5563', accent: '#000000', button: '#F9FAFB' },
+  processing: { label: 'Processing', icon: LoaderCircle, background: '#F9FAFB', border: '#4B5563', accent: '#000000', button: '#F3F4F6' }
 };
 
 export function normalizeType(value) {
@@ -91,19 +91,20 @@ function FeedbackViewport({ toasts, onDismiss }) {
       >
         <div className="flex items-start gap-4">
           <div className="mt-0.5 rounded-full p-2" style={{ backgroundColor: '#FFFFFF', border: `1px solid ${meta.border}` }}>
-            <Icon size={24} aria-hidden="true" className={isProcessing ? 'animate-spin' : ''} style={{ color: meta.iconColor || meta.accent }} />
+            <Icon size={24} aria-hidden="true" className={`text-black ${isProcessing ? 'animate-spin' : ''}`} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-base font-extrabold" style={{ color: meta.accent }}>{toast.title}</p>
-            <p className="mt-2 whitespace-pre-wrap text-sm leading-6" style={{ color: meta.accent }}>{toast.message}</p>
+            <p className="text-[10px] font-extrabold uppercase tracking-wide text-black">{meta.label}</p>
+            <p className="mt-1 text-base font-extrabold text-black">{toast.title}</p>
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-black">{toast.message}</p>
             {toast.recommendedAction && !toast.action && (
-              <p className="mt-2 text-xs leading-5" style={{ color: meta.accent, opacity: 0.9 }}>{toast.recommendedAction}</p>
+              <p className="mt-2 text-xs leading-5 text-black">{toast.recommendedAction}</p>
             )}
-            {toast.module && <p className="mt-3 text-[11px]" style={{ color: meta.accent, opacity: 0.8 }}>{toast.module}</p>}
+            <p className="mt-3 text-[11px] text-black">{toast.module ? `${toast.module} · ` : ''}{toast.timeLabel}</p>
           </div>
           {!isProcessing && (
             <button type="button" onClick={() => onDismiss(toast.id)} aria-label={`Dismiss ${toast.title}`}
-              className="rounded-md p-1 text-gray-600 hover:bg-white">
+              className="rounded-md p-1 text-black hover:bg-white">
               <X size={16} aria-hidden="true" />
             </button>
           )}
@@ -117,8 +118,8 @@ function FeedbackViewport({ toasts, onDismiss }) {
           )}
           {!isProcessing && (
             <button type="button" onClick={() => onDismiss(toast.id)}
-              className="rounded-lg px-4 py-2 text-sm font-semibold text-white"
-              style={{ backgroundColor: meta.button }}>
+              className="rounded-lg border px-4 py-2 text-sm font-semibold text-black"
+              style={{ backgroundColor: meta.button, borderColor: meta.border }}>
               OK
             </button>
           )}

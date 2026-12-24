@@ -21,12 +21,13 @@ const pageContent = read('../src/pages/PageContent.jsx');
 const access = read('../src/utils/access.js');
 const adminSidebar = read('../src/components/layout/Sidebar.jsx');
 const packageJson = read('../package.json');
+const viteConfig = read('../vite.config.js');
 
 test('one root provider supplies notifications to every portal and public page', () => {
   assert.match(main, /<NotificationProvider>[\s\S]*<App \/>[\s\S]*<\/NotificationProvider>/);
   assert.ok(main.includes("from './notifications/NotificationProvider.jsx'"));
-  assert.ok(provider.includes('<ToastViewport toasts={toasts} onDismiss={dismiss} />'));
-  assert.ok(provider.includes('aria-label="System notifications"'));
+  assert.ok(provider.includes('<FeedbackViewport toasts={toasts} onDismiss={dismiss} />'));
+  assert.ok(provider.includes('aria-label="Action feedback"'));
   assert.ok(provider.includes('aria-live="polite"'));
   assert.ok(app.includes("import { useNotifications } from './notifications/NotificationProvider.jsx'"));
   assert.ok(app.includes('if (activePortal === PORTALS.SUPPLIER)'));
@@ -50,8 +51,8 @@ test('toast surface carries severity, icon, title, message, timestamp, module an
     assert.ok(provider.includes(background), `missing ${type} surface tint`);
   }
   assert.ok(provider.includes('data-notification-type={toast.type}'));
-  assert.ok(provider.includes("role={toast.type === 'error' ? 'alert' : 'status'}"));
-  assert.ok(provider.includes("toast.type === 'error' ? 'text-red-700' : 'text-black'"));
+  assert.ok(provider.includes("role={isError ? 'alert' : 'status'}"));
+  assert.ok(provider.includes('className="text-[10px] font-extrabold uppercase tracking-wide text-black"'));
   assert.ok(provider.includes('{toast.title}'));
   assert.ok(provider.includes('{toast.message}'));
   assert.ok(provider.includes('{toast.module ? `${toast.module} · ` : \'\'}{toast.timeLabel}'));
@@ -246,19 +247,32 @@ test('one notification page is reachable and actionable in every authenticated p
   assert.ok(app.includes('portal="supervisor"'));
 });
 
-test('notification polling uses grouped requests with focus refresh and no WebSocket dependency', () => {
+test('notification polling remains a fallback for recipient-scoped real-time updates', () => {
   assert.ok(app.includes("api('/notifications?limit=50')"));
   assert.ok(app.includes('notificationSequenceRef.current'));
   assert.match(app, /setInterval\(\(\) => \{[\s\S]*?void refreshSidebarCounts\(\);[\s\S]*?void refreshNotifications\(\);[\s\S]*?\}, 20000\)/);
   assert.ok(app.includes("window.addEventListener('focus', onFocus)"));
   assert.ok(app.includes("document.addEventListener('visibilitychange', onVisibility)"));
-  assert.doesNotMatch(app, /new WebSocket|socket\.io/);
-  assert.doesNotMatch(packageJson.toLowerCase(), /websocket|socket\.io/);
+  assert.ok(app.includes("import { io } from 'socket.io-client'"));
+  assert.ok(app.includes("socket.on('notifications-updated', onNotificationsUpdated)"));
+  assert.ok(app.includes("auth: { token }"));
+  assert.ok(packageJson.includes('"socket.io-client"'));
+  assert.match(viteConfig, /['"]\/socket\.io['"]:\s*\{ target: apiTarget, changeOrigin: true, ws: true \}/);
+});
+
+test('meeting notifications provide separate view and join actions in both notification surfaces', () => {
+  for (const [name, source] of [['dropdown', center], ['page', page]]) {
+    assert.ok(source.includes("notification.category === 'meeting'") || source.includes("notice.category === 'meeting'"), `${name} does not recognize meeting invitations`);
+    assert.ok(source.includes('View Invitation'), `${name} has no invitation-details action`);
+    assert.ok(source.includes('Join Meeting'), `${name} has no join action`);
+  }
+  assert.ok(app.includes("meetingAction === 'join'"));
+  assert.ok(app.includes("query.join = '1'"));
 });
 
 test('success toasts follow a confirmed response and failures never report success', () => {
   assert.ok(app.includes('const result = await request(path, body, method);'));
-  assert.ok(app.includes("notify({ type: 'success', title: 'Operation completed'"));
+  assert.ok(app.includes("notify({ type: 'success', title: 'Success'"));
   assert.ok(app.includes('await loadData();'));
   assert.ok(provider.includes('if (!error?.reported)'));
   assert.ok(provider.includes("title: options.errorTitle || 'Operation failed'"));

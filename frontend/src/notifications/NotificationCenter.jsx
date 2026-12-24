@@ -96,6 +96,7 @@ export default function NotificationCenter({
           }
           const meta = TYPE_META[type];
           const Icon = meta.icon;
+          const hasMeetingInvitation = notice.category === 'meeting' && /[?&]invite=/.test(notice.link || '');
           return <article key={notice.id} className={`border-b border-subtle p-3 last:border-b-0 ${notice.isRead ? 'bg-white' : 'bg-accent-row'}`}>
             <button type="button" onClick={() => onNotification?.(notice)} className="flex w-full gap-2 text-left">
               <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md border"
@@ -114,6 +115,16 @@ export default function NotificationCenter({
               </span>
             </button>
             <div className="mt-2 flex items-center justify-end gap-2">
+              {hasMeetingInvitation && <>
+                <button type="button" disabled={busy} onClick={() => onNotification?.(notice, 'view')}
+                  className="rounded-md border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black hover:bg-accent-tint disabled:cursor-not-allowed">
+                  View Invitation
+                </button>
+                <button type="button" disabled={busy} onClick={() => onNotification?.(notice, 'join')}
+                  className="rounded-md border border-brand bg-brand px-2 py-1 text-[10px] font-bold text-black hover:bg-accent-tint disabled:cursor-not-allowed">
+                  Join Meeting
+                </button>
+              </>}
               {!notice.isRead && <button type="button" disabled={busy} onClick={() => onMarkRead?.(notice.id)}
                 className="inline-flex items-center gap-1 rounded-md border border-brand bg-white px-2 py-1 text-[10px] font-bold text-black disabled:cursor-not-allowed">
                 <Check size={11} aria-hidden="true" />Mark read

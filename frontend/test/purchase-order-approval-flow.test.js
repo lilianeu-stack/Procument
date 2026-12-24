@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
+const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 test('a purchase order is sent to its registered approver before it reaches the supplier', () => {
   const workflows = read('../../backend/src/routes/workflows.js');

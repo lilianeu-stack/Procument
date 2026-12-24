@@ -48,7 +48,7 @@ export function emailConfigStatus() {
   const publicBaseUrlFile = value('PUBLIC_BASE_URL_FILE');
   const fileBaseUrl = publicBaseUrlFile ? fileValue('PUBLIC_BASE_URL_FILE') : '';
   const envBaseUrl = value('APP_BASE_URL') || value('CLIENT_ORIGIN') || '';
-  const appBaseUrl = fileBaseUrl || envBaseUrl || 'http://localhost:5173';
+  const appBaseUrl = publicBaseUrlFile ? fileBaseUrl : envBaseUrl || 'http://localhost:5173';
   if (!/^https?:\/\//i.test(appBaseUrl)) missing.push('APP_BASE_URL');
 
   return {

@@ -85,6 +85,10 @@ test('emergency request exports require EmergencyPayment read access', () => {
 });
 
 test('report downloads render genuine PDF, Excel and BOM/CRLF CSV formats', async () => {
+<<<<<<< HEAD
+
+=======
+>>>>>>> 409b859824df785262400447895be3779b527a61
   const report = {
     label: 'QA Register',
     filters: 'None',

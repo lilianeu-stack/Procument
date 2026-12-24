@@ -71,7 +71,7 @@ test('Google authorization URL requests least-privilege inbox access with one-ti
 
 test('external Google OAuth callback follows the current public tunnel URL', () => {
   configureGoogleEmail();
-  process.env.GOOGLE_OAUTH_REDIRECT_URI = 'http://localhost:4000/api/email/google/callback';
+  delete process.env.GOOGLE_OAUTH_REDIRECT_URI;
   configurePublicBaseUrl('https://public.example.test');
 
   const expectedRedirect = 'https://public.example.test/api/email/google/callback';
@@ -88,8 +88,34 @@ test('external Google OAuth callback follows the current public tunnel URL', () 
   );
 });
 
+test('explicit local callback overrides a public tunnel URL in development', () => {
+  configureGoogleEmail();
+  configurePublicBaseUrl('https://public.example.test');
+
+  const expectedRedirect = 'http://localhost:4000/api/email/google/callback';
+  const status = googleEmailConfigStatus();
+  const authorizationUrl = new URL(buildGoogleAuthorizationUrl('state-token'));
+
+  assert.equal(status.redirectUri, expectedRedirect);
+  assert.equal(authorizationUrl.searchParams.get('redirect_uri'), expectedRedirect);
+});
+
+test('production rejects a local callback and uses the HTTPS public callback', () => {
+  configureGoogleEmail();
+  process.env.NODE_ENV = 'production';
+  configurePublicBaseUrl('https://public.example.test');
+
+  const expectedRedirect = 'https://public.example.test/api/email/google/callback';
+  const status = googleEmailConfigStatus();
+  const authorizationUrl = new URL(buildGoogleAuthorizationUrl('state-token'));
+
+  assert.equal(status.redirectUri, expectedRedirect);
+  assert.equal(authorizationUrl.searchParams.get('redirect_uri'), expectedRedirect);
+});
+
 test('OAuth configuration fails closed when the configured public URL file is unavailable', () => {
   configureGoogleEmail();
+  delete process.env.GOOGLE_OAUTH_REDIRECT_URI;
   const missingFile = join(tmpdir(), `missing-public-url-${Date.now()}-${Math.random()}`);
   process.env.PUBLIC_BASE_URL_FILE = missingFile;
 

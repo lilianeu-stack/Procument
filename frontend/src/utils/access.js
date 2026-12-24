@@ -31,6 +31,7 @@ export const SUPPLIER_PRICING_PAGES = ['Quote'];
 export const PETTY_CASH_PAYMENT_CONFIRMATION_PAGES = ['Payment Confirmation'];
 // One canonical personal Profile route is shared by every authenticated portal.
 export const PROFILE_PAGE = 'Profile';
+export const INTERNAL_MEETINGS_PAGE = 'Internal Video & Audio Conferencing';
 export const ACCESS_CONTROL_PAGE = 'Access Control';
 export const DOCUMENT_ARCHIVE_PAGE = 'Document Archive';
 export const STOCKKEEPER_PAGES = [
@@ -43,6 +44,7 @@ export const STOCKKEEPER_PAGES = [
   'Bin Card',
   'Inventory Reports',
   'Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -61,8 +63,8 @@ export const SUPERVISOR_PAGES = [
   'Create Purchase Request',
   'My Request History',
   'Stock Overview',
-  'Good Received Notes',
   'Department Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -76,7 +78,7 @@ export const SUPERVISOR_NAV_PAGES = [
   'My Procurement Requests',
   'My Request History',
   'Stock Overview',
-  'Good Received Notes',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -91,6 +93,7 @@ export const REQUESTER_PAGES = [
   'Create Purchase Request',
   'My Request History',
   'Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE
 ];
@@ -98,9 +101,9 @@ export const REQUESTER_PAGES = [
 export const FINANCE_PAGES = [
   'Finance Dashboard',
   'Payment Requests',
-  'Documents for payment',
   'Reports',
   'Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -112,6 +115,7 @@ export const HOD_PAGES = [
   'Payment Requests',
   'PO Approvals',
   'Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -126,6 +130,7 @@ export const PETTY_CASH_PAGES = [
   'Reports',
   'All Documents',
   'Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -141,7 +146,6 @@ export const PROCUREMENT_COMMITTEE_PAGE = 'Procurement Committee';
 // Existing global purchase-order workspace. It is reachable from Overview so the
 // dashboard's View All action has a real destination without inventing a route.
 export const PURCHASE_ORDERS_PAGE = 'Purchase orders';
-export const PAYMENT_DOCUMENTS_PAGE = 'Documents for payment';
 export const SETTINGS_PAGE = 'Settings';
 
 // These pages remain in the code for their own portals/history, but are no
@@ -173,12 +177,13 @@ export const PROCUREMENT_PAGES = [
   'Overview',
   RECEIVED_REQUESTS_PAGE,
   PROCUREMENT_PROCESSING_PAGE,
+  PROCUREMENT_COMMITTEE_PAGE,
   'RFQs',
   'Email Inbox',
   'Messages',
+  INTERNAL_MEETINGS_PAGE,
   'Notifications',
   PURCHASE_ORDERS_PAGE,
-  PAYMENT_DOCUMENTS_PAGE,
   'Goods receipts',
   'Suppliers',
   'Stock overview',
@@ -225,9 +230,9 @@ const restrictedPages = {
   [PROCUREMENT_PROCESSING_PAGE]: ['admin', 'procurement'],
   'Email Inbox': ['admin', 'procurement'],
   Messages: ['admin', 'procurement'],
-  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'finance'],
+  [INTERNAL_MEETINGS_PAGE]: ['admin', 'procurement', 'committee', 'approver', 'finance', 'supervisor', 'storekeeper', 'petty_cash'],
+  [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'committee', 'finance'],
   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
-  [PAYMENT_DOCUMENTS_PAGE]: ['admin', 'procurement'],
   Users: ['admin'],
   [ACCESS_CONTROL_PAGE]: ['admin'],
   'Audit logs': ['auditor']
@@ -318,9 +323,9 @@ const PAGE_PERMISSIONS = {
   'Email Inbox': [['manage', 'RFQ']],
   Messages: [['read', 'Message', 'own']],
   'Department Messages': [['read', 'Message', 'own']],
+  [INTERNAL_MEETINGS_PAGE]: [['read', 'Meeting']],
   Notifications: [['read', 'Notification', 'own']],
   [PURCHASE_ORDERS_PAGE]: [['manage', 'PurchaseOrder']],
-  [PAYMENT_DOCUMENTS_PAGE]: [['manage', 'PurchaseOrder'], ['read', 'Payment']],
   'Goods receipts': [['manage', 'GoodsReceipt'], ['manage', 'Inventory']],
   Suppliers: [['read', 'Supplier']],
   'Stock overview': [['read', 'Inventory']],
@@ -343,7 +348,6 @@ const PAGE_PERMISSIONS = {
   Requesters: [['read', 'DepartmentUser']],
   'Procurement Requests': [['review', 'Requisition']],
   'Stock Overview': [['read', 'Inventory']],
-  'Good Received Notes': [['review', 'GoodsReceipt']],
   'Stock In': [['read', 'Inventory']],
   'Stock Out': [['read', 'Inventory']],
   'Requests from Supervisors': [['review', 'Requisition'], ['read', 'Inventory']],
@@ -379,12 +383,12 @@ const WORKSPACE_PAGE_GROUPS = [
   {
     section: 'PROCUREMENT',
     pages: [
-      'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
-      'RFQs', 'Email Inbox', 'Messages', 'Notifications', PURCHASE_ORDERS_PAGE,
-      PAYMENT_DOCUMENTS_PAGE, 'Suppliers'
+      'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE, PROCUREMENT_COMMITTEE_PAGE,
+      'RFQs', 'Email Inbox', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications', PURCHASE_ORDERS_PAGE,
+      'Goods receipts', 'Suppliers'
     ]
   },
-  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Goods receipts', 'Store requests'] },
+  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Store requests'] },
   { section: 'ADMINISTRATION', pages: ['Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE] },
   { section: 'SUPERVISOR', pages: SUPERVISOR_NAV_PAGES },
   { section: 'STOCK KEEPER', pages: STOCKKEEPER_PAGES },
@@ -422,8 +426,8 @@ export function portalForPage(user, page, currentPortal = null) {
   const pageGroups = [
     [PORTALS.ADMIN, [
       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
-      'RFQs', 'Email Inbox', 'Messages', 'Notifications',
-      PURCHASE_ORDERS_PAGE, PAYMENT_DOCUMENTS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
+      PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Email Inbox', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications',
+      PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
       'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE
     ]],
     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
@@ -499,9 +503,9 @@ export function canAccessPage(roleOrUser, page) {
         return !ADMIN_HIDDEN_PAGES.has(target)
           && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
       }
-      if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target) || target === 'Users';
+      if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
       if (assignedRole === 'committee') {
-        const committeePages = ['RFQs', 'Messages', 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
+        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
         const paymentApprovalPages = hasPaymentApprovalPermission(user)
           && ['Finance Dashboard', 'Payment Requests'].includes(target);
         return committeePages.includes(target) || paymentApprovalPages;
@@ -510,7 +514,9 @@ export function canAccessPage(roleOrUser, page) {
       if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
       if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
       if (portal === PORTALS.STOCKKEEPER) return STOCKKEEPER_PAGES.includes(target);
-      if (portal === PORTALS.FINANCE) return FINANCE_PAGES.includes(target);
+      if (portal === PORTALS.FINANCE) {
+        return FINANCE_PAGES.includes(target) || target === PROCUREMENT_COMMITTEE_PAGE;
+      }
       if (portal === PORTALS.HOD) return HOD_PAGES.includes(target);
       if (portal === PORTALS.PETTY_CASH) return PETTY_CASH_PAGES.includes(target);
       return false;
@@ -544,6 +550,17 @@ export function canAccessPage(roleOrUser, page) {
     const requirements = PAGE_PERMISSIONS[target];
     return auditorPageAllowed && (!user || !requirements || hasPagePermission(user, requirements));
   }
+  if (role === 'admin') {
+    return !ADMIN_HIDDEN_PAGES.has(target)
+      && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
+  }
+  if (role === 'procurement') return PROCUREMENT_PAGES.includes(target);
+  if (role === 'committee') {
+    return [
+      PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', INTERNAL_MEETINGS_PAGE,
+      'Notifications', DOCUMENT_ARCHIVE_PAGE
+    ].includes(target);
+  }
   // Department portals use their own page lists; the admin-side restricted
   // pages only apply to Administrator-side roles.
   if (portal === PORTALS.SUPERVISOR) {
@@ -559,7 +576,7 @@ export function canAccessPage(roleOrUser, page) {
     return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
   }
   if (portal === PORTALS.FINANCE) {
-    const allowed = FINANCE_PAGES.includes(target);
+    const allowed = FINANCE_PAGES.includes(target) || target === PROCUREMENT_COMMITTEE_PAGE;
     return allowed && (!user || !PAGE_PERMISSIONS[target] || hasPagePermission(user, PAGE_PERMISSIONS[target]));
   }
   if (portal === PORTALS.HOD) {
@@ -621,7 +638,7 @@ export function defaultPageForUser(user) {
       : role === 'procurement'
         ? [...PROCUREMENT_PAGES]
 
-        : role === 'committee' ? ['RFQs', 'Messages', 'Notifications', PROFILE_PAGE]
+        : role === 'committee' ? [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications', PROFILE_PAGE]
           : role === 'auditor' ? ['Audit logs', PROFILE_PAGE]
             : portalForRole(role) === PORTALS.SUPERVISOR ? SUPERVISOR_PAGES
               : portalForRole(role) === PORTALS.REQUESTER ? REQUESTER_PAGES

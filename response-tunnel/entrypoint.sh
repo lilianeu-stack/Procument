@@ -14,7 +14,17 @@ URL_FILE=/shared/public-url
 URL_TMP=/shared/public-url.tmp
 pid=''
 
+clear_url() {
+  rm -f "$URL_TMP"
+  : > "$URL_FILE"
+}
+
+dns_resolves() {
+  nslookup "$1" 2>/dev/null | awk '/^Name:/ { answer=1; next } answer && /^Address/ { found=1 } END { exit !found }'
+}
+
 start_tunnel() {
+  clear_url
   : > "$LOG"
   # HTTP/2 over TCP: the default QUIC transport (UDP) times out on networks
   # that block or throttle UDP, which drops every public link.
@@ -40,10 +50,20 @@ publish_url() {
   while [ "$i" -lt 180 ]; do
     url=$(tr ' \r\t' '\n\n\n' < "$LOG" | grep '^https://[A-Za-z0-9-]*\.trycloudflare\.com$' | head -n 1 || true)
     if [ -n "$url" ]; then
-      printf '%s\n' "$url" > "$URL_TMP"
-      mv "$URL_TMP" "$URL_FILE"
-      echo "Public response-form URL: $url"
-      return 0
+      i=0
+      while [ "$i" -lt 180 ]; do
+        if dns_resolves "${url#https://}"; then
+          printf '%s\n' "$url" > "$URL_TMP"
+          mv "$URL_TMP" "$URL_FILE"
+          echo "Public response-form URL: $url"
+          return 0
+        fi
+        kill -0 "$pid" 2>/dev/null || return 1
+        i=$((i + 1))
+        sleep 1
+      done
+      echo "Tunnel hostname did not resolve; withholding the public URL"
+      return 1
     fi
     kill -0 "$pid" 2>/dev/null || return 1
     i=$((i + 1))
@@ -52,16 +72,34 @@ publish_url() {
   return 1
 }
 
-trap 'stop_tunnel; exit 0' TERM INT
+trap 'clear_url; stop_tunnel; exit 0' TERM INT
 
 while :; do
   start_tunnel
-  publish_url || echo "cloudflared did not report a public URL; retrying"
+  if ! publish_url; then
+    echo "cloudflared did not publish a resolvable public URL; retrying"
+    stop_tunnel
+    sleep 3
+    continue
+  fi
+  dns_failures=0
   while kill -0 "$pid" 2>/dev/null; do
     if grep -q 'Tunnel not found' "$LOG"; then
       echo "The quick tunnel was dropped by Cloudflare; starting a new one"
+      clear_url
       stop_tunnel
       break
+    fi
+    if dns_resolves "${url#https://}"; then
+      dns_failures=0
+    else
+      dns_failures=$((dns_failures + 1))
+      if [ "$dns_failures" -ge 3 ]; then
+        echo "Tunnel hostname stopped resolving; withdrawing the public URL"
+        clear_url
+        stop_tunnel
+        break
+      fi
     fi
     sleep 10
   done

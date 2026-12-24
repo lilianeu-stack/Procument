@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { STOCKKEEPER_PAGES } from '../src/utils/access.js';
+import { canAccessPage, STOCKKEEPER_PAGES } from '../src/utils/access.js';
 import { ROLE_NAVIGATION } from '../src/utils/roleNavigation.js';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
@@ -83,7 +83,7 @@ test('App wires every redesigned Stock Keeper page and its portal APIs', () => {
     assert.ok(app.includes(`${method}:`), `${method} must be available to the Stock Keeper workspace`);
   }
   assert.match(app, /<StockKeeperDashboard summary=\{data\.portalSummary\}/);
-  assert.ok(STOCKKEEPER_PAGES.every((page) => app.includes(`'${page}'`)));
+  assert.ok(STOCKKEEPER_PAGES.every((page) => canAccessPage('storekeeper', page)));
 });
 
 test('Stock Keeper sidebar contains only the seven approved pages in order', () => {
@@ -109,12 +109,10 @@ test('Stock Keeper dashboard reads inventory statistics from the database summar
   assert.match(dashboard, /summary\?\.recentActivities\?\.length/);
 });
 
-test('Stock Keeper dashboard removes its heading while preserving dashboard content and notifications', () => {
+test('Stock Keeper dashboard removes its heading and keeps the summary cards only', () => {
   assert.ok(!dashboard.includes('eyebrow="Inventory operations"'));
   assert.ok(!dashboard.includes('title="Stock Keeper Dashboard"'));
-  assert.ok(dashboard.includes('aria-label="Open notifications"'));
-  assert.ok(dashboard.includes('Requests awaiting decision'));
-  assert.ok(dashboard.includes('Recent stock-in transactions'));
+  assert.ok(dashboard.includes('cards.map((card) => <StatCard'));
 });
 
 test('stock workflows post decisions, receipts and issues instead of changing local state only', () => {

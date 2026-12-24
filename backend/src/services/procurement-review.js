@@ -10,6 +10,13 @@ const STAGES = {
   grn: 'STEP 6: Goods Received Note (GRN)'
 };
 
+const FINANCE_SERVICE_STAGES = [
+  '1. Original Purchase Request (PR)',
+  '2. PR Approval Document',
+  '3. Finance → Petty Cash Handover and Acceptance Document',
+  '4. Petty Cash Payment Confirmation Document'
+];
+
 function iso(value) {
   if (!value) return null;
   const d = value instanceof Date ? value : new Date(value);
@@ -20,7 +27,8 @@ function dateOnly(value) { const v = iso(value); return v ? v.slice(0, 10) : '';
 function money(value, currency = 'RWF') {
   const n = Number(value);
   if (!Number.isFinite(n)) return '';
-  return `${currency} ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const formatted = n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return currency ? `${currency} ${formatted}` : formatted;
 }
 function safeJson(value) { if (!value) return null; if (typeof value === 'object') return value; try { return JSON.parse(value); } catch { return null; } }
 
@@ -62,8 +70,8 @@ async function resolveRoot(sourceKey, recordId) {
   return { requisitionId: row?.requisitionId ? Number(row.requisitionId) : null, rootSourceKey: sourceKey, rootRecordId: id };
 }
 
-function missing(title, message, status = 'Not available') {
-  return { kind: 'missing', title, status, available: false, message };
+function missing(title, message, status = 'Not available', details = {}) {
+  return { kind: 'missing', title, status, available: false, message, ...details };
 }
 
 async function loadRequisitionStage(requisitionId) {
@@ -525,6 +533,1304 @@ async function loadGrnStage(requisitionId, requestType) {
   return { key: 'grn', title: STAGES.grn, applicable: true, status: `${docs.length} GRN(s)`, documents: docs };
 }
 
+async function loadFinanceServiceStages(requisitionId, user) {
+  const request = await one(
+    `SELECT r.id, r.reference, r.request_type AS requestType, r.title, r.location,
+        r.justification, r.budget_code AS budgetCode, r.required_by AS requiredBy,
+        r.priority, r.status, r.created_at AS createdAt, r.submitted_at AS submittedAt,
+        r.hod_id AS hodId, r.hod_decision AS hodDecision,
+        r.hod_decision_at AS hodDecisionAt, r.hod_comments AS hodComments,
+        r.hod_rejection_reason AS hodRejectionReason, r.hod_destination AS hodDestination,
+        r.finance_forwarded_at AS financeForwardedAt,
+        department.name AS departmentName, requester.name AS requesterName,
+        approver.name AS approverName
+       FROM requisitions r
+       LEFT JOIN departments department ON department.id = r.department_id
+       LEFT JOIN users requester ON requester.id = r.requester_id
+       LEFT JOIN users approver ON approver.id = r.hod_id
+      WHERE r.id = ?`,
+    [requisitionId]
+  );
+  if (!request || String(request.requestType || '').toUpperCase() !== 'SERVICE'
+    || request.hodDestination !== 'Finance' || !request.financeForwardedAt) return null;
+
+  const [items, requestAttachments] = await Promise.all([
+    many(
+      `SELECT item_name AS item, COALESCE(description, '') AS description,
+          quantity, unit, estimated_unit_cost AS estimatedUnitCost,
+          COALESCE(remarks, '') AS remarks
+         FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+      [requisitionId]
+    ),
+    many(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType,
+          file_size AS fileSize, created_at AS createdAt
+         FROM requisition_attachments WHERE requisition_id = ? ORDER BY created_at, id`,
+      [requisitionId]
+    )
+  ]);
+  const [paymentRows] = await pool.execute(
+    `SELECT pr.id, pr.reference AS paymentReference,
+        pr.original_document_ref AS originalDocumentRef, pr.amount AS paymentAmount,
+        pr.currency AS paymentCurrency, pr.status AS paymentStatus,
+        pr.payment_method AS financePaymentMethod, pr.purpose AS paymentPurpose,
+        pr.required_payment_date AS paymentRequiredDate, pr.recipient_name AS paymentRecipient,
+        pr.forwarded_to_petty_cash_at AS forwardedToPettyCashAt,
+        COALESCE(pr.forwarded_to_petty_cash_by, instruction.forwarded_by) AS forwardedBy,
+        finance.name AS forwardedByName,
+        instruction.id AS instructionId, instruction.reference AS instructionReference,
+        instruction.amount AS instructionAmount, instruction.currency AS instructionCurrency,
+        instruction.status AS instructionStatus, instruction.forwarded_at AS instructionForwardedAt,
+        instruction.accepted_by AS acceptedBy, instruction.accepted_at AS acceptedAt,
+        instruction.assigned_to AS assignedTo, assigned.name AS assignedToName,
+        accepter.name AS acceptedByName, instruction.required_payment_date AS instructionRequiredDate,
+        instruction.recipient_name AS instructionRecipient, instruction.purpose AS instructionPurpose,
+        instruction.notes AS instructionNotes
+       FROM payment_requests pr
+       LEFT JOIN petty_cash_instructions instruction ON instruction.payment_request_id = pr.id
+       LEFT JOIN users finance
+         ON finance.id = COALESCE(pr.forwarded_to_petty_cash_by, instruction.forwarded_by)
+       LEFT JOIN users assigned ON assigned.id = instruction.assigned_to
+       LEFT JOIN users accepter ON accepter.id = instruction.accepted_by
+      WHERE pr.requisition_id = ?
+      ORDER BY pr.id DESC LIMIT 1`,
+    [requisitionId]
+  );
+  const paymentRequest = paymentRows[0] || null;
+  const instructionId = paymentRequest?.instructionId ? Number(paymentRequest.instructionId) : 0;
+  const payments = paymentRequest
+    ? await many(
+      `SELECT payment.id, payment.amount, payment.payment_method AS paymentMethod,
+          payment.momo_identification_type AS momoIdentificationType,
+          payment.momo_identification_value AS momoIdentificationValue,
+          payment.handover_details AS handoverDetails, payment.payment_date AS paymentDate,
+          payment.recipient_name AS recipientName, payment.payment_reference AS paymentReference,
+          payment.remarks, payment.paid_by AS paidBy, payer.name AS paidByName
+         FROM petty_cash_payments payment
+         LEFT JOIN users payer ON payer.id = payment.paid_by
+        WHERE payment.payment_request_id = ? OR payment.instruction_id = ?
+        ORDER BY payment.payment_date, payment.id`,
+      [paymentRequest.id, instructionId]
+    )
+    : [];
+  const paymentAttachments = paymentRequest && instructionId
+    ? await many(
+      `SELECT document.id, document.payment_id AS paymentId,
+          document.document_type AS documentType, document.file_name AS fileName,
+          document.mime_type AS mimeType, document.file_size AS fileSize
+         FROM payment_documents document
+         JOIN petty_cash_payments payment ON payment.id = document.payment_id
+        WHERE payment.instruction_id = ?
+          AND document.source_requisition_attachment_id IS NULL
+          AND document.document_type IN ('Payment Proof', 'Receipt')
+        ORDER BY document.created_at, document.id`,
+      [instructionId]
+    )
+    : [];
+
+  const estimatedCents = items.reduce((total, item) => (
+    total + Math.round(Number(item.quantity || 0) * Number(item.estimatedUnitCost || 0) * 100)
+  ), 0);
+  const requestReference = request.reference || `PR-${request.id}`;
+  const financeRole = rolesOf(user).has('finance');
+  const requestDocument = {
+    kind: 'record',
+    title: 'Original Purchase Request (PR)',
+    status: request.status || 'Recorded',
+    available: true,
+    source: { sourceKey: 'requisition', recordId: Number(request.id) },
+    attachments: requestAttachments.map((attachment) => ({
+      ...attachment,
+      downloadUrl: financeRole
+        ? `/requisitions/${request.id}/attachments/${attachment.id}`
+        : null
+    })),
+    official: makeOfficial({
+      type: 'requisition',
+      title: 'ORIGINAL SERVICE PURCHASE REQUEST',
+      subtitle: request.title || '',
+      reference: requestReference,
+      status: request.status || 'Recorded',
+      date: request.submittedAt || request.createdAt,
+      meta: meta([
+        ['PR reference', requestReference],
+        ['Request type', 'Service'],
+        ['Requesting department', request.departmentName],
+        ['Requester / submitting officer', request.requesterName],
+        ['Description of requested service', request.title],
+        ['Location', request.location],
+        ['Purpose / justification', request.justification],
+        ['Requested amount', 'Not recorded on original PR'],
+        ['Requested currency', 'Not recorded on original PR'],
+        ['Recorded line-item estimate (not the requested amount)', estimatedCents ? money(estimatedCents / 100, '') : 'Not recorded'],
+        ['Line-item estimate currency', estimatedCents ? 'Not recorded on original PR' : null],
+        ['Budget code', request.budgetCode],
+        ['Request date', stamp(request.submittedAt || request.createdAt)],
+        ['Required by', dateOnly(request.requiredBy)]
+      ]),
+      columns: items.length ? [
+        { key: 'item', label: 'Service / line item', weight: 1.8 },
+        { key: 'description', label: 'Description', weight: 2 },
+        { key: 'quantity', label: 'Quantity', weight: 0.7, align: 'right' },
+        { key: 'unit', label: 'Unit', weight: 0.7 },
+        { key: 'estimatedUnitCost', label: 'Estimated unit cost (currency not recorded)', weight: 1, align: 'right' },
+        { key: 'remarks', label: 'Remarks', weight: 1.4 }
+      ] : [],
+      rows: items,
+      notes: request.justification || '',
+      notesLabel: 'Original purpose / justification',
+      signatures: [{
+        label: 'Requested by',
+        name: request.requesterName || '',
+        date: stamp(request.submittedAt || request.createdAt)
+      }],
+      footerNote: 'Original requisition record; Finance authorization is shown separately in the handover stage.'
+    })
+  };
+
+  let approvalDocument;
+  if (request.hodDecision || request.hodDecisionAt) {
+    const approvalStatus = request.hodDecision === 'Approved' ? 'APPROVED'
+      : request.hodDecision || 'Decision recorded';
+    approvalDocument = {
+      kind: 'record',
+      title: 'PR Approval Document',
+      status: approvalStatus,
+      available: true,
+      source: { sourceKey: 'requisition', recordId: Number(request.id) },
+      sourceActionLabel: 'Open source PR',
+      official: makeOfficial({
+        type: 'approval',
+        title: 'SERVICE PURCHASE REQUEST APPROVAL',
+        reference: requestReference,
+        status: approvalStatus,
+        date: request.hodDecisionAt,
+        meta: meta([
+          ['PR reference', requestReference],
+          ['Approval status', approvalStatus],
+          ['Approver / Head of Department', request.approverName || (request.hodId ? `User #${request.hodId}` : 'Approver record unavailable')],
+          ['Approval date', stamp(request.hodDecisionAt)],
+          ['Destination', request.hodDestination],
+          ['Approver comments / justification', request.hodComments || request.hodRejectionReason]
+        ]),
+        notes: request.hodComments || request.hodRejectionReason || '',
+        notesLabel: 'Approver comments / justification',
+        signatures: [{
+          label: 'Approver / Head of Department',
+          name: request.approverName || '',
+          date: stamp(request.hodDecisionAt)
+        }]
+      })
+    };
+  } else {
+    approvalDocument = missing(
+      'PR Approval Document',
+      'No HOD approval decision is recorded for this PR.',
+      'Pending / not recorded',
+      { reference: requestReference }
+    );
+  }
+
+  let handoverDocument;
+  if (paymentRequest?.instructionId) {
+    const accepted = Boolean(paymentRequest.acceptedAt && paymentRequest.acceptedBy);
+    const acceptanceStatus = accepted ? 'ACCEPTED'
+      : String(paymentRequest.instructionStatus || 'Pending').toUpperCase();
+    const forwardedAmount = Number(paymentRequest.instructionAmount) > 0
+      ? paymentRequest.instructionAmount : paymentRequest.paymentAmount;
+    handoverDocument = {
+      kind: 'record',
+      title: 'Finance → Petty Cash Handover and Acceptance Document',
+      status: acceptanceStatus,
+      available: true,
+      source: { sourceKey: 'paymentRequest', recordId: Number(paymentRequest.id) },
+      sourceActionLabel: 'Open linked Finance record',
+      official: makeOfficial({
+        type: 'handover',
+        title: 'FINANCE → PETTY CASH HANDOVER',
+        reference: requestReference,
+        status: acceptanceStatus,
+        date: paymentRequest.instructionForwardedAt || paymentRequest.forwardedToPettyCashAt,
+        meta: meta([
+          ['PR reference', requestReference],
+          ['Petty Cash instruction reference', paymentRequest.instructionReference],
+          ['Finance officer who forwarded', paymentRequest.forwardedByName],
+          ['Forwarded date', stamp(paymentRequest.instructionForwardedAt || paymentRequest.forwardedToPettyCashAt)],
+          ['Amount authorized / forwarded', Number(forwardedAmount) > 0 ? money(forwardedAmount, paymentRequest.instructionCurrency || paymentRequest.paymentCurrency) : 'Not recorded'],
+          ['Currency', paymentRequest.instructionCurrency || paymentRequest.paymentCurrency],
+          ['Finance-selected payment method', paymentRequest.financePaymentMethod],
+          ['Payment instructions / purpose', paymentRequest.instructionPurpose || paymentRequest.paymentPurpose],
+          ['Beneficiary', paymentRequest.instructionRecipient || paymentRequest.paymentRecipient],
+          ['Assigned Petty Cash officer', paymentRequest.assignedToName],
+          ['Petty Cash acceptance status', acceptanceStatus],
+          ['Accepted by', accepted ? paymentRequest.acceptedByName : null],
+          ['Accepted date', accepted ? stamp(paymentRequest.acceptedAt) : null],
+          ['Current Petty Cash instruction status', paymentRequest.instructionStatus]
+        ]),
+        notes: paymentRequest.instructionNotes || '',
+        notesLabel: 'Petty Cash notes',
+        signatures: [
+          { label: 'Forwarded by Finance', name: paymentRequest.forwardedByName || '', date: stamp(paymentRequest.instructionForwardedAt || paymentRequest.forwardedToPettyCashAt) },
+          ...(accepted ? [{ label: 'Accepted by Petty Cash', name: paymentRequest.acceptedByName || '', date: stamp(paymentRequest.acceptedAt) }] : [])
+        ],
+        footerNote: accepted
+          ? 'Petty Cash acceptance is confirmed by the recorded accepted_by and accepted_at fields.'
+          : 'Finance forwarding alone is not Petty Cash acceptance.'
+      })
+    };
+  } else {
+    handoverDocument = missing(
+      'Finance → Petty Cash Handover and Acceptance Document',
+      paymentRequest
+        ? `No Petty Cash instruction is linked to this PR. Finance payment status: ${paymentRequest.paymentStatus || 'not recorded'}.`
+        : 'No Finance payment request or Petty Cash instruction is linked to this PR.',
+      paymentRequest?.paymentStatus || 'Not forwarded to Petty Cash',
+      { reference: requestReference }
+    );
+  }
+
+  const currency = paymentRequest?.instructionCurrency || paymentRequest?.paymentCurrency || 'RWF';
+  const authorizedAmount = Number(paymentRequest?.instructionAmount) > 0
+    ? Number(paymentRequest.instructionAmount) : Number(paymentRequest?.paymentAmount || 0);
+  const authorizedCents = Math.round(authorizedAmount * 100);
+  const paidCents = payments.reduce((total, payment) => (
+    total + Math.round(Number(payment.amount || 0) * 100)
+  ), 0);
+  const paymentStatus = authorizedCents > 0 && paidCents >= authorizedCents
+    ? 'PAID'
+    : paidCents > 0 && authorizedCents > paidCents
+      ? 'PARTIALLY PAID'
+      : payments.length && authorizedCents <= 0
+        ? 'Payment recorded; authorized amount unavailable'
+        : paymentRequest?.paymentStatus || paymentRequest?.instructionStatus || 'No payment record';
+
+  let paymentDocument;
+  if (payments.length) {
+    const remainingCents = Math.max(0, authorizedCents - paidCents);
+    const paymentRows = payments.map((payment) => ({
+      paymentDate: stamp(payment.paymentDate),
+      paymentReference: payment.paymentReference || 'Not recorded',
+      pettyCashOfficer: payment.paidByName || 'Officer record unavailable',
+      recipient: payment.recipientName || paymentRequest?.instructionRecipient || paymentRequest?.paymentRecipient || 'Not recorded',
+      amountPaid: money(payment.amount, currency),
+      paymentMethod: payment.paymentMethod || 'Not recorded',
+      paymentMethodDetails: payment.paymentMethod === 'MoMo'
+        ? [payment.momoIdentificationType, payment.momoIdentificationValue].filter(Boolean).join(': ')
+        : payment.paymentMethod === 'In hand' ? payment.handoverDetails || '' : '',
+      remarks: payment.remarks || ''
+    }));
+    paymentDocument = {
+      kind: 'record',
+      title: 'Petty Cash Payment Confirmation Document',
+      status: paymentStatus,
+      available: true,
+      source: { sourceKey: 'paymentRequest', recordId: Number(paymentRequest.id) },
+      sourceActionLabel: 'Open linked Finance record',
+      attachments: paymentAttachments.map((attachment) => ({
+        ...attachment,
+        downloadUrl: financeRole ? `/payments/documents/${attachment.id}` : null
+      })),
+      official: makeOfficial({
+        type: 'payment-confirmation',
+        title: 'PETTY CASH PAYMENT CONFIRMATION',
+        reference: requestReference,
+        status: paymentStatus,
+        date: payments[payments.length - 1].paymentDate,
+        meta: meta([
+          ['PR reference', requestReference],
+          ['Finance-authorized amount', authorizedCents > 0 ? money(authorizedAmount, currency) : 'Not recorded'],
+          ['Amount paid from recorded transactions', money(paidCents / 100, currency)],
+          ['Outstanding balance', authorizedCents > 0 ? money(remainingCents / 100, currency) : 'Cannot calculate without an authorized amount'],
+          ['Final payment status', paymentStatus]
+        ]),
+        columns: [
+          { key: 'paymentDate', label: 'Payment date', weight: 1.2 },
+          { key: 'paymentReference', label: 'Receipt / transaction reference', weight: 1.8 },
+          { key: 'pettyCashOfficer', label: 'Petty Cash officer', weight: 1.5 },
+          { key: 'recipient', label: 'Recipient / beneficiary', weight: 1.5 },
+          { key: 'amountPaid', label: 'Amount paid', weight: 1.1 },
+          { key: 'paymentMethod', label: 'Payment method', weight: 1.1 },
+          { key: 'paymentMethodDetails', label: 'Method details', weight: 1.5 },
+          { key: 'remarks', label: 'Remarks', weight: 1.5 }
+        ],
+        rows: paymentRows,
+        footerNote: authorizedCents <= 0
+          ? 'Transactions are displayed from recorded Petty Cash payments; PAID is not shown because no authorized amount is recorded.'
+          : paymentStatus === 'PAID'
+            ? 'PAID is based on the sum of recorded Petty Cash payment transactions meeting or exceeding the authorized amount.'
+            : paymentStatus === 'PARTIALLY PAID'
+              ? 'PARTIALLY PAID is based on the recorded transactions and outstanding authorized balance.'
+              : ''
+      })
+    };
+  } else {
+    paymentDocument = missing(
+      'Petty Cash Payment Confirmation Document',
+      'No Petty Cash payment transactions are recorded for this PR. A payment confirmation has not been generated.',
+      paymentRequest?.paymentStatus || paymentRequest?.instructionStatus || 'No payment record',
+      { reference: requestReference }
+    );
+  }
+
+  return [
+    { key: 'financeServiceRequest', title: FINANCE_SERVICE_STAGES[0], applicable: true, status: request.status || 'Recorded', documents: [requestDocument] },
+    { key: 'financeServiceApproval', title: FINANCE_SERVICE_STAGES[1], applicable: true, status: approvalDocument.status, documents: [approvalDocument] },
+    { key: 'financeServiceHandover', title: FINANCE_SERVICE_STAGES[2], applicable: true, status: handoverDocument.status, documents: [handoverDocument] },
+    { key: 'financeServicePayment', title: FINANCE_SERVICE_STAGES[3], applicable: true, status: paymentDocument.status, documents: [paymentDocument] }
+  ];
+}
+
+function addMeta(document, pairs) {
+  if (!document?.official) return;
+  document.official.meta = [...(document.official.meta || []), ...meta(pairs)];
+}
+
+function linkedRequisitionAttachment(attachment, requisitionId) {
+  return {
+    ...attachment,
+    downloadUrl: `/procurement/received-requests/${requisitionId}/attachments/${attachment.id}`
+  };
+}
+
+async function loadGoodsQuotationStage(requisitionId, requisitionReference, hasRfqs) {
+  const quotations = await many(
+    `SELECT q.id, q.rfq_id AS rfqId, q.supplier_id AS supplierId, q.amount,
+        q.delivery_days AS deliveryDays, q.validity_days AS validityDays, q.notes,
+        q.submitted_at AS submittedAt, q.created_at AS createdAt,
+        f.reference AS rfqReference, s.name AS supplierName, s.email AS supplierEmail,
+        s.contact_name AS supplierContact
+       FROM quotations q
+       JOIN rfqs f ON f.id = q.rfq_id
+       JOIN suppliers s ON s.id = q.supplier_id
+      WHERE f.requisition_id = ?
+      ORDER BY f.id, q.submitted_at, q.id`,
+    [requisitionId]
+  );
+  if (!quotations.length) {
+    return {
+      key: 'goodsQuotations',
+      title: '4. Supplier Responses and Submitted Quotations',
+      applicable: hasRfqs,
+      status: hasRfqs ? 'Not yet received' : 'Not applicable',
+      documents: [missing(
+        'Supplier Responses and Quotations',
+        hasRfqs ? 'No supplier quotation records are linked to this PR yet.' : 'No RFQ exists for this PR, so supplier responses are not applicable.',
+        hasRfqs ? 'Not yet received' : 'Not applicable',
+        { reference: requisitionReference }
+      )]
+    };
+  }
+
+  const quoteIds = quotations.map((quote) => Number(quote.id));
+  const items = await many(
+    `SELECT quotation_id AS quotationId, item_name AS item, COALESCE(description, '') AS description,
+        quantity, unit, unit_price AS unitPrice, line_total AS lineTotal, COALESCE(comment, '') AS comment
+       FROM quotation_items
+      WHERE quotation_id IN (${quoteIds.map(() => '?').join(',')})
+      ORDER BY quotation_id, id`,
+    quoteIds
+  );
+  const itemsByQuote = new Map();
+  for (const item of items) {
+    const key = Number(item.quotationId);
+    if (!itemsByQuote.has(key)) itemsByQuote.set(key, []);
+    itemsByQuote.get(key).push(item);
+  }
+
+  const documents = quotations.map((quote) => {
+    const quoteItems = itemsByQuote.get(Number(quote.id)) || [];
+    const reference = `${quote.rfqReference} / Supplier quotation #${quote.id}`;
+    return {
+      kind: 'record',
+      title: `Supplier Quotation — ${quote.supplierName}`,
+      status: quote.submittedAt ? 'Submitted' : 'Submission recorded; date unavailable',
+      available: true,
+      source: { sourceKey: 'quotation', recordId: Number(quote.id) },
+      official: makeOfficial({
+        type: 'quotation',
+        title: 'SUPPLIER GOODS QUOTATION',
+        subtitle: quote.supplierName || '',
+        reference,
+        status: quote.submittedAt ? 'Submitted' : 'Submission recorded',
+        date: quote.submittedAt || quote.createdAt,
+        meta: meta([
+          ['Original PR reference', requisitionReference],
+          ['RFQ reference', quote.rfqReference],
+          ['Supplier', quote.supplierName],
+          ['Supplier email', quote.supplierEmail],
+          ['Supplier contact', quote.supplierContact],
+          ['Supplier quotation/reference number', `System quotation #${quote.id}; no separate supplier reference is stored`],
+          ['Submission date', stamp(quote.submittedAt || quote.createdAt)],
+          ['Total quoted amount', money(quote.amount, '')],
+          ['Currency', 'Not recorded in the quotation record'],
+          ['Delivery days', quote.deliveryDays],
+          ['Validity days', quote.validityDays]
+        ]),
+        columns: [
+          { key: 'item', label: 'Goods / item', weight: 1.8 },
+          { key: 'description', label: 'Specification', weight: 2 },
+          { key: 'quantity', label: 'Quantity', weight: 0.8, align: 'right' },
+          { key: 'unit', label: 'Unit', weight: 0.7 },
+          { key: 'unitPrice', label: 'Unit price', weight: 1, align: 'right' },
+          { key: 'lineTotal', label: 'Line total', weight: 1, align: 'right' },
+          { key: 'comment', label: 'Supplier comment', weight: 1.5 }
+        ],
+        rows: quoteItems,
+        notes: quote.notes || '',
+        notesLabel: 'Supplier terms / notes',
+        footerNote: 'The quotation record does not store a separate supplier reference, currency, or attachment relationship.'
+      })
+    };
+  });
+  return {
+    key: 'goodsQuotations',
+    title: '4. Supplier Responses and Submitted Quotations',
+    applicable: true,
+    status: `${documents.length} quotation(s) recorded`,
+    documents
+  };
+}
+
+async function loadGoodsCommitteeStage(requisitionId, requisitionReference) {
+  const reviews = await many(
+    `SELECT review.id, review.rfq_id AS rfqId, review.recipient_name AS recipientName,
+        review.recipient_email AS recipientEmail, review.recommended_supplier_id AS recommendedSupplierId,
+        review.reason, review.report_snapshot AS reportSnapshot, review.status,
+        review.sent_at AS sentAt, review.submitted_at AS submittedAt, review.created_at AS createdAt,
+        rfq.reference AS rfqReference, rfq.status AS rfqStatus,
+        rfq.selected_quotation_id AS selectedQuotationId,
+        member.first_name AS memberFirstName, member.last_name AS memberLastName,
+        creator.name AS createdByName, recommended.name AS recommendedSupplierName,
+        quote.id AS recommendedQuotationId, quote.amount AS recommendedAmount,
+        selected.supplier_id AS selectedSupplierId, selectedSupplier.name AS selectedSupplierName
+       FROM rfq_committee_reviews review
+       JOIN rfqs rfq ON rfq.id = review.rfq_id
+       LEFT JOIN procurement_committee_members member ON member.id = review.committee_member_id
+       LEFT JOIN users creator ON creator.id = review.created_by
+       LEFT JOIN suppliers recommended ON recommended.id = review.recommended_supplier_id
+       LEFT JOIN quotations quote
+         ON quote.rfq_id = review.rfq_id AND quote.supplier_id = review.recommended_supplier_id
+       LEFT JOIN quotations selected ON selected.id = rfq.selected_quotation_id
+       LEFT JOIN suppliers selectedSupplier ON selectedSupplier.id = selected.supplier_id
+      WHERE rfq.requisition_id = ?
+      ORDER BY rfq.id, review.id`,
+    [requisitionId]
+  );
+  if (!reviews.length) {
+    const awarded = await many(
+      `SELECT rfq.id AS rfqId, rfq.reference AS rfqReference, rfq.status,
+          quote.id AS quotationId, supplier.name AS supplierName, quote.amount
+         FROM rfqs rfq
+         LEFT JOIN quotations quote ON quote.id = rfq.selected_quotation_id
+         LEFT JOIN suppliers supplier ON supplier.id = quote.supplier_id
+        WHERE rfq.requisition_id = ? AND rfq.status = 'Awarded'
+        ORDER BY rfq.id`,
+      [requisitionId]
+    );
+    if (awarded.length) {
+      return {
+        key: 'goodsCommittee',
+        title: '5. Procurement Committee Evaluation and Recommendation',
+        applicable: true,
+        status: 'Award outcome recorded; committee review detail unavailable',
+        documents: awarded.map((entry) => ({
+          kind: 'record',
+          title: 'Recorded RFQ Award Outcome',
+          status: 'Awarded',
+          available: true,
+          source: { sourceKey: 'rfq', recordId: Number(entry.rfqId) },
+          official: makeOfficial({
+            type: 'recommendation',
+            title: 'RECORDED RFQ AWARD OUTCOME',
+            reference: entry.rfqReference,
+            status: 'Awarded',
+            meta: meta([
+              ['Original PR reference', requisitionReference],
+              ['RFQ reference', entry.rfqReference],
+              ['Selected quotation', entry.quotationId ? `Quotation #${entry.quotationId}` : null],
+              ['Awarded supplier', entry.supplierName],
+              ['Recorded quotation amount', entry.amount === null ? null : money(entry.amount, '')],
+              ['Currency', entry.amount === null ? null : 'Not recorded in the quotation record']
+            ]),
+            footerNote: 'No committee review record is available for this recorded award.'
+          })
+        }))
+      };
+    }
+    return {
+      key: 'goodsCommittee',
+      title: '5. Procurement Committee Evaluation and Recommendation',
+      applicable: true,
+      status: 'Not yet evaluated',
+      documents: [missing(
+        'Committee Evaluation and Recommendation',
+        'No Procurement Committee review or award record is linked to this PR yet.',
+        'Not yet recorded',
+        { reference: requisitionReference }
+      )]
+    };
+  }
+
+  const documents = [];
+  for (const review of reviews) {
+    const decisions = await many(
+      `SELECT committeeDecision.decision, committeeDecision.reason,
+          committeeDecision.responder_name AS responderName, committeeDecision.decided_at AS decidedAt,
+          supplier.name AS supplierName
+         FROM rfq_committee_decisions committeeDecision
+         LEFT JOIN suppliers supplier ON supplier.id = committeeDecision.supplier_id
+        WHERE committeeDecision.review_id = ?
+        ORDER BY committeeDecision.id`,
+      [review.id]
+    );
+    const snapshot = safeJson(review.reportSnapshot) || {};
+    const comparisonRows = (Array.isArray(snapshot.suppliers) ? snapshot.suppliers : []).map((supplier) => ({
+      supplier: supplier.name || 'Supplier',
+      quotation: supplier.quotationId ? `Quotation #${supplier.quotationId}` : 'No quotation recorded',
+      amount: supplier.amount === null || supplier.amount === undefined ? 'Not recorded' : money(supplier.amount, ''),
+      currency: supplier.amount === null || supplier.amount === undefined ? '' : 'Not recorded in quotation record',
+      delivery: supplier.deliveryDays ? `${supplier.deliveryDays} day(s)` : 'Not recorded',
+      qualityScore: supplier.qualityScore ?? 'Not recorded',
+      ratingScore: supplier.ratingScore ?? 'Not recorded',
+      goods: (supplier.items || []).map((item) =>
+        `${item.itemName || item.item || 'Item'} — ${item.quantity ?? ''} ${item.unit || ''}`.trim()
+      ).join('; ')
+    }));
+    const decisionNotes = decisions.map((decision) => [
+      `${decision.supplierName || 'Supplier'}: ${decision.decision}`,
+      decision.responderName ? `by ${decision.responderName}` : '',
+      decision.decidedAt ? `at ${stamp(decision.decidedAt)}` : '',
+      decision.reason || ''
+    ].filter(Boolean).join(' — ')).join('\n');
+    const memberName = [review.memberFirstName, review.memberLastName].filter(Boolean).join(' ')
+      || review.createdByName || review.recipientName;
+    const recommendedSupplier = review.recommendedSupplierName
+      || (snapshot.recommendation && snapshot.recommendation.supplierName);
+    const awardStatus = review.rfqStatus === 'Awarded' && review.selectedQuotationId
+      ? 'AWARDED'
+      : review.status || 'Recorded';
+    documents.push({
+      kind: 'record',
+      title: 'Committee Evaluation / Recommendation',
+      status: awardStatus,
+      available: true,
+      source: { sourceKey: 'committeeReview', recordId: Number(review.id) },
+      official: makeOfficial({
+        type: 'recommendation',
+        title: 'PROCUREMENT COMMITTEE EVALUATION AND RECOMMENDATION',
+        reference: review.rfqReference,
+        status: awardStatus,
+        date: review.submittedAt || review.createdAt,
+        meta: meta([
+          ['Original PR reference', requisitionReference],
+          ['RFQ reference', review.rfqReference],
+          ['Committee member / recipient', memberName],
+          ['Committee response status', review.status],
+          ['Evaluation date', stamp(review.submittedAt || review.createdAt)],
+          ['Recommended supplier', recommendedSupplier],
+          ['Recommended quotation', review.recommendedQuotationId ? `Quotation #${review.recommendedQuotationId}` : null],
+          ['Recommended amount', review.recommendedAmount === null ? null : money(review.recommendedAmount, '')],
+          ['Recommendation currency', review.recommendedAmount === null ? null : 'Not recorded in quotation record'],
+          ['Awarded supplier', review.rfqStatus === 'Awarded' ? review.selectedSupplierName : null],
+          ['Awarded quotation', review.rfqStatus === 'Awarded' && review.selectedQuotationId ? `Quotation #${review.selectedQuotationId}` : null],
+          ['Committee recommendation status', review.rfqStatus === 'Awarded' ? 'Awarded' : review.status]
+        ]),
+        columns: [
+          { key: 'supplier', label: 'Supplier considered', weight: 1.5 },
+          { key: 'quotation', label: 'Quotation', weight: 1.1 },
+          { key: 'amount', label: 'Quoted amount', weight: 1.1 },
+          { key: 'currency', label: 'Currency', weight: 1.2 },
+          { key: 'delivery', label: 'Delivery', weight: 1 },
+          { key: 'qualityScore', label: 'Quality score', weight: 0.9 },
+          { key: 'ratingScore', label: 'Rating score', weight: 0.9 },
+          { key: 'goods', label: 'Quoted goods', weight: 2 }
+        ],
+        rows: comparisonRows,
+        notes: [
+          review.reason || snapshot.recommendation?.reason || '',
+          decisions.length ? `Recorded committee decisions:\n${decisionNotes}` : 'No individual committee decision is recorded for this review.'
+        ].filter(Boolean).join('\n\n'),
+        notesLabel: 'Recommendation justification and recorded decisions',
+        footerNote: 'Comparison values and scores are taken from the committee report snapshot; no supplier was selected by price alone. The committee review schema does not store separate meeting-minutes attachments.'
+      })
+    });
+  }
+  return {
+    key: 'goodsCommittee',
+    title: '5. Procurement Committee Evaluation and Recommendation',
+    applicable: true,
+    status: `${documents.length} committee record(s)`,
+    documents
+  };
+}
+
+async function loadGoodsEmailStage(requisitionId, requisitionReference, rfqDocuments) {
+  const rows = await many(
+    `SELECT rfq.id AS rfqId, rfq.reference AS rfqReference, rfq.sender_name AS senderName,
+        creator.name AS procurementOfficerName,
+        supplier.id AS supplierId, supplier.name AS supplierName, supplier.email AS supplierEmail,
+        delivery.id AS deliveryId, delivery.recipient_email AS recipientEmail,
+        delivery.status AS deliveryStatus, delivery.attempts, delivery.sent_at AS sentAt,
+        delivery.accepted_at AS acceptedAt, delivery.delivered_at AS deliveredAt,
+        delivery.bounced_at AS bouncedAt, delivery.opened_at AS openedAt,
+        delivery.provider_message_id AS providerMessageId,
+        delivery.provider_response AS providerResponse, delivery.error_details AS errorDetails,
+        (SELECT token.token_hash FROM rfq_shared_link_tokens token
+          WHERE token.rfq_id = rfq.id ORDER BY token.created_at DESC LIMIT 1) AS sharedLinkTokenHash,
+        (SELECT token.expires_at FROM rfq_shared_link_tokens token
+          WHERE token.rfq_id = rfq.id ORDER BY token.created_at DESC LIMIT 1) AS linkExpiresAt,
+        (SELECT token.revoked_at FROM rfq_shared_link_tokens token
+          WHERE token.rfq_id = rfq.id ORDER BY token.created_at DESC LIMIT 1) AS linkRevokedAt
+       FROM rfqs rfq
+       JOIN rfq_suppliers invited ON invited.rfq_id = rfq.id
+       JOIN suppliers supplier ON supplier.id = invited.supplier_id
+       LEFT JOIN users creator ON creator.id = rfq.created_by
+       LEFT JOIN rfq_email_deliveries delivery
+         ON delivery.rfq_id = rfq.id AND delivery.supplier_id = supplier.id
+      WHERE rfq.requisition_id = ?
+      ORDER BY rfq.id, supplier.name, delivery.id`,
+    [requisitionId]
+  );
+  const byRfq = new Map();
+  for (const row of rows) {
+    const key = Number(row.rfqId);
+    if (!byRfq.has(key)) byRfq.set(key, []);
+    const expires = row.linkExpiresAt ? new Date(row.linkExpiresAt).getTime() : null;
+    const linkStatus = !row.sharedLinkTokenHash ? 'Not recorded'
+      : row.linkRevokedAt ? 'Revoked'
+      : expires !== null && Number.isFinite(expires) && expires <= Date.now() ? 'Expired'
+        : 'Available; secure token not exposed';
+    byRfq.get(key).push({
+      supplier: row.supplierName,
+      procurementOfficer: row.procurementOfficerName || row.senderName || 'Not recorded',
+      recipientEmail: row.recipientEmail || row.supplierEmail || 'Not recorded',
+      emailSubject: 'Not stored in the RFQ delivery record',
+      emailStatus: row.deliveryId ? row.deliveryStatus : 'Invitation recorded; no email attempt recorded',
+      attempts: row.deliveryId ? row.attempts : 0,
+      sentAt: row.sentAt ? stamp(row.sentAt) : 'Not recorded',
+      providerAcceptedAt: row.acceptedAt ? stamp(row.acceptedAt) : '',
+      deliveredAt: row.deliveredAt ? stamp(row.deliveredAt) : '',
+      bouncedAt: row.bouncedAt ? stamp(row.bouncedAt) : '',
+      openedAt: row.openedAt ? stamp(row.openedAt) : '',
+      providerMessageId: row.providerMessageId || '',
+      providerResponse: row.providerResponse || '',
+      failureDetails: row.errorDetails || '',
+      supplierRfqLink: linkStatus
+    });
+  }
+
+  const documents = [];
+  for (const rfqDocument of rfqDocuments) {
+    const rfqId = Number(rfqDocument.source.recordId);
+    const emailRows = byRfq.get(rfqId) || [];
+    if (!emailRows.length) {
+      documents.push(missing(
+        'Supplier Invitations and RFQ Email Records',
+        'No supplier invitation or RFQ email delivery records are linked to this RFQ.',
+        'No delivery records',
+        { reference: rfqDocument.official.reference }
+      ));
+      continue;
+    }
+    const attemptCount = emailRows.filter((row) => row.attempts > 0).length;
+    documents.push({
+      kind: 'record',
+      title: 'Supplier Invitations and RFQ Email Delivery Records',
+      status: `${attemptCount} delivery attempt record(s)`,
+      available: true,
+      source: rfqDocument.source,
+      sourceActionLabel: 'Open RFQ record',
+      official: makeOfficial({
+        type: 'email-delivery-log',
+        title: 'PROCUREMENT RFQ INVITATIONS AND EMAIL DELIVERY LOG',
+        reference: rfqDocument.official.reference,
+        status: `${attemptCount} delivery attempt record(s)`,
+        date: rfqDocument.official.date,
+        meta: meta([
+          ['Original PR reference', requisitionReference],
+          ['RFQ reference', rfqDocument.official.reference],
+          ['Procurement officer', emailRows[0]?.procurementOfficer],
+          ['Email subject', 'Not persisted with the delivery record'],
+          ['Secure RFQ link', 'Link state is shown per supplier; token values are not exposed']
+        ]),
+        columns: [
+          { key: 'supplier', label: 'Invited supplier', weight: 1.4 },
+          { key: 'recipientEmail', label: 'Recipient email', weight: 1.8 },
+          { key: 'emailSubject', label: 'Email subject', weight: 1.6 },
+          { key: 'emailStatus', label: 'Recorded status', weight: 1.1 },
+          { key: 'attempts', label: 'Attempts', weight: 0.6 },
+          { key: 'sentAt', label: 'Sent at', weight: 1 },
+          { key: 'providerAcceptedAt', label: 'Provider accepted', weight: 1 },
+          { key: 'deliveredAt', label: 'Delivered at', weight: 1 },
+          { key: 'bouncedAt', label: 'Bounced at', weight: 1 },
+          { key: 'openedAt', label: 'Opened at', weight: 1 },
+          { key: 'supplierRfqLink', label: 'Secure link', weight: 1.7 },
+          { key: 'providerMessageId', label: 'Provider message ID', weight: 1.4 },
+          { key: 'providerResponse', label: 'Provider response', weight: 1.5 },
+          { key: 'failureDetails', label: 'Failure details', weight: 2 }
+        ],
+        rows: emailRows,
+        footerNote: 'A supplier invitation is not treated as a successful send unless the delivery record reports that outcome.'
+      })
+    });
+  }
+  if (!rfqDocuments.length) {
+    return {
+      key: 'goodsEmails',
+      title: '3. Procurement Supplier Invitations and RFQ Emails',
+      applicable: false,
+      status: 'Not applicable',
+      documents: [missing('Supplier Invitations and RFQ Email Records', 'No RFQ exists for this PR.', 'Not applicable', { reference: requisitionReference })]
+    };
+  }
+  return {
+    key: 'goodsEmails',
+    title: '3. Procurement Supplier Invitations and RFQ Emails',
+    applicable: true,
+    status: `${documents.length} RFQ email record group(s)`,
+    documents
+  };
+}
+
+async function loadGoodsPaymentStage(requisitionId, requisitionReference, user) {
+  const allowed = new Set(visibleArchiveSources(user).map((source) => source.key));
+  if (!allowed.has('paymentRequest')) {
+    return {
+      key: 'goodsFinancePayment',
+      title: '8. Finance Payment Document',
+      applicable: false,
+      restricted: true,
+      status: 'Restricted',
+      documents: [missing(
+        'Finance Payment Document',
+        'Your current archive permissions do not allow access to Finance payment-request records.',
+        'Restricted',
+        { reference: requisitionReference }
+      )]
+    };
+  }
+
+  const requests = await many(
+    `SELECT request.id, request.reference, request.requisition_id AS requisitionId,
+        request.purchase_order_id AS purchaseOrderId, request.invoice_id AS invoiceId,
+        request.original_document_ref AS originalDocumentRef, request.amount,
+        request.amount_paid AS amountPaid, request.currency, request.status,
+        request.finance_decision AS financeDecision, request.finance_decision_at AS financeDecisionAt,
+        request.finance_comments AS financeComments, request.finance_reason AS financeReason,
+        request.payment_method AS paymentMethod, request.bank_name AS bankName,
+        request.bank_transfer_number AS bankTransferNumber,
+        request.payment_method_selected_at AS paymentMethodSelectedAt,
+        request.completed_at AS completedAt, request.created_at AS createdAt,
+        request.supplier_name AS supplierName, request.recipient_name AS recipientName,
+        finance.name AS financeOfficer, methodUser.name AS paymentMethodSelectedBy,
+        po.reference AS poReference, poRfq.reference AS poRfqReference,
+        invoice.reference AS invoiceReference, invoice.status AS invoiceStatus,
+        invoice.paid_at AS invoicePaidAt, invoicePo.reference AS invoicePoReference,
+        invoiceRfq.reference AS invoiceRfqReference,
+        invoiceRfq.requisition_id AS invoiceRequisitionId,
+        poRfq.requisition_id AS poRequisitionId
+       FROM payment_requests request
+       LEFT JOIN purchase_orders po ON po.id = request.purchase_order_id
+       LEFT JOIN rfqs poRfq ON poRfq.id = po.rfq_id
+       LEFT JOIN invoices invoice ON invoice.id = request.invoice_id
+       LEFT JOIN purchase_orders invoicePo ON invoicePo.id = invoice.purchase_order_id
+       LEFT JOIN rfqs invoiceRfq ON invoiceRfq.id = invoicePo.rfq_id
+       LEFT JOIN users finance ON finance.id = request.finance_decided_by
+       LEFT JOIN users methodUser ON methodUser.id = request.payment_method_selected_by
+      WHERE (request.requisition_id = ? OR poRfq.requisition_id = ? OR invoiceRfq.requisition_id = ?)
+        AND (request.purchase_order_id IS NULL OR poRfq.requisition_id = ?)
+        AND (request.invoice_id IS NULL OR invoiceRfq.requisition_id = ?)
+      ORDER BY request.created_at, request.id`,
+    [requisitionId, requisitionId, requisitionId, requisitionId, requisitionId]
+  );
+  if (!requests.length) {
+    return {
+      key: 'goodsFinancePayment',
+      title: '8. Finance Payment Document',
+      applicable: true,
+      status: 'No Finance payment request recorded',
+      documents: [missing(
+        'Finance Payment Document',
+        'No Finance payment request is linked to this PR or to a Purchase Order for this PR.',
+        'Not yet recorded',
+        { reference: requisitionReference }
+      )]
+    };
+  }
+
+  const documents = [];
+  for (const request of requests) {
+    const payments = await many(
+      `SELECT payment.id, payment.amount, payment.payment_method AS paymentMethod,
+          payment.payment_date AS paymentDate, payment.recipient_name AS recipientName,
+          payment.payment_reference AS paymentReference, payment.remarks,
+          payment.handover_details AS handoverDetails, payer.name AS paidByName
+         FROM petty_cash_payments payment
+         LEFT JOIN petty_cash_instructions instruction ON instruction.id = payment.instruction_id
+         LEFT JOIN users payer ON payer.id = payment.paid_by
+        WHERE instruction.payment_request_id = ?
+          AND (payment.payment_request_id IS NULL OR payment.payment_request_id = ?)
+        ORDER BY payment.payment_date, payment.id`,
+      [request.id, request.id]
+    );
+    const paymentIds = payments.map((payment) => Number(payment.id));
+    const paymentDocuments = await many(
+      `SELECT document.id, document.file_name AS fileName, document.mime_type AS mimeType,
+          document.file_size AS fileSize, document.document_type AS documentType
+         FROM payment_documents document
+        WHERE document.source_requisition_attachment_id IS NULL
+          AND document.document_type IN ('Payment Proof', 'Receipt', 'Supporting')
+          AND (document.payment_request_id = ?
+            OR document.instruction_id IN (
+              SELECT instruction.id FROM petty_cash_instructions instruction
+               WHERE instruction.payment_request_id = ?)
+            ${paymentIds.length ? `OR document.payment_id IN (${paymentIds.map(() => '?').join(',')})` : ''})
+        ORDER BY document.created_at, document.id`,
+      [request.id, request.id, ...paymentIds]
+    );
+    const currency = request.currency || 'Not recorded';
+    const authorizedCents = Math.round(Number(request.amount || 0) * 100);
+    const transactionCents = payments.reduce((sum, payment) =>
+      sum + Math.round(Number(payment.amount || 0) * 100), 0);
+    const isRecordedBankCompletion = request.paymentMethod === 'Bank Transfer'
+      && request.status === 'Payment Completed'
+      && request.completedAt
+      && Number(request.amountPaid || 0) >= Number(request.amount || 0)
+      && Boolean(request.bankTransferNumber);
+    const paidCents = isRecordedBankCompletion
+      ? Math.round(Number(request.amountPaid) * 100)
+      : transactionCents;
+    const confirmedComplete = authorizedCents > 0 && paidCents >= authorizedCents
+      && (payments.length > 0 || isRecordedBankCompletion);
+    const paymentStatus = confirmedComplete ? 'PAID'
+      : paidCents > 0 && authorizedCents > paidCents ? 'PARTIALLY PAID'
+        : request.financeDecision === 'Rejected' || request.status === 'Finance Rejected' ? 'REJECTED'
+          : request.financeDecision === 'Approved' || request.status === 'Finance Approved' ? 'APPROVED'
+            : request.status === 'Partially Paid'
+              ? 'Partially Paid recorded; transaction details unavailable'
+              : request.status === 'Payment Completed'
+              ? 'Payment Completed recorded; transaction confirmation incomplete'
+              : request.status || 'PENDING';
+    const transactionRows = payments.map((payment) => ({
+      paymentDate: stamp(payment.paymentDate),
+      transactionReference: payment.paymentReference || 'Not recorded',
+      amountPaid: money(payment.amount, currency),
+      paymentMethod: payment.paymentMethod || request.paymentMethod || 'Not recorded',
+      financeOfficer: payment.paidByName || 'Not recorded',
+      beneficiary: payment.recipientName || request.recipientName || request.supplierName || 'Not recorded',
+      details: payment.remarks || payment.handoverDetails || ''
+    }));
+    if (isRecordedBankCompletion && !transactionRows.length) {
+      transactionRows.push({
+        paymentDate: stamp(request.completedAt),
+        transactionReference: request.bankTransferNumber,
+        amountPaid: money(request.amountPaid, currency),
+        paymentMethod: 'Bank Transfer',
+        financeOfficer: request.financeOfficer || 'Finance officer not recorded',
+        beneficiary: request.recipientName || request.supplierName || 'Not recorded',
+        details: request.bankName ? `Bank: ${request.bankName}` : ''
+      });
+    }
+    const attachmentRows = paymentDocuments.map((attachment) => ({
+      ...attachment,
+      downloadUrl: rolesOf(user).has('finance') || rolesOf(user).has('petty_cash')
+        ? `/payments/documents/${attachment.id}`
+        : null
+    }));
+    const outstandingCents = Math.max(0, authorizedCents - paidCents);
+    documents.push({
+      kind: 'record',
+      title: 'Finance Payment Request / Payment Record',
+      status: paymentStatus,
+      available: true,
+      source: { sourceKey: 'paymentRequest', recordId: Number(request.id) },
+      sourceActionLabel: 'Open Finance payment record',
+      attachments: attachmentRows,
+      official: makeOfficial({
+        type: 'finance-payment',
+        title: 'FINANCE PAYMENT RECORD',
+        reference: request.reference,
+        status: paymentStatus,
+        date: request.completedAt || request.financeDecisionAt || request.createdAt,
+        meta: meta([
+          ['Original PR reference', requisitionReference],
+          ['Related PO reference', request.poReference || request.invoicePoReference],
+          ['Related RFQ reference', request.poRfqReference || request.invoiceRfqReference],
+          ['Invoice reference', request.invoiceReference],
+          ['Supplier / beneficiary', request.supplierName || request.recipientName],
+          ['Payment request/reference', request.reference],
+          ['Authorized payment amount', money(request.amount, currency)],
+          ['Currency', request.currency || 'Not recorded'],
+          ['Finance decision', request.financeDecision],
+          ['Finance officer', request.financeOfficer],
+          ['Payment method', request.paymentMethod],
+          ['Payment method recorded by', request.paymentMethodSelectedBy],
+          ['Payment date / completion date', stamp(request.completedAt)],
+          ['Bank transfer reference', request.bankTransferNumber],
+          ['Recorded payment transactions', money(paidCents / 100, currency)],
+          ['Outstanding balance', authorizedCents ? money(outstandingCents / 100, currency) : 'Cannot calculate without an authorized amount'],
+          ['Invoice status', request.invoiceStatus],
+          ['Invoice paid date', stamp(request.invoicePaidAt)],
+          ['Payment status', paymentStatus]
+        ]),
+        columns: [
+          { key: 'paymentDate', label: 'Payment date', weight: 1.1 },
+          { key: 'transactionReference', label: 'Transaction / receipt reference', weight: 1.6 },
+          { key: 'amountPaid', label: 'Amount paid', weight: 1.1 },
+          { key: 'paymentMethod', label: 'Payment method', weight: 1.1 },
+          { key: 'financeOfficer', label: 'Officer', weight: 1.4 },
+          { key: 'beneficiary', label: 'Beneficiary', weight: 1.5 },
+          { key: 'details', label: 'Details', weight: 1.8 }
+        ],
+        rows: transactionRows,
+        notes: request.financeComments || request.financeReason || '',
+        notesLabel: 'Finance comments',
+        footerNote: confirmedComplete
+          ? 'PAID is shown only when recorded Petty Cash transactions or the completed Finance bank-transfer record confirm the full authorized amount.'
+          : 'Payment-request status alone is not treated as proof that the full payment was completed.'
+      })
+    });
+  }
+  return {
+    key: 'goodsFinancePayment',
+    title: '8. Finance Payment Document',
+    applicable: true,
+    status: `${documents.length} Finance payment record(s)`,
+    documents
+  };
+}
+
+async function loadProcurementGoodsStages(requisitionId, user) {
+  const request = await one(
+    `SELECT r.id, r.reference, r.request_type AS requestType, r.status, r.location,
+        r.routing_destination AS routingDestination, r.hod_destination AS hodDestination,
+        r.supervisor_decision AS supervisorDecision, r.supervisor_decision_at AS supervisorDecisionAt,
+        r.supervisor_notes AS supervisorNotes, r.supervisor_id AS supervisorId,
+        r.routed_at AS routedAt, r.routed_by_supervisor AS routedBySupervisor,
+        r.forwarded_at AS forwardedAt, r.forwarded_by_supervisor AS forwardedBySupervisor,
+        r.hod_id AS hodId, r.hod_decision AS hodDecision,
+        r.hod_decision_at AS hodDecisionAt, r.hod_comments AS hodComments,
+        r.hod_rejection_reason AS hodRejectionReason,
+        supervisor.name AS supervisorName, router.name AS routedByName,
+        forwarder.name AS forwardedByName, approver.name AS approverName
+       FROM requisitions r
+       LEFT JOIN users supervisor ON supervisor.id = r.supervisor_id
+       LEFT JOIN users router ON router.id = r.routed_by_supervisor
+       LEFT JOIN users forwarder ON forwarder.id = r.forwarded_by_supervisor
+       LEFT JOIN users approver ON approver.id = r.hod_id
+      WHERE r.id = ?`,
+    [requisitionId]
+  );
+  if (!request || String(request.requestType || '').toUpperCase() !== 'GOODS') return null;
+  const routeRecorded = request.hodDestination === 'Procurement'
+    || request.routingDestination === 'Procurement'
+    || ['Forwarded to Procurement', 'Under Procurement Review', 'HOD Approved - Sent to Procurement', 'In procurement'].includes(request.status);
+  if (!routeRecorded) return null;
+
+  const [items, attachments, activities, requisitionStage, rfqStage] = await Promise.all([
+    many(
+      `SELECT item_name AS item, COALESCE(description, '') AS description, quantity, unit,
+          COALESCE(remarks, '') AS remarks
+         FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+      [requisitionId]
+    ),
+    many(
+      `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize,
+          created_at AS createdAt
+         FROM requisition_attachments WHERE requisition_id = ? ORDER BY created_at, id`,
+      [requisitionId]
+    ),
+    many(
+      `SELECT activity.action, activity.details, activity.previous_status AS previousStatus,
+          activity.new_status AS newStatus, activity.created_at AS createdAt,
+          COALESCE(actor.name, 'System') AS actor
+         FROM requisition_activity activity
+         LEFT JOIN users actor ON actor.id = activity.user_id
+        WHERE activity.requisition_id = ? AND activity.action = 'procurement_review_started'
+        ORDER BY activity.created_at, activity.id`,
+      [requisitionId]
+    ),
+    loadRequisitionStage(requisitionId),
+    loadRfqStage(requisitionId)
+  ]);
+  const rfqDocuments = (rfqStage.documents || []).filter((document) =>
+    document.source?.sourceKey === 'rfq' && document.official);
+  const rfqReferences = rfqDocuments.map((document) => document.official.reference);
+  const requestAttachments = attachments.map((attachment) =>
+    linkedRequisitionAttachment(attachment, request.id));
+
+  let firstDocuments;
+  if (rfqDocuments.length) {
+    firstDocuments = rfqDocuments.map((document) => {
+      const invitedSuppliers = (document.official.rows || []).map((supplier) =>
+        supplier.email ? `${supplier.name || 'Supplier'} <${supplier.email}>` : supplier.name
+      ).filter(Boolean).join('; ');
+      document.title = 'Original RFQ and Supervisor Review';
+      document.official.title = 'ORIGINAL REQUEST FOR QUOTATION';
+      document.official.meta = [
+        ...meta([
+          ['Original PR reference', request.reference],
+          ['Supervisor', request.supervisorName],
+          ['Supervisor decision', request.supervisorDecision],
+          ['Supervisor decision date', stamp(request.supervisorDecisionAt)],
+          ['Supervisor routing destination', request.routingDestination],
+          ['Supervisor routing officer', request.routedByName],
+          ['Supervisor routing date', stamp(request.routedAt)],
+          ['Invited suppliers', invitedSuppliers || 'None recorded']
+        ]),
+        ...(document.official.meta || [])
+      ];
+      document.official.rows = items;
+      document.official.columns = [
+        { key: 'item', label: 'Goods / item', weight: 1.8 },
+        { key: 'description', label: 'Specification', weight: 2.2 },
+        { key: 'quantity', label: 'Requested quantity', weight: 0.9, align: 'right' },
+        { key: 'unit', label: 'Unit', weight: 0.7 },
+        { key: 'remarks', label: 'Remarks', weight: 1.5 }
+      ];
+      document.official.notes = [
+        request.supervisorNotes ? `Supervisor comments: ${request.supervisorNotes}` : '',
+        document.official.notes || ''
+      ].filter(Boolean).join('\n\n');
+      document.official.notesLabel = 'Supervisor comments / RFQ instructions';
+      document.attachments = requestAttachments;
+      document.official.footerNote = 'RFQ and supporting PR attachments are retrieved through their original requisition relationship.';
+      return document;
+    });
+  } else {
+    firstDocuments = [
+      ...(requisitionStage.documents || []).slice(0, 2).map((document) => ({
+        ...document,
+        attachments: document.source?.sourceKey === 'requisition' ? requestAttachments : document.attachments
+      })),
+      missing('Original RFQ', 'No RFQ record is linked to this Goods PR yet.', 'Not yet generated', { reference: request.reference })
+    ];
+  }
+  const firstStage = {
+    key: 'goodsRfq',
+    title: '1. Supervisor Review / Original RFQ',
+    applicable: true,
+    status: rfqDocuments.length ? `${rfqDocuments.length} RFQ record(s)` : 'RFQ not yet generated',
+    documents: firstDocuments
+  };
+
+  const approvalDocuments = [];
+  if (request.hodDecision || request.hodDecisionAt) {
+    const verifiedApproval = request.hodDecision === 'Approved'
+      && request.hodDestination === 'Procurement' && request.hodId != null;
+    const status = verifiedApproval
+      ? 'APPROVED'
+      : request.hodDecision === 'Approved'
+        ? 'Approval record incomplete'
+        : request.hodDecision || 'Decision recorded';
+    approvalDocuments.push({
+      kind: 'record',
+      title: 'Recorded PR Approval for Procurement',
+      status,
+      available: true,
+      source: { sourceKey: 'requisition', recordId: Number(request.id) },
+      sourceActionLabel: 'Open source PR',
+      official: makeOfficial({
+        type: 'approval',
+        title: 'GOODS PR APPROVAL AND ROUTING RECORD',
+        reference: request.reference,
+        status,
+        date: request.hodDecisionAt,
+        meta: meta([
+          ['Original PR reference', request.reference],
+          ['Related RFQ references', rfqReferences.join(', ')],
+          ['Approval status', verifiedApproval ? 'APPROVED' : status],
+          ['Approver / HOD', request.approverName || (request.hodId ? `User #${request.hodId}` : null)],
+          ['Approval date', stamp(request.hodDecisionAt)],
+          ['Approved destination', request.hodDestination],
+          ['Approval comments', request.hodComments || request.hodRejectionReason]
+        ]),
+        notes: 'This is the stored approval of the Goods PR for Procurement. The current workflow does not record a separate RFQ approval decision.',
+        notesLabel: 'Workflow accuracy'
+      })
+    });
+  } else if (request.supervisorDecision || request.forwardedBySupervisor) {
+    approvalDocuments.push({
+      kind: 'record',
+      title: 'Supervisor Procurement Routing Record',
+      status: request.supervisorDecision || 'Forwarded',
+      available: true,
+      source: { sourceKey: 'requisition', recordId: Number(request.id) },
+      sourceActionLabel: 'Open source PR',
+      official: makeOfficial({
+        type: 'approval',
+        title: 'SUPERVISOR PROCUREMENT ROUTING RECORD',
+        reference: request.reference,
+        status: request.supervisorDecision || 'Forwarded',
+        date: request.supervisorDecisionAt || request.forwardedAt,
+        meta: meta([
+          ['Original PR reference', request.reference],
+          ['Related RFQ references', rfqReferences.join(', ')],
+          ['Supervisor', request.supervisorName],
+          ['Decision', request.supervisorDecision],
+          ['Comments', request.supervisorNotes],
+          ['Forwarded by', request.forwardedByName],
+          ['Forwarded date', stamp(request.forwardedAt)]
+        ])
+      })
+    });
+  } else {
+    approvalDocuments.push(missing(
+      'PR Approval / Procurement Routing Record',
+      'No Supervisor or HOD approval/routing event is recorded for this PR.',
+      'Not recorded',
+      { reference: request.reference }
+    ));
+  }
+  approvalDocuments.push(missing(
+    'Separate RFQ Approval Record',
+    'The existing workflow records Supervisor/HOD approval of the PR and RFQ issue events, but has no separate RFQ-approval record. No RFQ approval is inferred.',
+    'Not recorded',
+    { reference: rfqReferences.join(', ') || request.reference }
+  ));
+  for (const rfqDocument of rfqDocuments) {
+    const matchingActivity = activities.find((activity) =>
+      safeJson(activity.details)?.rfqReference === rfqDocument.official.reference);
+    if (!matchingActivity) {
+      approvalDocuments.push(missing(
+        'RFQ Forwarding to Procurement',
+        `No procurement-review-started audit event is linked to RFQ ${rfqDocument.official.reference}.`,
+        'Not recorded',
+        { reference: rfqDocument.official.reference }
+      ));
+      continue;
+    }
+    approvalDocuments.push({
+      kind: 'record',
+      title: 'RFQ Forwarding to Procurement Audit Record',
+      status: 'FORWARDED',
+      available: true,
+      source: rfqDocument.source,
+      sourceActionLabel: 'Open RFQ record',
+      official: makeOfficial({
+        type: 'routing',
+        title: 'RFQ FORWARDING TO PROCUREMENT',
+        reference: rfqDocument.official.reference,
+        status: 'FORWARDED',
+        date: matchingActivity.createdAt,
+        meta: meta([
+          ['RFQ reference', rfqDocument.official.reference],
+          ['Original PR reference', request.reference],
+          ['Forwarding / processing officer', matchingActivity.actor],
+          ['Forwarding date', stamp(matchingActivity.createdAt)],
+          ['Previous PR status', matchingActivity.previousStatus],
+          ['Recorded next PR status', matchingActivity.newStatus]
+        ])
+      })
+    });
+  }
+  const approvalStage = {
+    key: 'goodsRfqApproval',
+    title: '2. RFQ Approval and Forwarding to Procurement',
+    applicable: true,
+    status: approvalDocuments.some((document) => document.status === 'APPROVED')
+      ? 'PR approval recorded; RFQ approval is not separately recorded'
+      : 'RFQ approval status not recorded',
+    documents: approvalDocuments
+  };
+
+  const [emailStage, quoteStage, committeeStage, poStage, grnStage, paymentStage] = await Promise.all([
+    loadGoodsEmailStage(requisitionId, request.reference, rfqDocuments),
+    loadGoodsQuotationStage(requisitionId, request.reference, rfqDocuments.length > 0),
+    loadGoodsCommitteeStage(requisitionId, request.reference),
+    loadPoStage(requisitionId),
+    loadGrnStage(requisitionId, 'GOODS'),
+    loadGoodsPaymentStage(requisitionId, request.reference, user)
+  ]);
+  const poRows = await many(
+    `SELECT po.id, po.reference, po.status, po.total, po.created_at AS createdAt,
+        rfq.reference AS rfqReference
+       FROM purchase_orders po
+       JOIN rfqs rfq ON rfq.id = po.rfq_id
+      WHERE rfq.requisition_id = ?
+      ORDER BY po.id`,
+    [requisitionId]
+  );
+  const poByReference = new Map(poRows.map((po) => [po.reference, po]));
+  const purchaseOrderDocuments = (poStage.documents || []).map((document) => {
+    const poReference = document.official?.reference;
+    const po = poByReference.get(poReference);
+    if (!document.official || !po) return document;
+    addMeta(document, [
+      ['Original PR reference', request.reference],
+      ['Related RFQ reference', po.rfqReference],
+      ['Delivery location', request.location]
+    ]);
+    if (document.source?.sourceKey === 'purchaseOrder') {
+      document.official.meta = (document.official.meta || []).map((field) =>
+        field.label === 'Total amount'
+          ? { ...field, value: money(po.total, '') }
+          : field.label === 'Currency'
+            ? { ...field, value: 'Not recorded in the Purchase Order record' }
+            : field
+      );
+      document.official.totals = (document.official.totals || []).map((total) => ({
+        ...total,
+        value: typeof total.value === 'string' ? total.value.replace(/^RWF\s*/, '') : total.value
+      }));
+      document.official.footerNote = 'The Purchase Order record has no currency or attachment field; the original PO data is shown without assigning an unstored currency.';
+    }
+    return document;
+  });
+  const purchaseOrderStage = {
+    ...poStage,
+    key: 'goodsPurchaseOrder',
+    title: '6. Purchase Order (OP/PO)',
+    documents: purchaseOrderDocuments
+  };
+
+  const receiptStatuses = await many(
+    `SELECT po.reference AS poReference, po.status AS poStatus
+       FROM purchase_orders po
+       JOIN rfqs rfq ON rfq.id = po.rfq_id
+      WHERE rfq.requisition_id = ?`,
+    [requisitionId]
+  );
+  const receiptStatusByPo = new Map(receiptStatuses.map((entry) => [entry.poReference, entry.poStatus]));
+  const receiptDocuments = (grnStage.documents || []).map((document) => {
+    if (!document.official) return document;
+    const poReference = (document.official.meta || []).find((field) => field.label === 'Related Purchase Order')?.value;
+    const poStatus = receiptStatusByPo.get(poReference);
+    const receiptStatus = poStatus === 'Partially received' ? 'PARTIALLY RECEIVED'
+      : poStatus === 'Received' ? 'RECEIVED'
+        : 'GRN RECORDED';
+    document.status = receiptStatus;
+    document.official.status = receiptStatus;
+    addMeta(document, [
+      ['Original PR reference', request.reference],
+      ['Recorded Purchase Order status', poStatus],
+      ['GRN receipt status source', poStatus ? 'Current linked Purchase Order status; GRN table has no separate status field' : 'No PO status recorded']
+    ]);
+    document.official.footerNote = 'The GRN record contains actual receipt lines and quantities. The current linked PO status is used because the GRN table has no separate status column or attachment relationship.';
+    return document;
+  });
+  const goodsReceiptStage = {
+    ...grnStage,
+    key: 'goodsReceipt',
+    title: '7. Goods Received Note (GRN)',
+    documents: receiptDocuments,
+    status: receiptDocuments.some((document) => document.status === 'PARTIALLY RECEIVED')
+      ? 'Partially received'
+      : grnStage.status
+  };
+  emailStage.title = '3. Procurement Supplier Invitations and RFQ Emails';
+  return [
+    firstStage,
+    approvalStage,
+    emailStage,
+    quoteStage,
+    committeeStage,
+    purchaseOrderStage,
+    goodsReceiptStage,
+    paymentStage
+  ];
+}
+
 const STAGE_SOURCE = {
   rfq: 'rfq',
   quotations: 'quotation',
@@ -588,9 +1894,9 @@ function authorizeStages(user, stages) {
   });
 }
 
-export async function procurementReview(user, sourceKey, recordId) {
+export async function procurementReview(user, sourceKey, recordId, departmentId) {
   // authorization: reuse archiveDocument which enforces source access/scoping
-  const base = await archiveDocument(user, sourceKey, recordId);
+  const base = await archiveDocument(user, sourceKey, recordId, departmentId);
   if (!base) return null;
 
   const root = await resolveRoot(sourceKey, recordId);
@@ -607,6 +1913,48 @@ export async function procurementReview(user, sourceKey, recordId) {
         notice: 'This document is not linked to a purchase request workflow, so a full procurement chain cannot be assembled.'
       }
     };
+  }
+
+  const roles = rolesOf(user);
+  if (roles.has('finance') && root.requisitionId) {
+    const financeStages = await loadFinanceServiceStages(root.requisitionId, user);
+    if (financeStages) {
+      return {
+        ...base,
+        review: {
+          workflow: 'finance-service-pr',
+          root: {
+            sourceKey,
+            recordId: Number(recordId),
+            requisitionId: root.requisitionId,
+            requestReference: financeStages[0]?.documents?.[0]?.official?.reference || ''
+          },
+          stages: financeStages
+        }
+      };
+    }
+  }
+
+  if ((roles.has('procurement') || roles.has('admin')) && root.requisitionId) {
+    const goodsStages = await loadProcurementGoodsStages(root.requisitionId, user);
+    if (goodsStages) {
+      return {
+        ...base,
+        review: {
+          workflow: 'procurement-goods-pr',
+          root: {
+            sourceKey,
+            recordId: Number(recordId),
+            requisitionId: root.requisitionId,
+            requestReference: goodsStages[0]?.documents?.[0]?.official?.meta
+              ?.find((field) => field.label === 'Original PR reference')?.value
+              || goodsStages[0]?.documents?.[0]?.official?.reference
+              || ''
+          },
+          stages: goodsStages
+        }
+      };
+    }
   }
 
   const reqStage = await loadRequisitionStage(root.requisitionId);

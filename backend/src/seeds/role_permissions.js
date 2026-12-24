@@ -3,27 +3,27 @@ export const accessRolePermissions = {
     'review_procurement_requests', 'read_payments', 'manage_payments', 'read_messages',
     'send_messages', 'read_notifications', 'create_notifications', 'manage_notifications', 'read_audit_logs',
     'manage_invoices', 'manage_requisition_decisions', 'approve_purchase_orders',
-    'read_department_users', 'read_document_archive'
+    'read_department_users', 'read_document_archive', 'read_meetings', 'manage_meetings'
   ],
   supervisor: [
     'read_department_users', 'read_inventory', 'read_messages', 'send_messages',
-    'read_notifications', 'create_notifications', 'create_requisitions'
+    'read_notifications', 'create_notifications', 'create_requisitions', 'read_meetings'
   ],
-  approver: ['read_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications'],
+  approver: ['read_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'read_meetings'],
   procurement: [
     'review_procurement_requests', 'read_inventory', 'manage_invoices', 'read_messages',
-    'send_messages', 'read_notifications', 'create_notifications'
+    'send_messages', 'read_notifications', 'create_notifications', 'read_meetings', 'manage_meetings'
   ],
   storekeeper: [
-    'read_inventory', 'read_department_users', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications'
+    'read_inventory', 'read_department_users', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'read_meetings'
   ],
   finance: [
-    'read_payments', 'manage_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications'
+    'read_payments', 'manage_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'read_meetings'
   ],
-  petty_cash: ['read_payments', 'manage_payments', 'read_emergency_payments', 'manage_emergency_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'manage_notifications'],
+  petty_cash: ['read_payments', 'manage_payments', 'read_emergency_payments', 'manage_emergency_payments', 'read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'manage_notifications', 'read_meetings'],
   auditor: ['read_audit_logs', 'read_notifications', 'create_notifications'],
 
-  committee: ['read_messages', 'send_messages', 'read_notifications', 'create_notifications']
+  committee: ['read_messages', 'send_messages', 'read_notifications', 'create_notifications', 'read_meetings']
 };
 
 const defaultRolePermissions = {

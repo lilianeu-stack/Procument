@@ -9,7 +9,10 @@ const workspace = readFileSync(new URL('../src/components/portals/PaymentWorkspa
 
 test('Petty Cash sidebar lists the dashboard, Finance requests, Emergency requests, Notifications and Profile', () => {
   const menuItems = ROLE_NAVIGATION.petty_cash[0].links.map(({ name }) => name);
-  assert.deepEqual(menuItems, ['Petty Cash Dashboard', 'Instructions', 'Emergency Requests', 'Notifications', 'Profile']);
+  assert.deepEqual(menuItems, [
+    'Petty Cash Dashboard', 'Instructions', 'Emergency Requests',
+    'Internal Video & Audio Conferencing', 'Notifications', 'Profile'
+  ]);
   assert.equal(ROLE_NAVIGATION.petty_cash[0].links[1].label, 'Requests from Finance');
   assert.equal(ROLE_NAVIGATION.petty_cash[0].section, 'PETTY CASH WORKSPACE');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
@@ -35,7 +38,7 @@ test('Emergency requests can be searched, filtered, exported and opened for deta
   assert.match(workspace, /value="Approved">Approved/);
   assert.match(workspace, /value="Rejected">Rejected/);
   assert.match(workspace, /setEmergencyDetail\(item\)/);
-  assert.match(workspace, /Emergency request \$\{emergencyDetail\.reference\}.*?size="xl"/);
+  assert.match(workspace, /Emergency request \$\{emergencyDetail\.displayReference \|\| emergencyDetail\.reference\}.*?size="xl"/);
   assert.match(workspace, /label: 'Payment method used', value: emergencyDetail\.paymentMethodUsed/);
   assert.match(workspace, /Approved date and time/);
   assert.doesNotMatch(workspace, /label: 'Finance decision', value: emergencyDetail\.financeDecision/);
