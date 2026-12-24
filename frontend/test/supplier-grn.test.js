@@ -76,7 +76,14 @@ test('Reviewer Goods Received Note signing remains available in the Reviewer por
   assert.match(app, /activePage === 'Good Received Notes'/);
   assert.match(reviewerPage, /portalApi\.getSupervisorGoodsReceipts\(\)/);
   assert.match(reviewerPage, /portalApi\.signSupervisorGoodsReceipt\(receipt\.id, signature\)/);
-  assert.match(reviewerPage, /<DocumentHeader meta=\{\[receipt\.reference, receipt\.receivingDepartment, 'Goods receipt'\]\} \/>/);
+  assert.match(reviewerPage, /\{selectedReceipt && <Modal/);
+  assert.match(reviewerPage, /<ViewButton onClick=\{\(\) => \{/);
+  const listStart = reviewerPage.indexOf('receipts.map((receipt) => {');
+  const listEnd = reviewerPage.indexOf(': <EmptyState>', listStart);
+  assert.ok(listStart >= 0 && listEnd > listStart, 'receipt summaries should render in the list');
+  assert.doesNotMatch(reviewerPage.slice(listStart, listEnd), /DocumentHeader|DocumentTitle|SignatureUpload/,
+    'the full note and signature controls should appear only after choosing View');
+  assert.match(reviewerPage, /<DocumentHeader meta=\{\[selectedReceipt\.reference, selectedReceipt\.receivingDepartment, 'Goods receipt'\]\} \/>/);
   assert.match(reviewerPage, /<DocumentTitle>GOOD RECEIVED NOTE<\/DocumentTitle>/);
   assert.match(reviewerPage, /\['Item', 'Quantity', 'Unit', 'Receiving remarks'\]/);
   assert.match(reviewerPage, /className="official-table"/);

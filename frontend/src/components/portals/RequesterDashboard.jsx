@@ -7,7 +7,6 @@ import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
 import { secondaryButtonClass } from './PortalUi.jsx';
 
 const REQUESTS_PAGE = 'My Procurement Requests';
-const HISTORY_PAGE = 'My Request History';
 const CREATE_PAGE = 'Create Purchase Request';
 
 function WorkspaceCard({ label, value, note, icon: Icon, onClick, testId }) {
@@ -40,8 +39,7 @@ export default function RequesterDashboard({
   const quickLinks = [
     { page: 'Requester Dashboard', label: 'Requester Dashboard', icon: ClipboardList },
     { page: REQUESTS_PAGE, label: REQUESTS_PAGE, icon: Inbox },
-    { page: CREATE_PAGE, label: CREATE_PAGE, icon: FilePlus2 },
-    { page: HISTORY_PAGE, label: HISTORY_PAGE, icon: Clock3 }
+    { page: CREATE_PAGE, label: CREATE_PAGE, icon: FilePlus2 }
   ];
 
   const cards = [

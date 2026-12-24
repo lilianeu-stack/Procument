@@ -1,6 +1,6 @@
 import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2,
-  ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
+  ClipboardCheck, ClipboardList, FileBarChart, FileText,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, Siren, ShoppingCart, Truck, UserRound,
   Users, Wallet
@@ -42,7 +42,6 @@ const ROLE_NAVIGATION = {
     { section: 'SUPERVISOR WORKSPACE', links: links(
       ['Supervisor Dashboard', LayoutDashboard],
       ['My Procurement Requests', ClipboardList, 'My Requests'],
-      ['My Request History', History],
       ['Stock Overview', Boxes],
       ['Good Received Notes', ClipboardCheck],
       ['Notifications', Bell],

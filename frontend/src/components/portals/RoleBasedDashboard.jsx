@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight, Bell, Boxes, CheckCircle2, ClipboardCheck, ClipboardList,
-  Clock3, History, Inbox, MessageSquare, Plus, UsersRound, XCircle
+  Clock3, Inbox, MessageSquare, Plus, UsersRound, XCircle
 } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import {
@@ -122,9 +122,6 @@ export default function RoleBasedDashboard({
       <div className="flex flex-wrap gap-2">
         {canAccessPage(user, 'Create Purchase Request') && <button type="button" onClick={() => onNavigate('Create Purchase Request')} className={primaryButtonClass()}>
           <Plus size={14} />Create purchase request
-        </button>}
-        {canAccessPage(user, 'My Request History') && <button type="button" onClick={() => onNavigate('My Request History')} className={secondaryButtonClass()}>
-          <History size={14} />View history
         </button>}
         {canAccessPage(user, messagesPage) && <button type="button" onClick={() => onNavigate(messagesPage)} className={secondaryButtonClass()}>
           <MessageSquare size={14} />Messages{unreadMessages > 0 ? ` (${unreadMessages})` : ''}

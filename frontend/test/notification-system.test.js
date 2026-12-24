@@ -222,6 +222,8 @@ test('stock issuance notifications have a distinct filter, transaction details a
 test('one notification page is reachable and actionable in every authenticated portal', () => {
   assert.ok(page.includes('title="All notifications"'));
   assert.ok(page.includes('>Mark all as read'));
+  assert.ok(page.includes('Delete all'));
+  assert.ok(page.includes('portalApi.deleteAllNotifications()'));
   assert.ok(page.includes('portalApi.markNotificationRead(notification.id)'));
   assert.ok(page.includes('portalApi.markAllNotificationsRead()'));
   assert.ok(page.includes('portalApi.deleteNotification(notification.id)'));
@@ -276,7 +278,8 @@ test('notification actions render busy state and refresh authoritative counts', 
   for (const action of [
     'markNotificationRead: async',
     'markAllNotificationsRead: async',
-    'deleteNotification: async'
+    'deleteNotification: async',
+    'deleteAllNotifications: async'
   ]) {
     assert.ok(app.includes(action), `missing ${action}`);
   }

@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react';
-import { FileText, Info, MessageSquare, Pencil, Send } from 'lucide-react';
+import { Info, MessageSquare, Pencil, Send } from 'lucide-react';
 import Modal from '../ui/Modal.jsx';
-import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
-import PrintButton from '../ui/PrintButton.jsx';
-import PrintHeader from '../ui/PrintHeader.jsx';
 import {
   AttachmentPicker, KeyValue,
   PageHeader, PortalBadge, TableScroll, primaryButtonClass, secondaryButtonClass
@@ -47,7 +44,6 @@ export default function RequestDetail({
   const [response, setResponse] = useState('');
   const [files, setFiles] = useState([]);
   const [pendingDecision, setPendingDecision] = useState('');
-  const [showOfficial, setShowOfficial] = useState(false);
   const [routingComments, setRoutingComments] = useState('');
   const [confirmForwardDestination, setConfirmForwardDestination] = useState('');
   const [clarificationResponse, setClarificationResponse] = useState('');
@@ -157,11 +153,6 @@ export default function RequestDetail({
   }
 
   return <Modal title={`Request · ${displayReference}`} size="xl" onClose={onClose}>
-    <PrintHeader
-      title={requisition.title || displayReference}
-      reference={displayReference}
-      dates={`Requested ${dateTimeLabel(requestedAt)}`}
-    />
     <PageHeader
       eyebrow={requisition.department || 'Department'}
       title={requisition.title || displayReference}
@@ -169,13 +160,9 @@ export default function RequestDetail({
       actions={<div className="flex flex-wrap items-center gap-2">
         <StatusBadge value={status} />
         {isSupervisor && <PortalBadge tone="slate">Supervisor routing only</PortalBadge>}
-        <button type="button" onClick={() => setShowOfficial(true)} className={secondaryButtonClass()}>
-          <FileText size={14} />Official form
-        </button>
         {onEdit && canEditRequisition(requisition, user) && <button type="button" onClick={onEdit} className={secondaryButtonClass()}>
           <Pencil size={14} />{isDraft(status) ? 'Edit official form' : 'Correct request'}
         </button>}
-        <PrintButton label="Print Request" />
         <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download PDF" />
         <DownloadButton type="requisition" id={requisition.id} format="xlsx" label="Download Excel" />
       </div>}
@@ -443,22 +430,6 @@ export default function RequestDetail({
       </div>}
     </DetailSection>}
 
-    {isSupervisor && (requisition.routingDestination || requisition.routedAt || requisition.forwardedBySupervisor) &&
-      <DetailSection title="Forwarding history">
-        <dl className="grid gap-3 text-xs sm:grid-cols-2">
-          <div><dt className="font-bold">Destination</dt>
-            <dd>{requisition.routingDestination === 'Procurement' ? 'Procurement Office'
-              : requisition.routingDestination || (requisition.forwardedBySupervisor ? 'Procurement Office' : '—')}</dd>
-          </div>
-          <div><dt className="font-bold">Forwarded by</dt><dd>{requisition.routedByName || requisition.forwardedByName || requisition.supervisorName || '—'}</dd></div>
-          <div><dt className="font-bold">Date and time</dt><dd>{dateTimeLabel(requisition.routedAt || requisition.forwardedAt) || '—'}</dd></div>
-          <div><dt className="font-bold">Status</dt><dd>{status}</dd></div>
-          {requisition.routingComments && <div className="sm:col-span-2">
-            <dt className="font-bold">Forwarding comments</dt><dd>{requisition.routingComments}</dd>
-          </div>}
-        </dl>
-      </DetailSection>}
-
     {stockIssuances.length > 0 && <DetailSection title="Stock Issuance Details">
       <div className="space-y-3">
         {stockIssuances.map((entry) => {
@@ -510,15 +481,5 @@ export default function RequestDetail({
         </div>)}
       </div>
     </DetailSection>}
-
-    {showOfficial && <Modal title="Official material request form" size="xl" onClose={() => setShowOfficial(false)}>
-      <div className="no-print mb-4 flex flex-wrap justify-end gap-2">
-        <PrintButton label="Print official form" />
-        <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download PDF" />
-      </div>
-      <div className="max-h-[65vh] overflow-auto rounded-lg border border-brand bg-white p-3">
-        <MaterialRequestDocument requisition={requisition} />
-      </div>
-    </Modal>}
   </Modal>;
 }

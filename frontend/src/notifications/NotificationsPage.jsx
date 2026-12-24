@@ -47,6 +47,7 @@ export default function NotificationsPage({
 
   const backendCounts = counts?.notificationCounts || {};
   const unread = Number(counts?.notificationUnread ?? items.filter((item) => !item.isRead).length) || 0;
+  const totalCount = Number(backendCounts.total) || items.length;
   const readCount = Math.max(0, (Number(backendCounts.total) || items.length) - unread);
   const filterCount = (value) => value === 'read' ? readCount : Number(
     value === 'all' ? backendCounts.total : value === 'unread' ? unread : backendCounts[value]
@@ -105,6 +106,20 @@ export default function NotificationsPage({
     }
   }
 
+  async function removeAll() {
+    if (!totalCount) return;
+    setBusyAll(true); setError('');
+    try {
+      await portalApi.deleteAllNotifications();
+      setItems([]);
+      await portalApi.reload?.();
+    } catch (exception) {
+      setError(exception.message || 'Could not delete all notifications.');
+    } finally {
+      setBusyAll(false);
+    }
+  }
+
   return <div className="space-y-5">
     <Breadcrumbs items={[
       { label: 'Dashboard', onClick: () => navigate(dashboardPage) },
@@ -116,6 +131,10 @@ export default function NotificationsPage({
         <PortalBadge tone={unread ? 'amber' : 'emerald'}><Bell size={11} />{unread} unread</PortalBadge>
         {unread > 0 && <button type="button" disabled={busyAll} onClick={markAllRead} className={primaryButtonClass()}>
           <CheckCheck size={14} />Mark all as read
+        </button>}
+        {totalCount > 0 && <button type="button" disabled={busyAll || busyId !== null} onClick={removeAll}
+          className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">
+          <Trash2 size={14} />Delete all
         </button>}
       </div>}>
       <div id={id} className="flex flex-wrap items-center gap-3 border-b border-subtle bg-white px-5 py-3">

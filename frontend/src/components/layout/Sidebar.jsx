@@ -1,6 +1,6 @@
 import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, ChevronLeft, ChevronRight,
-  ClipboardCheck, ClipboardList, FileBarChart, FileText, History, Inbox, KeyRound,
+  ClipboardCheck, ClipboardList, FileBarChart, FileText, Inbox, KeyRound,
   LayoutDashboard, Mail, MessageSquare, PackageCheck, PackagePlus, PackageSearch, ShoppingCart,
   Siren, Truck, UserRound, Users, Wallet
 } from 'lucide-react';
@@ -48,7 +48,6 @@ const pageIcons = {
   'Stock Overview': Boxes,
   'Requester Dashboard': LayoutDashboard,
   'My Procurement Requests': ClipboardList,
-  'My Request History': History,
   'Create Purchase Request': ClipboardList,
   Dashboard: LayoutDashboard,
   'Requests from Supervisors': ClipboardCheck,

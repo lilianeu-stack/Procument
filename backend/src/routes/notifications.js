@@ -4,6 +4,7 @@ import { markNotificationRead } from '../lib/notification-reads.js';
 import {
   countNotifications,
   createNotificationRecord,
+  dismissAllNotifications,
   dismissNotification,
   getNotification,
   listNotifications,
@@ -68,6 +69,29 @@ router.patch('/:id/read', async (req, res, next) => {
     const counts = await countNotifications(pool, req.user.id);
     return res.json({ message: 'Notification marked as read.', updated: ids.length, counts });
   } catch (error) { return next(error); }
+});
+
+router.delete('/', async (req, res, next) => {
+  let connection;
+  let transactionOpen = false;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    transactionOpen = true;
+    await dismissAllNotifications(connection, req.user.id);
+    await connection.commit();
+    transactionOpen = false;
+    const counts = await countNotifications(pool, req.user.id);
+    return res.json({ message: 'All notifications deleted.', counts });
+  } catch (error) {
+    if (connection && transactionOpen) {
+      try { await connection.rollback(); }
+      catch (rollbackError) { error.rollbackError = rollbackError; }
+    }
+    return next(error);
+  } finally {
+    if (connection) connection.release();
+  }
 });
 
 router.delete('/:id', async (req, res, next) => {

@@ -135,7 +135,8 @@ export async function getNotification(connection, id, userId) {
   const [rows] = await connection.execute(
     `SELECT ${NOTIFICATION_COLUMNS}
       ${NOTIFICATION_JOIN}
-      WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)`,
+      WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)
+        AND (n.user_id IS NOT NULL OR nr.dismissed_at IS NULL)`,
     [userId, id, userId]
   );
   return normalizeNotificationRow(rows[0]);
@@ -213,6 +214,7 @@ export async function listNotifications(connection, userId, options = {}) {
     `SELECT ${NOTIFICATION_COLUMNS}
       ${NOTIFICATION_JOIN}
       WHERE (n.user_id = ? OR n.user_id IS NULL)
+        AND (n.user_id IS NOT NULL OR nr.dismissed_at IS NULL)
         AND ${VALID_NOTIFICATION_SQL}
         AND (${condition})
       ORDER BY n.created_at DESC, n.id DESC
@@ -233,7 +235,9 @@ export async function countNotifications(connection, userId) {
        COALESCE(SUM(CASE WHEN n.notification_type = 'information' THEN 1 ELSE 0 END), 0) AS information,
        COALESCE(SUM(CASE WHEN n.notification_type = 'stock_issuance' THEN 1 ELSE 0 END), 0) AS stock_issuance
       ${NOTIFICATION_JOIN}
-      WHERE (n.user_id = ? OR n.user_id IS NULL) AND ${VALID_NOTIFICATION_SQL}`,
+      WHERE (n.user_id = ? OR n.user_id IS NULL)
+        AND (n.user_id IS NOT NULL OR nr.dismissed_at IS NULL)
+        AND ${VALID_NOTIFICATION_SQL}`,
     [userId, userId, userId]
   );
   return {
@@ -258,11 +262,23 @@ export async function dismissNotification(connection, userId, id) {
     await connection.execute('DELETE FROM notifications WHERE id = ? AND user_id = ?', [id, userId]);
     return { id, dismissed: true };
   }
-  // A shared row cannot be deleted for everyone. Dismissing it records this
-  // reader's receipt so the notice stays available to other recipients.
   await connection.execute(
-    'INSERT IGNORE INTO notification_read_receipts (notification_id, user_id) VALUES (?, ?)',
+    `INSERT INTO notification_read_receipts (notification_id, user_id, dismissed_at)
+      VALUES (?, ?, UTC_TIMESTAMP())
+      ON DUPLICATE KEY UPDATE dismissed_at = UTC_TIMESTAMP()`,
     [id, userId]
   );
   return { id, dismissed: false, read: true };
+}
+
+export async function dismissAllNotifications(connection, userId) {
+  await connection.execute(
+    `INSERT INTO notification_read_receipts (notification_id, user_id, dismissed_at)
+      SELECT n.id, ?, UTC_TIMESTAMP()
+      FROM notifications n
+      WHERE n.user_id IS NULL AND ${VALID_NOTIFICATION_SQL}
+      ON DUPLICATE KEY UPDATE dismissed_at = UTC_TIMESTAMP()`,
+    [userId]
+  );
+  await connection.execute('DELETE FROM notifications WHERE user_id = ?', [userId]);
 }

@@ -59,7 +59,6 @@ export const SUPERVISOR_PAGES = [
   // track their own procurement requests on the same portal.
   'My Procurement Requests',
   'Create Purchase Request',
-  'My Request History',
   'Stock Overview',
   'Good Received Notes',
   'Department Messages',
@@ -74,7 +73,6 @@ export const SUPERVISOR_PAGES = [
 export const SUPERVISOR_NAV_PAGES = [
   'Supervisor Dashboard',
   'My Procurement Requests',
-  'My Request History',
   'Stock Overview',
   'Good Received Notes',
   'Notifications',
@@ -89,7 +87,6 @@ export const REQUESTER_PAGES = [
   'Requester Dashboard',
   'My Procurement Requests',
   'Create Purchase Request',
-  'My Request History',
   'Messages',
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE
@@ -334,7 +331,6 @@ const PAGE_PERMISSIONS = {
   Approvals: [['review', 'Requisition']],
   'Requester Dashboard': [['read', 'Requisition', 'own']],
   'My Procurement Requests': [['read', 'Requisition', 'own']],
-  'My Request History': [['read', 'Requisition', 'own']],
   'Create Purchase Request': [['create', 'Requisition', 'own']],
   'Supervisor Dashboard': [['review', 'Requisition']],
   'Department Overview': [['read', 'DepartmentUser']],

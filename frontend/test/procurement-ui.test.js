@@ -645,6 +645,16 @@ test('request view hides attachments and activity history in every portal', () =
   assert.match(detail, /AttachmentPicker/);
 });
 
+test('request details hide forwarding history and official-form/print actions', () => {
+  const detail = source('../src/components/portals/RequestDetail.jsx');
+
+  assert.doesNotMatch(detail, /Forwarding history/);
+  assert.doesNotMatch(detail, /Official form<\/button>/);
+  assert.doesNotMatch(detail, /PrintButton|PrintHeader|showOfficial/);
+  assert.match(detail, /label="Download PDF"/);
+  assert.match(detail, /label="Download Excel"/);
+});
+
 test('Supervisor details provide stock visibility without approval or rejection controls', () => {
   const detail = source('../src/components/portals/RequestDetail.jsx');
   const official = source('../src/components/documents/MaterialRequestDocument.jsx');

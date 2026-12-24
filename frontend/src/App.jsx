@@ -200,8 +200,7 @@ async function loadPortalExtras(portal, page, user = null) {
       ]);
       return { approvalRequests, requesters: users };
     }
-    if (page === 'My Procurement Requests' || page === 'My Request History'
-      || page === 'Create Purchase Request') {
+    if (page === 'My Procurement Requests' || page === 'Create Purchase Request') {
       return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
     }
     if (page === 'Stock Overview') {
@@ -813,6 +812,11 @@ export default function App() {
         await refreshSidebarCounts();
         return result;
       },
+      deleteAllNotifications: async () => {
+        const result = await api('/notifications', { method: 'DELETE' });
+        await refreshSidebarCounts();
+        return result;
+      },
       getStockItems: (params = {}) => api(`/portal/stockkeeper/items${toQuery(params)}`),
       getBinCard: (id) => api(`/portal/stockkeeper/items/${id}`),
       getStockOverview: (params = {}) => api(`/portal/stockkeeper/stock-overview${toQuery(params)}`),
@@ -1199,7 +1203,6 @@ export default function App() {
       || activePage === 'Procurement Requests'
       || activePage === 'Stock Overview'
       || activePage === 'My Procurement Requests'
-      || activePage === 'My Request History'
       || activePage === 'Create Purchase Request'
     )),
     counts: sidebarCounts,
@@ -1424,14 +1427,13 @@ export default function App() {
       portalContent = <SupervisorRequests portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.supervisorRequests} user={displayUser} />;
     } else if (activePage === 'Approvals') {
       portalContent = <SupervisorApprovals portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.approvalRequests} user={displayUser} />;
-    } else if (activePage === 'My Procurement Requests' || activePage === 'My Request History') {
+    } else if (activePage === 'My Procurement Requests') {
       portalContent = <RequesterRequests
         key={activePage}
         portalApi={portalApi}
         query={route.query || {}}
         navigate={navigatePage}
-        history={activePage === 'My Request History'}
-        initial={activePage === 'My Request History' ? null : extras.requesterRequests}
+        initial={extras.requesterRequests}
         user={displayUser}
         summary={data.portalSummary}
       />;
