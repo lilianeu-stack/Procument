@@ -38,6 +38,7 @@ import committeeReview from './committee-review.js';
 import profile from './profile.js';
 import payments from './payments.js';
 import documentArchive from './document-archive.js';
+import meetings from './meetings.js';
 
 const router = Router();
 const procurementRoles = ['admin', 'procurement'];
@@ -116,11 +117,19 @@ function sidebarPagesForRole(role) {
       SIDEBAR_PAGES.notifications
     ];
   }
-  if (role === 'committee') return [SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications];
-  if (role === 'finance') return [
-    SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
-    SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
-  ];
+  if (role === 'committee') {
+    return [
+      SIDEBAR_PAGES.rfqs, SIDEBAR_PAGES.messages,
+      SIDEBAR_PAGES.notifications
+    ];
+  }
+
+  if (role === 'finance') {
+    return [
+      SIDEBAR_PAGES.financePayments, 'All Documents', 'Reports',
+      SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
+    ];
+  }
   if (role === 'approver') return [
     SIDEBAR_PAGES.hodDepartmentRequests, SIDEBAR_PAGES.financePayments,
     SIDEBAR_PAGES.messages, SIDEBAR_PAGES.notifications
@@ -450,6 +459,7 @@ router.patch('/notifications/read-all', async (req, res, next) => {
 // is enforced inside the messaging service, not by the shell's route list.
 router.use('/profile', profile);
 router.use('/messages', messages);
+router.use('/meetings', meetings);
 router.use('/notifications', notifications);
 router.use(documentArchive);
 
@@ -1571,6 +1581,21 @@ function committeeMemberInput(body = {}) {
 
 router.get('/procurement-committee', allowRoles(...procurementRoles, 'committee', 'finance'), async (_req, res, next) => {
   try {
+    await pool.execute(`
+      INSERT IGNORE INTO procurement_committee_members
+        (first_name, last_name, email, phone)
+      SELECT
+        CASE WHEN LOCATE(' ', COALESCE(NULLIF(TRIM(u.name), ''), 'Committee')) > 0
+          THEN LEFT(TRIM(u.name), LOCATE(' ', TRIM(u.name)) - 1)
+          ELSE COALESCE(NULLIF(TRIM(u.name), ''), 'Committee') END,
+        CASE WHEN LOCATE(' ', COALESCE(NULLIF(TRIM(u.name), ''), 'Committee')) > 0
+          THEN SUBSTRING(TRIM(u.name), LOCATE(' ', TRIM(u.name)) + 1)
+          ELSE 'Member' END,
+        u.email,
+        COALESCE(NULLIF(TRIM(u.phone), ''), 'Not provided')
+      FROM users u
+      WHERE u.active = TRUE AND u.role = 'committee'
+    `);
     const [members] = await pool.query(
       `SELECT m.id, m.first_name AS firstName, m.last_name AS lastName, m.email, m.phone,
         m.created_at AS createdAt, m.updated_at AS updatedAt,

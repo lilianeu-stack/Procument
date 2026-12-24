@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canAccessPage } from './access.js';
 
-test('administrator can open the full staff workspace but not token-only pages', () => {
-  for (const page of ['Overview', 'Requisitions', 'Approvals', 'Audit logs', 'Settings', 'Users', 'Stock movements']) {
+test('administrator can open the active admin workspace but not retired or token-only pages', () => {
+  for (const page of ['Overview', 'Users', 'Access Control', 'Stock movements']) {
     assert.equal(canAccessPage('admin', page), true, `Administrator should access ${page}`);
   }
-  assert.equal(canAccessPage('admin', 'Quote'), false);
+  for (const page of ['Requisitions', 'Approvals', 'Audit logs', 'Settings', 'Quote']) {
+    assert.equal(canAccessPage('admin', page), false, `Administrator must not open retired or token-only ${page}`);
+  }
 });
 
 test('procurement and committee roles remain limited to their permitted workspace pages', () => {
@@ -17,7 +19,7 @@ test('procurement and committee roles remain limited to their permitted workspac
 
   assert.equal(canAccessPage('committee', 'RFQs'), true);
   assert.equal(canAccessPage('committee', 'Profile'), true);
-  for (const page of ['Overview', 'Requisitions', 'Suppliers', 'Users', 'Audit logs']) {
+  for (const page of ['Overview', 'Requisitions', 'Suppliers', 'Users', 'Audit logs', 'Settings']) {
     assert.equal(canAccessPage('committee', page), false, `Committee should not access ${page}`);
   }
 });

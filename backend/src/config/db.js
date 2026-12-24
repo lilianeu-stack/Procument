@@ -1907,6 +1907,125 @@ export async function applySchemaMigrations() {
   }
 
   const { migrateRbac } = await import('../scripts/migrate-rbac.js');
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS meetings (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      title VARCHAR(180) NOT NULL,
+      description TEXT NULL,
+      scheduled_start DATETIME NULL,
+      duration_minutes INT UNSIGNED NOT NULL DEFAULT 60,
+      organizer_id INT UNSIGNED NOT NULL,
+      procurement_type VARCHAR(40) NULL,
+      procurement_id BIGINT UNSIGNED NULL,
+      procurement_label VARCHAR(190) NULL,
+      access_token CHAR(64) NOT NULL UNIQUE,
+      invitation_revision INT UNSIGNED NOT NULL DEFAULT 1,
+      status ENUM('scheduled','ongoing','ended','cancelled') NOT NULL DEFAULT 'scheduled',
+      started_at DATETIME NULL,
+      ended_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_meetings_organizer_status (organizer_id, status),
+      INDEX idx_meetings_schedule_status (scheduled_start, status),
+      CONSTRAINT fk_meetings_organizer FOREIGN KEY (organizer_id) REFERENCES users(id) ON DELETE RESTRICT
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS meeting_participants (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      meeting_id BIGINT UNSIGNED NOT NULL,
+      user_id INT UNSIGNED NOT NULL,
+      invitation_status ENUM('invited','accepted','declined','removed') NOT NULL DEFAULT 'invited',
+      joined_at DATETIME NULL,
+      left_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_meeting_participant (meeting_id, user_id),
+      INDEX idx_meeting_participant_user_status (user_id, invitation_status),
+      CONSTRAINT fk_meeting_participants_meeting FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
+      CONSTRAINT fk_meeting_participants_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  const [meetingRevisionColumn] = await pool.execute("SHOW COLUMNS FROM meetings LIKE 'invitation_revision'");
+  if (!meetingRevisionColumn.length) {
+    await pool.query('ALTER TABLE meetings ADD COLUMN invitation_revision INT UNSIGNED NOT NULL DEFAULT 1');
+  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS meeting_invitation_references (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      participant_id BIGINT UNSIGNED NOT NULL,
+      reference_hash CHAR(64) NOT NULL UNIQUE,
+      expires_at DATETIME NOT NULL,
+      revoked_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_meeting_invite_participant FOREIGN KEY (participant_id) REFERENCES meeting_participants(id) ON DELETE CASCADE,
+      UNIQUE KEY uq_meeting_invite_participant (participant_id)
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS meeting_email_deliveries (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      meeting_id BIGINT UNSIGNED NOT NULL,
+      participant_id BIGINT UNSIGNED NOT NULL,
+      event_type ENUM('invitation','updated','cancelled','resent') NOT NULL,
+      revision INT UNSIGNED NOT NULL,
+      recipient_email VARCHAR(254) NOT NULL,
+      status ENUM('queued','sending','accepted','failed') NOT NULL DEFAULT 'queued',
+      attempts INT UNSIGNED NOT NULL DEFAULT 0,
+      provider_message_id VARCHAR(255) NULL,
+      error_code VARCHAR(64) NULL,
+      error_message VARCHAR(400) NULL,
+      sent_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_meeting_email_delivery (meeting_id, participant_id, event_type, revision),
+      INDEX idx_meeting_email_delivery_status (status, created_at),
+      CONSTRAINT fk_meeting_email_meeting FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
+      CONSTRAINT fk_meeting_email_participant FOREIGN KEY (participant_id) REFERENCES meeting_participants(id) ON DELETE CASCADE
+    )
+  `);
+  const [meetingDeliveryEventType] = await pool.execute("SHOW COLUMNS FROM meeting_email_deliveries LIKE 'event_type'");
+  if (meetingDeliveryEventType[0] && !String(meetingDeliveryEventType[0].Type).includes("'resent'")) {
+    await pool.query(
+      "ALTER TABLE meeting_email_deliveries MODIFY COLUMN event_type ENUM('invitation','updated','cancelled','resent') NOT NULL"
+    );
+  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS meeting_chat (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      meeting_id BIGINT UNSIGNED NOT NULL,
+      sender_id INT UNSIGNED NOT NULL,
+      body TEXT NOT NULL,
+      procurement_reference VARCHAR(190) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_meeting_chat_meeting_created (meeting_id, created_at),
+      CONSTRAINT fk_meeting_chat_meeting FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
+      CONSTRAINT fk_meeting_chat_sender FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+  `);
+  // Committee accounts and the Procurement Committee registry are separate
+  // records in older installations. Mirror active Committee users into the
+  // registry once so existing accounts remain visible in the committee page.
+  await pool.query(`
+    INSERT IGNORE INTO procurement_committee_members
+      (first_name, last_name, email, phone)
+    SELECT
+      CASE WHEN LOCATE(' ', COALESCE(NULLIF(TRIM(u.name), ''), 'Committee')) > 0
+        THEN LEFT(TRIM(u.name), LOCATE(' ', TRIM(u.name)) - 1)
+        ELSE COALESCE(NULLIF(TRIM(u.name), ''), 'Committee') END,
+      CASE WHEN LOCATE(' ', COALESCE(NULLIF(TRIM(u.name), ''), 'Committee')) > 0
+        THEN SUBSTRING(TRIM(u.name), LOCATE(' ', TRIM(u.name)) + 1)
+        ELSE 'Member' END,
+      u.email,
+      COALESCE(NULLIF(TRIM(u.phone), ''), 'Not provided')
+    FROM users u
+    WHERE u.active = TRUE
+      AND u.role = 'committee'
+      AND NOT EXISTS (
+        SELECT 1 FROM procurement_committee_members cm
+        WHERE LOWER(cm.email) = LOWER(u.email)
+      )
+  `);
   await migrateRbac(pool);
 }
 

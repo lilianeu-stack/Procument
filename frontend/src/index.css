@@ -500,6 +500,19 @@ label:hover:where(:has(input, select, textarea), [class*='hover:bg-'], [class*='
   -webkit-text-fill-color: var(--text-primary) !important;
 }
 
+.meeting-participant-tile-fallback,
+.meeting-participant-tile-fallback *,
+.meeting-participant-tile-label,
+.meeting-participant-tile-label * {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+}
+
+.meeting-participant-tile-fallback .meeting-participant-avatar {
+  color: #000000 !important;
+  -webkit-text-fill-color: #000000 !important;
+}
+
 input::placeholder, textarea::placeholder {
   color: var(--text-primary) !important;
   opacity: 1 !important;

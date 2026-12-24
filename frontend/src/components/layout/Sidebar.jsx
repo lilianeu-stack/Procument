@@ -2,13 +2,13 @@ import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, ChevronLeft, ChevronRight,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, Inbox, KeyRound,
   LayoutDashboard, Mail, MessageSquare, PackageCheck, PackagePlus, PackageSearch, ShoppingCart,
-  Siren, Truck, UserRound, Users, Wallet
+  Siren, Truck, UserRound, Users, Video, Wallet
 } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import {
-  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROFILE_PAGE,
-  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser, workspacePageGroupsForUser
+  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
+  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, workspacePageGroupsForUser
 } from '../../utils/access.js';
 import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
@@ -19,21 +19,22 @@ const groups = [
     { name: 'RFQs', icon: FileText },
     { name: 'Email Inbox', icon: Mail },
     { name: 'Messages', icon: MessageSquare },
+    { name: INTERNAL_MEETINGS_PAGE, icon: Video },
     { name: 'Notifications', icon: Bell },
     { name: PURCHASE_ORDERS_PAGE, icon: ShoppingCart },
-    { name: 'Documents for payment', icon: FileText },
+    { name: 'Goods receipts', icon: ArrowDownToLine },
     { name: 'Suppliers', icon: Truck }
   ] },
   { section: 'INVENTORY', links: [
     { name: 'Stock overview', icon: Boxes },
     { name: 'Stock movements', icon: Activity },
-    { name: 'Goods receipts', icon: ArrowDownToLine },
     { name: 'Store requests', icon: ArrowDownToLine }
   ] },
   { section: 'ADMINISTRATION', links: [
     { name: 'Users', icon: Users },
     { name: ACCESS_CONTROL_PAGE, icon: KeyRound },
     { name: 'Audit logs', icon: Activity },
+    { name: PROCUREMENT_COMMITTEE_PAGE, icon: Users },
     { name: PROFILE_PAGE, icon: UserRound }
   ] }
 ];
@@ -58,7 +59,6 @@ const pageIcons = {
   'Inventory Reports': FileBarChart,
   'Finance Dashboard': LayoutDashboard,
   'Payment Requests': Wallet,
-  'Documents for payment': FileText,
   'All Documents': Archive,
   'HOD Dashboard': LayoutDashboard,
   'Petty Cash Dashboard': LayoutDashboard,

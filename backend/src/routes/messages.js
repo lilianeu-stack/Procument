@@ -5,8 +5,8 @@ import { Router } from 'express';
 import pool from '../config/db.js';
 import { allowRoles } from '../middleware/auth.js';
 import {
-  countUnreadMessages, createMessage, findAttachment, getThread, httpError,
-  listConversations, markMessageRead
+  countUnreadMessages, createMessage, deleteMessage, findAttachment, getThread, httpError,
+  listConversations, markMessageRead, previewSpreadsheetAttachment
 } from '../services/message-service.js';
 
 const router = Router();
@@ -95,6 +95,14 @@ router.get('/attachments/:attachmentId', allowRoles(...MESSAGE_ROLES), async (re
     res.setHeader('Content-Disposition', `attachment; filename="${String(attachment.fileName).replace(/["\r\n]/g, '_')}"`);
     res.setHeader('Content-Length', attachment.fileSize);
     return res.send(attachment.fileData);
+  } catch (error) { return next(error); }
+});
+
+router.get('/attachments/:attachmentId/preview', allowRoles(...MESSAGE_ROLES), async (req, res, next) => {
+  try {
+    const sheets = await previewSpreadsheetAttachment(req.user, req.params.attachmentId);
+    if (!sheets) return res.status(404).json({ message: 'Attachment not found.' });
+    return res.json({ sheets });
   } catch (error) { return next(error); }
 });
 

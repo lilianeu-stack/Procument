@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
 import { errorCode, log } from './lib/logger.js';
+import { attachMeetingSignaling } from './lib/meeting-signaling.js';
 
 // src/server.js -> backend/.env (the backend root, regardless of cwd).
 const envPath = fileURLToPath(new URL('../.env', import.meta.url));
@@ -12,6 +13,7 @@ let pool;
 let shutdownPromise;
 let inboxSyncTimer;
 let inboxSyncRunning = false;
+let meetingIo;
 let startupStage = 'environment configuration';
 
 function env(name) {
@@ -183,6 +185,9 @@ async function runInboxSync() {
 
 async function closeResources() {
   if (inboxSyncTimer) clearInterval(inboxSyncTimer);
+  if (meetingIo) {
+    await new Promise((resolve) => meetingIo.close(resolve));
+  }
   if (server?.listening) {
     const closeServer = new Promise((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
@@ -270,6 +275,8 @@ async function start() {
   startupStage = 'HTTP server startup';
   log('INFO', `Starting HTTP server on ${displayUrl(config)}...`);
   server = await listen(app, config);
+  meetingIo = await attachMeetingSignaling(server);
+  app.set('io', meetingIo);
   printReadyBanner(config);
 
   // Procurement cannot wait for someone to press "Sync inbox": keep incoming

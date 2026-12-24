@@ -172,6 +172,7 @@ export default function NotificationsPage({
           const meta = TYPE_META[type];
           const Icon = meta.icon;
           const canOpen = Boolean(parseRoute(notification.link || notification.actionUrl || '').portal);
+          const hasMeetingInvitation = notification.category === 'meeting' && /[?&]invite=/.test(notification.link || '');
           return <article key={notification.id} className={`flex flex-wrap items-start gap-3 px-5 py-4 ${notification.isRead ? 'bg-white' : 'bg-accent-row'}`}>
             <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border"
               style={{ backgroundColor: meta.background, borderColor: meta.border }}>
@@ -192,6 +193,16 @@ export default function NotificationsPage({
               </p>
             </button>
             <div className="flex shrink-0 items-center gap-2">
+              {hasMeetingInvitation && <>
+                <button type="button" disabled={busyId === notification.id} onClick={() => onOpenNotification?.(notification, 'view')}
+                  className="rounded-lg border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black hover:bg-accent-tint disabled:cursor-not-allowed">
+                  View Invitation
+                </button>
+                <button type="button" disabled={busyId === notification.id} onClick={() => onOpenNotification?.(notification, 'join')}
+                  className="rounded-lg border border-brand bg-brand px-3 py-1.5 text-[11px] font-bold text-black hover:bg-accent-tint disabled:cursor-not-allowed">
+                  Join Meeting
+                </button>
+              </>}
               {!notification.isRead && <button type="button" disabled={busyId === notification.id} onClick={() => markRead(notification)}
                 className="inline-flex items-center gap-1 rounded-lg border border-brand bg-white px-3 py-1.5 text-[11px] font-bold text-black disabled:cursor-not-allowed">
                 <Check size={12} />{busyId === notification.id ? 'Saving…' : 'Mark read'}

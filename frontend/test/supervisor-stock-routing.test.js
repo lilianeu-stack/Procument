@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
+const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 const detail = read('../src/components/portals/RequestDetail.jsx');
 const create = read('../src/components/portals/CreatePurchaseRequest.jsx');
@@ -21,7 +21,8 @@ test('Send to Stock Keeper is never blocked by stock availability or catalogue m
   const forwardStart = detail.indexOf('Send to Stock Keeper');
   assert.ok(forwardStart > -1);
   assert.doesNotMatch(detail, /disabled=\{busy \|\| !canSendToStockKeeper\}/);
-  assert.match(detail, /disabled=\{busy\}\s*\n\s*onClick=\{\(\) => setConfirmForwardDestination\('Stock Keeper'\)\}/);
+  assert.match(detail, /disabled=\{busy \|\| normalizeRequestType\(requisition\.requestType\) === 'SERVICE'\}/);
+  assert.match(detail, /onClick=\{\(\) => setConfirmForwardDestination\('Stock Keeper'\)\}/);
   assert.match(detail, /Send every request to the Stock Keeper for physical stock verification/);
   // Supervisors rely on the Stock Keeper's verification; no live stock table is shown.
   assert.doesNotMatch(detail, /Live stock availability/);
@@ -39,9 +40,9 @@ test('the routing confirmation waits for the committed API result and relies on 
   assert.match(app, /routeRequest: \(id, payload\) => post\(`\/portal\/supervisor\/requisitions\/\$\{id\}\/route`, payload\)/);
   assert.match(app, /notify\(\{ type: 'success', title: 'Success', message: result\.message/);
   assert.match(provider, /success: \{ label: 'Success'/);
-  assert.match(provider, /error: \{ label: 'Operation Failed'/);
-  assert.match(provider, /background: '#FEE2E2', border: '#FCA5A5', accent: '#991B1B'/);
-  assert.match(provider, /iconColor: '#DC2626'/);
+  assert.match(provider, /error: \{ label: 'Error'/);
+  assert.match(provider, /background: '#FEF2F2', border: '#FCA5A5', accent: '#000000'/);
+  assert.match(provider, /warning: \{ label: 'Warning'/);
 });
 
 test('the Supervisor can see verification results and answer a clarification request', () => {

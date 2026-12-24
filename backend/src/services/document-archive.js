@@ -5,11 +5,10 @@ import { portalForRole, roleLabel } from '../utils/roles.js';
 // ---------------------------------------------------------------------------
 // Document Archive
 //
-// Every stored business document is grouped by the calendar year and month of
-// its own creation timestamp. The archive is a read-only projection over the
-// existing document tables: nothing is copied into a second "archive" table,
-// so references, attachments and workflow records stay attached to the record
-// that produced them. Adding a new month or year needs no schema change.
+// Every stored business document is grouped by its stored department
+// relationship and its own creation timestamp. The archive is a read-only
+// projection over existing document tables, so references, attachments and
+// workflow records stay attached to the record that produced them.
 // ---------------------------------------------------------------------------
 
 const MONTH_NAMES = [
@@ -225,6 +224,53 @@ function stockMovementScope(user) {
 // Each source describes one existing document table. `select` must expose the
 // same columns as the first source; `{{scope}}` is replaced with the caller's
 // authorization filter so a user can never see an unauthorized record.
+const ARCHIVED_DOCUMENT_REQUISITION_LINKS = `(
+  SELECT 'requisition' AS sourceKey, r.id AS recordId, r.id AS requisitionId
+    FROM requisitions r
+  UNION ALL
+  SELECT 'storeRequest', sr.id, sr.requisition_id FROM store_requests sr
+  UNION ALL
+  SELECT 'rfq', f.id, f.requisition_id FROM rfqs f
+  UNION ALL
+  SELECT 'quotation', q.id, f.requisition_id
+    FROM quotations q JOIN rfqs f ON f.id = q.rfq_id
+  UNION ALL
+  SELECT 'pricingRequest', pr.id, pr.requisition_id FROM purchase_order_pricing_requests pr
+  UNION ALL
+  SELECT 'pricingResponse', res.id, pr.requisition_id
+    FROM purchase_order_pricing_responses res
+    JOIN purchase_order_pricing_requests pr ON pr.id = res.request_id
+  UNION ALL
+  SELECT 'purchaseOrder', p.id, f.requisition_id
+    FROM purchase_orders p JOIN rfqs f ON f.id = p.rfq_id
+  UNION ALL
+  SELECT 'goodsReceipt', g.id, f.requisition_id
+    FROM goods_receipts g
+    LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+    LEFT JOIN rfqs f ON f.id = p.rfq_id
+  UNION ALL
+  SELECT 'invoice', i.id, f.requisition_id
+    FROM invoices i
+    JOIN purchase_orders p ON p.id = i.purchase_order_id
+    JOIN rfqs f ON f.id = p.rfq_id
+  UNION ALL
+  SELECT 'paymentRequest', pr.id, pr.requisition_id FROM payment_requests pr
+  UNION ALL
+  SELECT 'pettyInstruction', i.id, i.requisition_id FROM petty_cash_instructions i
+  UNION ALL
+  SELECT 'pettyPayment', pp.id, i.requisition_id
+    FROM petty_cash_payments pp
+    JOIN petty_cash_instructions i ON i.id = pp.instruction_id
+  UNION ALL
+  SELECT 'purchaseOrderApproval', par.id, f.requisition_id
+    FROM purchase_order_approval_requests par
+    JOIN purchase_orders p ON p.id = par.purchase_order_id
+    JOIN rfqs f ON f.id = p.rfq_id
+  UNION ALL
+  SELECT 'committeeReview', rv.id, f.requisition_id
+    FROM rfq_committee_reviews rv JOIN rfqs f ON f.id = rv.rfq_id
+)`;
+
 const SOURCES = [
   {
     key: 'requisition',
@@ -239,6 +285,10 @@ const SOURCES = [
         'Procurement Requests' AS category,
         'Purchase Requisition' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         r.created_at AS createdAt,
         r.status AS status,
@@ -264,6 +314,10 @@ const SOURCES = [
         'Other Documents' AS category,
         'Store Request' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        sr.department_id AS departmentId,
+        sr.requisition_id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         sr.created_at AS createdAt,
         sr.status AS status,
@@ -287,6 +341,10 @@ const SOURCES = [
         'RFQs' AS category,
         'Request for Quotation' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         f.created_at AS createdAt,
         f.status AS status,
@@ -311,6 +369,10 @@ const SOURCES = [
         'Supplier Quotations' AS category,
         'RFQ Quotation' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(s.name, 'Supplier') AS createdBy,
         q.created_at AS createdAt,
         CASE WHEN q.submitted_at IS NULL THEN 'Pending' ELSE 'Submitted' END AS status,
@@ -336,6 +398,10 @@ const SOURCES = [
         'Supplier Quotations' AS category,
         'Supplier Pricing Request' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         req.created_at AS createdAt,
         req.status AS status,
@@ -360,6 +426,10 @@ const SOURCES = [
         'Supplier Quotations' AS category,
         'Supplier Pricing Response' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(res.supplier_name, 'Supplier') AS createdBy,
         res.created_at AS createdAt,
         res.status AS status,
@@ -384,6 +454,10 @@ const SOURCES = [
         'Purchase Orders' AS category,
         'Purchase Order' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         p.created_at AS createdAt,
         p.status AS status,
@@ -409,7 +483,13 @@ const SOURCES = [
         CONCAT('Goods received note · ', COALESCE(g.source, 'Delivery')) AS title,
         'Goods Received Notes' AS category,
         'Goods Received Note' AS documentType,
-        COALESCE(g.receiving_department, d.name, 'Unassigned') AS department,
+        COALESCE(receiving_department.name,
+          CASE WHEN g.receiving_department IS NULL THEN d.name END, 'Unassigned') AS department,
+        COALESCE(receiving_department.id,
+          CASE WHEN g.receiving_department IS NULL THEN r.department_id END) AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(g.received_by_name, u.name, 'System') AS createdBy,
         g.received_at AS createdAt,
         COALESCE(g.receipt_method, 'supplier_grn') AS status,
@@ -421,6 +501,8 @@ const SOURCES = [
       LEFT JOIN rfqs f ON f.id = p.rfq_id
       LEFT JOIN requisitions r ON r.id = f.requisition_id
       LEFT JOIN departments d ON d.id = r.department_id
+      LEFT JOIN departments receiving_department
+        ON BINARY receiving_department.name = BINARY g.receiving_department
       WHERE {{scope}}`
   },
   {
@@ -436,6 +518,10 @@ const SOURCES = [
         'Payment Documents' AS category,
         'Invoice' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         i.created_at AS createdAt,
         i.status AS status,
@@ -463,6 +549,10 @@ const SOURCES = [
         'Payment Documents' AS category,
         'Payment Request' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        pr.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(requester.name, 'System') AS createdBy,
         pr.created_at AS createdAt,
         pr.status AS status,
@@ -487,6 +577,10 @@ const SOURCES = [
         'Petty Cash Documents' AS category,
         'Petty Cash Instruction' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        i.department_id AS departmentId,
+        i.requisition_id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         i.created_at AS createdAt,
         i.status AS status,
@@ -514,6 +608,10 @@ const SOURCES = [
         'Petty Cash Documents' AS category,
         'Petty Cash Payment' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        i.department_id AS departmentId,
+        i.requisition_id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         pp.created_at AS createdAt,
         'Paid' AS status,
@@ -538,6 +636,10 @@ const SOURCES = [
         CASE WHEN im.direction = 'In' THEN 'Stock In Documents' ELSE 'Stock Out Documents' END AS category,
         CASE WHEN im.direction = 'In' THEN 'Stock In Document' ELSE 'Stock Out Document' END AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        im.department_id AS departmentId,
+        NULL AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(u.name, im.received_by, 'System') AS createdBy,
         im.created_at AS createdAt,
         im.movement_type AS status,
@@ -562,6 +664,10 @@ const SOURCES = [
         'Approval Documents' AS category,
         'Purchase Order Approval' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(par.sender_name, 'System') AS createdBy,
         par.created_at AS createdAt,
         par.status AS status,
@@ -587,6 +693,10 @@ const SOURCES = [
         'Approval Documents' AS category,
         'Committee Review' AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        r.department_id AS departmentId,
+        r.id AS rootRequisitionId,
+        NULL AS relatedSourceKey,
+        NULL AS relatedRecordId,
         COALESCE(rv.recipient_name, 'Committee') AS createdBy,
         rv.created_at AS createdAt,
         rv.status AS status,
@@ -612,6 +722,10 @@ const SOURCES = [
         ad.document_type AS category,
         ad.document_type AS documentType,
         COALESCE(d.name, 'Unassigned') AS department,
+        ad.department_id AS departmentId,
+        NULL AS rootRequisitionId,
+        ad.related_source_key AS relatedSourceKey,
+        ad.related_record_id AS relatedRecordId,
         COALESCE(u.name, 'System') AS createdBy,
         CAST(COALESCE(ad.document_date, ad.archived_at) AS DATETIME) AS createdAt,
         ad.status AS status,
@@ -641,6 +755,22 @@ export function visibleArchiveSources(user) {
   return SOURCES.map((source) => sourceForUser(source, user)).filter(Boolean);
 }
 
+function departmentFilter(value) {
+  if (value === undefined || value === null || value === '') {
+    return { specified: false, id: null };
+  }
+  if (String(value) === 'unassigned') return { specified: true, id: null };
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return { specified: true, id };
+}
+
+function departmentWhere(filter, column = 'departmentId') {
+  if (!filter.specified) return { sql: '', params: [] };
+  if (filter.id === null) return { sql: ` WHERE ${column} IS NULL`, params: [] };
+  return { sql: ` WHERE ${column} = ?`, params: [filter.id] };
+}
+
 function unionSql(sources, range = null) {
   const params = [];
   const branches = sources.map((source) => {
@@ -667,6 +797,22 @@ function dayRange(year, month, day) {
   const end = new Date(Date.UTC(year, month - 1, day + 1));
   const format = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
   return { start: format(start), end: format(end) };
+}
+
+function calendarWeekRange(year, month) {
+  const first = new Date(Date.UTC(year, month - 1, 1));
+  first.setUTCDate(first.getUTCDate() - ((first.getUTCDay() + 6) % 7));
+  const last = new Date(Date.UTC(year, month, 0));
+  last.setUTCDate(last.getUTCDate() + ((7 - last.getUTCDay()) % 7));
+  const end = new Date(last);
+  end.setUTCDate(end.getUTCDate() + 1);
+  const format = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
+  return {
+    start: format(first),
+    end: format(end),
+    firstDate: first.toISOString().slice(0, 10),
+    lastDate: last.toISOString().slice(0, 10)
+  };
 }
 
 function yearRange(year) {
@@ -701,28 +847,103 @@ function dayValue(value, year, month) {
     ? day : null;
 }
 
-export async function archiveYears(user) {
-  const sources = visibleArchiveSources(user);
-  const currentYear = new Date().getUTCFullYear();
-  const [registryRows] = await pool.query(
-    'SELECT year, created_at AS createdAt, created_by AS createdBy FROM document_archive_years ORDER BY year DESC'
+const ARCHIVE_DESTINATIONS = ['Finance', 'Procurement'];
+const ARCHIVE_DESTINATION_SQL = `CASE
+  WHEN destination_requisition.finance_forwarded_at IS NOT NULL
+    OR (destination_requisition.hod_decision = 'Approved'
+      AND destination_requisition.hod_destination = 'Finance'
+      AND destination_requisition.hod_id IS NOT NULL) THEN 'Finance'
+  WHEN (destination_requisition.forwarded_by_supervisor IS NOT NULL
+      AND destination_requisition.forwarded_at IS NOT NULL)
+    OR (destination_requisition.hod_decision = 'Approved'
+      AND destination_requisition.hod_destination = 'Procurement'
+      AND destination_requisition.hod_id IS NOT NULL) THEN 'Procurement'
+  ELSE NULL
+END`;
+
+function unionWithDestinationSql(union) {
+  return `SELECT archive_documents.*, ${ARCHIVE_DESTINATION_SQL} AS archiveDestination
+    FROM (${union.sql}) archive_documents
+    LEFT JOIN ${ARCHIVED_DOCUMENT_REQUISITION_LINKS} linked_requisition
+      ON archive_documents.sourceKey = 'archivedDocument'
+      AND linked_requisition.sourceKey = archive_documents.relatedSourceKey
+      AND linked_requisition.recordId = archive_documents.relatedRecordId
+    LEFT JOIN requisitions destination_requisition
+      ON destination_requisition.id = COALESCE(
+        linked_requisition.requisitionId, archive_documents.rootRequisitionId
+      )`;
+}
+
+function destinationValue(value) {
+  return ARCHIVE_DESTINATIONS.includes(value) ? value : null;
+}
+
+export async function archiveDepartments(user) {
+  const [registeredDepartments] = await pool.query(
+    'SELECT id, name FROM departments ORDER BY name, id'
   );
-  const years = new Map(registryRows.map((row) => [Number(row.year), {
-    year: Number(row.year),
-    total: 0,
-    monthsWithDocuments: 0,
-    current: Number(row.year) === currentYear,
-    registered: true,
-    createdAt: row.createdAt
-  }]));
+  const sources = visibleArchiveSources(user);
+  const documentCounts = new Map();
   if (sources.length) {
     const union = unionSql(sources);
-    const [rows] = await pool.query(
-      `SELECT YEAR(createdAt) AS archiveYear, COUNT(*) AS total, COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
+    const [countRows] = await pool.query(
+      `SELECT departmentId,
+          COUNT(DISTINCT CONCAT(sourceKey, ':', recordId)) AS total
          FROM (${union.sql}) archive_documents
+        GROUP BY departmentId`,
+      union.params
+    );
+    for (const row of countRows) {
+      documentCounts.set(row.departmentId === null ? null : Number(row.departmentId), Number(row.total) || 0);
+    }
+  }
+
+  const departments = registeredDepartments.map((row) => ({
+    id: Number(row.id),
+    name: row.name,
+    total: documentCounts.get(Number(row.id)) || 0
+  }));
+  const unassignedCount = documentCounts.get(null) || 0;
+  if (unassignedCount) departments.push({ id: 'unassigned', name: 'Unassigned', total: unassignedCount });
+  return departments;
+}
+
+export async function archiveYears(user, departmentIdInput) {
+  const department = departmentFilter(departmentIdInput);
+  if (!department) return null;
+  const sources = visibleArchiveSources(user);
+  const currentYear = new Date().getUTCFullYear();
+  const years = new Map([[currentYear, {
+    year: currentYear,
+    total: 0,
+    monthsWithDocuments: 0,
+    current: true,
+    registered: false
+  }]]);
+  if (hasRole(user, 'admin')) {
+    const [registryRows] = await pool.query(
+      'SELECT year, created_at AS createdAt, created_by AS createdBy FROM document_archive_years ORDER BY year DESC'
+    );
+    for (const row of registryRows) years.set(Number(row.year), {
+      year: Number(row.year),
+      total: 0,
+      monthsWithDocuments: 0,
+      current: Number(row.year) === currentYear,
+      registered: true,
+      createdAt: row.createdAt
+    });
+  }
+  if (sources.length) {
+    const union = unionSql(sources);
+    const filter = departmentWhere(department);
+    const [rows] = await pool.query(
+      `SELECT YEAR(createdAt) AS archiveYear,
+          COUNT(DISTINCT CONCAT(sourceKey, ':', recordId)) AS total,
+          COUNT(DISTINCT MONTH(createdAt)) AS monthsWithDocuments
+         FROM (${union.sql}) archive_documents${filter.sql}
         GROUP BY YEAR(createdAt)
         ORDER BY archiveYear DESC`,
-      union.params
+      [...union.params, ...filter.params]
     );
     for (const row of rows) {
       const year = Number(row.archiveYear);
@@ -738,87 +959,150 @@ export async function archiveYears(user) {
   return [...years.values()].sort((left, right) => right.year - left.year);
 }
 
-export async function archiveMonths(user, yearInput) {
+export async function archiveMonths(user, yearInput, departmentIdInput) {
   const year = yearValue(yearInput);
-  if (!year) return null;
+  const department = departmentFilter(departmentIdInput);
+  if (!year || !department) return null;
   const sources = visibleArchiveSources(user);
   const counts = new Map();
   if (sources.length) {
     const union = unionSql(sources, yearRange(year));
+    const filter = departmentWhere(department);
     const [rows] = await pool.query(
-      `SELECT MONTH(createdAt) AS archiveMonth, COUNT(*) AS total
-         FROM (${union.sql}) archive_documents
+      `SELECT MONTH(createdAt) AS archiveMonth,
+          COUNT(DISTINCT CONCAT(sourceKey, ':', recordId)) AS total
+         FROM (${union.sql}) archive_documents${filter.sql}
         GROUP BY MONTH(createdAt)
         ORDER BY archiveMonth`,
-      union.params
+      [...union.params, ...filter.params]
     );
     for (const row of rows) counts.set(Number(row.archiveMonth), Number(row.total) || 0);
   }
-  const months = [...counts.entries()].map(([month, total]) => ({
-    month,
-    name: MONTH_NAMES[month - 1],
-    year,
-    total
-  }));
+  const months = MONTH_NAMES.map((name, index) => {
+    const month = index + 1;
+    return { month, name, year, total: counts.get(month) || 0 };
+  });
   return { year, months, total: months.reduce((sum, month) => sum + month.total, 0) };
 }
 
-export async function archiveDays(user, yearInput, monthInput) {
+export async function archiveDays(user, yearInput, monthInput, departmentIdInput) {
   const year = yearValue(yearInput);
   const month = monthValue(monthInput);
-  if (!year || !month) return null;
+  const department = departmentFilter(departmentIdInput);
+  if (!year || !month || !department) return null;
   const sources = visibleArchiveSources(user);
   const counts = new Map();
+  const range = calendarWeekRange(year, month);
   if (sources.length) {
-    const union = unionSql(sources, monthRange(year, month));
+    const union = unionSql(sources, range);
+    const filter = departmentWhere(department);
     const [rows] = await pool.query(
-      `SELECT DAY(createdAt) AS archiveDay, COUNT(*) AS total
-         FROM (${union.sql}) archive_documents
-        GROUP BY DAY(createdAt)
-        ORDER BY archiveDay`,
-      union.params
+      `SELECT YEAR(createdAt) AS archiveYear, MONTH(createdAt) AS archiveMonth,
+          DAY(createdAt) AS archiveDay,
+          COUNT(DISTINCT CONCAT(sourceKey, ':', recordId)) AS total
+         FROM (${union.sql}) archive_documents${filter.sql}
+        GROUP BY YEAR(createdAt), MONTH(createdAt), DAY(createdAt)
+        ORDER BY archiveYear, archiveMonth, archiveDay`,
+      [...union.params, ...filter.params]
     );
-    for (const row of rows) counts.set(Number(row.archiveDay), Number(row.total) || 0);
+    for (const row of rows) {
+      const date = `${String(row.archiveYear).padStart(4, '0')}-${String(row.archiveMonth).padStart(2, '0')}-${String(row.archiveDay).padStart(2, '0')}`;
+      counts.set(date, Number(row.total) || 0);
+    }
   }
-  const days = [...counts.entries()].map(([day, total]) => ({
-    day,
-    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
-    year,
-    month,
-    total
-  }));
-  return { year, month, monthName: MONTH_NAMES[month - 1], days, total: days.reduce((sum, day) => sum + day.total, 0) };
+  const days = [];
+  const cursor = new Date(`${range.firstDate}T00:00:00Z`);
+  const last = new Date(`${range.lastDate}T00:00:00Z`);
+  while (cursor <= last) {
+    const date = cursor.toISOString().slice(0, 10);
+    const dayYear = cursor.getUTCFullYear();
+    const dayMonth = cursor.getUTCMonth() + 1;
+    days.push({
+      day: cursor.getUTCDate(),
+      date,
+      year: dayYear,
+      month: dayMonth,
+      total: counts.get(date) || 0
+    });
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  const total = days.reduce((sum, day) => (
+    day.year === year && day.month === month ? sum + day.total : sum
+  ), 0);
+  return { year, month, monthName: MONTH_NAMES[month - 1], days, total };
 }
 
 function text(value, limit = 200) {
   return String(value ?? '').trim().slice(0, limit);
 }
 
+export async function archiveDestinations(user, yearInput, monthInput, dayInput, departmentIdInput) {
+  const year = yearValue(yearInput);
+  const month = monthValue(monthInput);
+  const day = year && month ? dayValue(dayInput, year, month) : null;
+  const departmentSelection = departmentFilter(departmentIdInput);
+  if (!year || !month || !day || !departmentSelection?.specified) return null;
+  const sources = visibleArchiveSources(user);
+  const totals = new Map(ARCHIVE_DESTINATIONS.map((destination) => [destination, 0]));
+  if (sources.length) {
+    const union = unionSql(sources, dayRange(year, month, day));
+    const department = departmentWhere(departmentSelection, 'departmentId');
+    const where = department.sql ? department.sql.replace(/^\s*WHERE\s+/i, '') : '1 = 1';
+    const [rows] = await pool.query(
+      `SELECT archiveDestination, COUNT(*) AS total
+         FROM (${unionWithDestinationSql(union)}) archive_documents
+        WHERE ${where} AND archiveDestination IS NOT NULL
+        GROUP BY archiveDestination`,
+      [...union.params, ...department.params]
+    );
+    for (const row of rows) {
+      if (totals.has(row.archiveDestination)) totals.set(row.archiveDestination, Number(row.total) || 0);
+    }
+  }
+  return {
+    year, month, day,
+    destinations: ARCHIVE_DESTINATIONS.map((destination) => ({
+      destination, total: totals.get(destination)
+    }))
+  };
+}
+
 export async function archiveDocuments(user, yearInput, monthInput, filters = {}) {
   const year = yearValue(yearInput);
   const month = monthValue(monthInput);
-  if (!year || !month) return null;
+  const departmentSelection = departmentFilter(filters.departmentId);
+  if (!year || !month || !departmentSelection) return null;
   const requestedDay = filters.day === undefined || filters.day === null || filters.day === '' ? null : filters.day;
   const day = requestedDay === null ? null : dayValue(requestedDay, year, month);
-  if (requestedDay !== null && !day) return null;
+  if (requestedDay !== null && (!day || !departmentSelection.specified)) return null;
+  const destination = day ? destinationValue(filters.destination) : null;
+  if (day && !destination) return null;
   const sources = visibleArchiveSources(user);
   if (!sources.length) {
     return {
       year, month, day, monthName: MONTH_NAMES[month - 1], documents: [], total: 0,
-      page: 1, pageSize: 25, filters: { categories: [], departments: [], creators: [], statuses: [] }
+      destination, page: 1, pageSize: 25,
+      filters: { categories: [], departments: [], creators: [], statuses: [] }
     };
   }
   const union = unionSql(sources, day ? dayRange(year, month, day) : monthRange(year, month));
+  const archiveSql = destination ? unionWithDestinationSql(union) : union.sql;
   const params = [...union.params];
-  const conditions = ['1 = 1'];
+  const filter = departmentWhere(departmentSelection, 'departmentId');
+  const conditions = [filter.sql ? filter.sql.replace(/^\s*WHERE\s+/i, '') : '1 = 1'];
+  params.push(...filter.params);
+  if (destination) {
+    conditions.push('archiveDestination = ?');
+    params.push(destination);
+  }
 
   const category = text(filters.category, 80);
-  const department = text(filters.department, 180);
+  const departmentName = text(filters.department, 180);
   const creator = text(filters.createdBy, 150);
   const status = text(filters.status, 80);
   const search = text(filters.search, 120);
   if (category) { conditions.push('category = ?'); params.push(category); }
-  if (department) { conditions.push('department = ?'); params.push(department); }
+  if (departmentName) { conditions.push('department = ?'); params.push(departmentName); }
   if (creator) { conditions.push('createdBy = ?'); params.push(creator); }
   if (status) { conditions.push('status = ?'); params.push(status); }
   if (search) {
@@ -831,15 +1115,17 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   const page = Math.max(1, Number(filters.page) || 1);
   const offset = (page - 1) * pageSize;
   const where = conditions.join(' AND ');
+  const baseWhere = conditions.slice(0, destination ? 2 : 1).join(' AND ');
+  const baseParams = params.slice(0, union.params.length + filter.params.length + (destination ? 1 : 0));
 
   const [[countRow]] = await pool.query(
-    `SELECT COUNT(*) AS total FROM (${union.sql}) archive_documents WHERE ${where}`,
+    `SELECT COUNT(*) AS total FROM (${archiveSql}) archive_documents WHERE ${where}`,
     params
   );
   const [documents] = await pool.query(
     `SELECT sourceKey, recordId, reference, title, category, documentType,
         department, createdBy, createdAt, status, summary, amount
-       FROM (${union.sql}) archive_documents
+       FROM (${archiveSql}) archive_documents
       WHERE ${where}
       ORDER BY createdAt DESC, sourceKey, recordId DESC
       LIMIT ? OFFSET ?`,
@@ -847,10 +1133,10 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
   );
 
   const [categoryRows, departmentRows, creatorRows, statusRows] = await Promise.all([
-    pool.query(`SELECT DISTINCT category FROM (${union.sql}) archive_documents ORDER BY category`, union.params),
-    pool.query(`SELECT DISTINCT department FROM (${union.sql}) archive_documents ORDER BY department`, union.params),
-    pool.query(`SELECT DISTINCT createdBy FROM (${union.sql}) archive_documents ORDER BY createdBy`, union.params),
-    pool.query(`SELECT DISTINCT status FROM (${union.sql}) archive_documents ORDER BY status`, union.params)
+    pool.query(`SELECT DISTINCT category FROM (${archiveSql}) archive_documents WHERE ${baseWhere}`, baseParams),
+    pool.query(`SELECT DISTINCT department FROM (${archiveSql}) archive_documents WHERE ${baseWhere}`, baseParams),
+    pool.query(`SELECT DISTINCT createdBy FROM (${archiveSql}) archive_documents WHERE ${baseWhere}`, baseParams),
+    pool.query(`SELECT DISTINCT status FROM (${archiveSql}) archive_documents WHERE ${baseWhere}`, baseParams)
   ]);
   const distinct = (result, key) => (result[0] || []).map((row) => row[key]).filter((value) => value !== null && value !== '');
 
@@ -858,6 +1144,7 @@ export async function archiveDocuments(user, yearInput, monthInput, filters = {}
     year,
     month,
     day,
+    destination,
     monthName: MONTH_NAMES[month - 1],
     documents: documents.map((row) => ({
       ...row,
@@ -1045,16 +1332,24 @@ async function queryRows(query) {
   return rows;
 }
 
-export async function archiveDocument(user, sourceKey, recordIdInput) {
+export async function archiveDocument(user, sourceKey, recordIdInput, departmentIdInput) {
   const recordId = Number(recordIdInput);
   if (!Number.isSafeInteger(recordId) || recordId <= 0) return null;
+  const department = departmentFilter(departmentIdInput);
+  if (!department) return null;
   const source = SOURCES.find((entry) => entry.key === sourceKey);
   if (!source) return null;
   const accessible = sourceForUser(source, user);
   if (!accessible) return null;
 
   const recordQuery = unionForRecord(accessible, user, recordId);
-  const [rows] = await pool.query(recordQuery.sql, recordQuery.params);
+  const filter = departmentWhere(department);
+  const [rows] = await pool.query(
+    filter.sql
+      ? `SELECT * FROM (${recordQuery.sql}) archive_document${filter.sql}`
+      : recordQuery.sql,
+    [...recordQuery.params, ...filter.params]
+  );
   const row = rows[0];
   if (!row) return null;
 
@@ -1151,8 +1446,8 @@ export async function archiveDocument(user, sourceKey, recordIdInput) {
   };
 }
 
-export async function archiveDocumentRecord(user, sourceKey, recordId) {
-  const result = await archiveDocument(user, sourceKey, recordId);
+export async function archiveDocumentRecord(user, sourceKey, recordId, departmentIdInput) {
+  const result = await archiveDocument(user, sourceKey, recordId, departmentIdInput);
   if (!result) return null;
   const official = result.official;
   return {
@@ -1172,29 +1467,45 @@ export async function archiveDocumentRecord(user, sourceKey, recordId) {
   };
 }
 
-export async function archiveSelection(user, yearInput, monthInput = null, dayInput = null) {
+export async function archiveSelection(
+  user, yearInput, monthInput = null, dayInput = null, departmentIdInput, destinationInput = null
+) {
   const year = yearValue(yearInput);
   const month = monthInput === null || monthInput === undefined || monthInput === ''
     ? null : monthValue(monthInput);
-  if (!year || (monthInput !== null && monthInput !== undefined && monthInput !== '' && !month)) return null;
+  const department = departmentFilter(departmentIdInput);
+  if (!year || !department
+    || (monthInput !== null && monthInput !== undefined && monthInput !== '' && !month)) return null;
   const requestedDay = dayInput === null || dayInput === undefined || dayInput === '' ? null : dayInput;
   const day = requestedDay === null ? null : (month ? dayValue(requestedDay, year, month) : null);
-  if (requestedDay !== null && !day) return null;
+  if (requestedDay !== null && (!day || !department.specified)) return null;
+  const destination = day ? destinationValue(destinationInput) : null;
+  if (day && !destination) return null;
   const sources = visibleArchiveSources(user);
-  if (!sources.length) return { year, month, day, documents: [], total: 0 };
+  if (!sources.length) return { year, month, day, destination, documents: [], total: 0 };
   const union = unionSql(sources,
     day ? dayRange(year, month, day) : month ? monthRange(year, month) : yearRange(year));
+  const filter = departmentWhere(department);
+  const archiveSql = destination ? unionWithDestinationSql(union) : union.sql;
+  const where = [filter.sql ? filter.sql.replace(/^\s*WHERE\s+/i, '') : '1 = 1'];
+  const params = [...union.params, ...filter.params];
+  if (destination) {
+    where.push('archiveDestination = ?');
+    params.push(destination);
+  }
   const [rows] = await pool.query(
     `SELECT sourceKey, recordId, reference, title, category, documentType,
         department, createdBy, createdAt, status, summary, amount
-       FROM (${union.sql}) archive_documents
+       FROM (${archiveSql}) archive_documents
+      WHERE ${where.join(' AND ')}
       ORDER BY createdAt DESC, sourceKey, recordId DESC`,
-    union.params
+    params
   );
   return {
     year,
     month,
     day,
+    destination,
     documents: rows.map((row) => ({
       ...row,
       recordId: Number(row.recordId),
@@ -1414,13 +1725,20 @@ export async function createArchivedDocument(user, payload = {}) {
   }
 }
 
-export async function archivedDocumentAttachment(user, documentIdInput, attachmentIdInput, inline = false) {
+export async function archivedDocumentAttachment(
+  user, documentIdInput, attachmentIdInput, inline = false, departmentIdInput
+) {
   const documentId = Number(documentIdInput);
   const attachmentId = Number(attachmentIdInput);
   if (!Number.isSafeInteger(documentId) || documentId <= 0
     || !Number.isSafeInteger(attachmentId) || attachmentId <= 0) return null;
+  const department = departmentFilter(departmentIdInput);
+  if (!department) return null;
   const resolved = await resolveArchiveDocuments(user, [{ sourceKey: 'archivedDocument', recordId: documentId }]);
   if (!resolved.length) return null;
+  if (department.specified && (department.id === null
+    ? resolved[0].departmentId !== null
+    : Number(resolved[0].departmentId) !== department.id)) return null;
   const [[attachment]] = await pool.execute(
     `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, file_data AS fileData
        FROM archived_document_attachments

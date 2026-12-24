@@ -83,6 +83,16 @@ export function pettyCashPaymentConfirmationLink(token) {
   return appUrl(`/petty-cash-payment-confirmation/${encodeURIComponent(token)}`);
 }
 
+export function meetingInvitationRoute(meetingId, invitationReference = '') {
+  const query = new URLSearchParams({ meeting: String(meetingId) });
+  if (invitationReference) query.set('invite', String(invitationReference));
+  return `#/admin/Internal%20Video%20%26%20Audio%20Conferencing?${query.toString()}`;
+}
+
+export function meetingInvitationLink(meetingId, invitationReference) {
+  return appUrl(`/${meetingInvitationRoute(meetingId, invitationReference)}`);
+}
+
 export function supplierPricingLink(token) {
   return appUrl(`/supplier-pricing/${encodeURIComponent(token)}`);
 }
@@ -497,6 +507,54 @@ export function buildPurchaseOrderDecisionEmail({
     html: wrapHtml(`Purchase order ${poNumber} ${String(decision).toLowerCase()}`, lines,
       { label: 'Open Procurement Processing', url: link },
       'This notification was sent to the registered sender of the purchase order.')
+  };
+}
+
+export function buildMeetingInvitationEmail({
+  recipientName, recipientEmail, title, agenda = '', organizerName,
+  scheduledStart, durationMinutes, procurementLabel = '', joinLink,
+  eventType = 'invitation'
+}) {
+  const cancelled = eventType === 'cancelled';
+  const updated = eventType === 'updated';
+  const resent = eventType === 'resent';
+  const dateLabel = scheduledStart
+    ? new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'full', timeStyle: 'short', timeZone: 'UTC'
+    }).format(new Date(scheduledStart))
+    : 'Immediate meeting';
+  const lines = [
+    `Hello ${recipientName || 'colleague'},`,
+    cancelled
+      ? `${organizerName} cancelled this meeting.`
+      : updated
+        ? `${organizerName} updated the details for this meeting.`
+        : resent
+          ? `${organizerName} resent your internal procurement meeting invitation.`
+          : `${organizerName} invited you to an internal procurement meeting.`,
+    `Meeting: ${title}`,
+    `Agenda: ${agenda || 'No agenda provided.'}`,
+    `Organizer: ${organizerName}`,
+    `Date and time (UTC): ${dateLabel}`,
+    `Expected duration: ${durationMinutes} minutes`,
+    procurementLabel ? `Related procurement reference: ${procurementLabel}` : '',
+    cancelled ? '' : 'Sign in using the existing Procurement Management System account registered to this email address, then accept or decline the invitation before joining.',
+    cancelled ? '' : 'The link is recipient-bound and is not an authentication credential. Access still requires signing in to the invited account.'
+  ].filter(Boolean);
+  return {
+    to: recipientEmail,
+    subject: cancelled
+      ? `Meeting cancelled: ${title}`
+      : updated
+        ? `Updated invitation: ${title}`
+        : 'You Are Invited to an Internal Procurement Meeting',
+    text: `${lines.join('\n\n')}${joinLink && !cancelled ? `\n\nJoin Meeting:\n${joinLink}` : ''}\n`,
+    html: wrapHtml(
+      cancelled ? 'Meeting cancelled' : updated ? 'Meeting invitation updated' : resent ? 'Meeting invitation resent' : 'Meeting invitation',
+      lines,
+      joinLink && !cancelled ? { label: 'Join Meeting', url: joinLink } : null,
+      'This invitation was sent to the registered email address of the named system user. Signing in as that user is required to respond or join.'
+    )
   };
 }
 

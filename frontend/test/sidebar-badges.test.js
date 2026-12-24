@@ -74,7 +74,13 @@ test('loading a conversation never marks messages read; each message opens expli
   assert.match(messages, /onClick=\{\(\) => onOpen\(message\)\}/);
   assert.match(messages, /openMessage[\s\S]*portalApi\.markMessageRead\(message\.id\)/);
   assert.match(messages, /setThread\(\(current\)[\s\S]*isRead: true/);
-  assert.match(messages, /const loadThread = useCallback[\s\S]*portalApi\.getThread\(\{[\s\S]*setThread\(response\);/);
+  const loadThread = messages.slice(
+    messages.indexOf('const loadThread = useCallback'),
+    messages.indexOf('useEffect(() => { loadThread();')
+  );
+  assert.match(loadThread, /portalApi\.getThread\(selectedKind === 'announcement'[\s\S]*\{ userId: selectedId \}\)/);
+  assert.match(loadThread, /setThread\(\{ \.\.\.response, messages: msgs \}\)/);
+  assert.doesNotMatch(loadThread, /markMessageRead/);
   assert.match(app, /markMessageRead: async[\s\S]*await refreshSidebarCounts\(\)/);
 });
 
