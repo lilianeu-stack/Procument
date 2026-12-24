@@ -61,6 +61,7 @@ export const SUPERVISOR_PAGES = [
   'Create Purchase Request',
   'My Request History',
   'Stock Overview',
+  'Good Received Notes',
   'Department Messages',
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
@@ -75,6 +76,7 @@ export const SUPERVISOR_NAV_PAGES = [
   'My Procurement Requests',
   'My Request History',
   'Stock Overview',
+  'Good Received Notes',
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
   PROFILE_PAGE
@@ -341,6 +343,7 @@ const PAGE_PERMISSIONS = {
   Requesters: [['read', 'DepartmentUser']],
   'Procurement Requests': [['review', 'Requisition']],
   'Stock Overview': [['read', 'Inventory']],
+  'Good Received Notes': [['review', 'GoodsReceipt']],
   'Stock In': [['read', 'Inventory']],
   'Stock Out': [['read', 'Inventory']],
   'Requests from Supervisors': [['review', 'Requisition'], ['read', 'Inventory']],

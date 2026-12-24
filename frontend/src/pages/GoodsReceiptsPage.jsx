@@ -1,14 +1,16 @@
-﻿import ViewButton from '../components/ui/ViewButton.jsx';
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { useState } from 'react';
 import { Building2, Check, Plus, X } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import SupplierGRNForm from '../components/ui/SupplierGRNForm.jsx';
+import SignatureUpload from '../components/ui/SignatureUpload.jsx';
+import DownloadButton from '../components/ui/DownloadButton.jsx';
 import {
   DocumentField, DocumentFooter, DocumentHeader, DocumentInfo, DocumentSection,
   DocumentSheet, DocumentTitle
 } from '../components/documents/DocumentTemplate.jsx';
-import { dateLabel } from '../utils/format.js';
+import { dateLabel, dateTimeLabel } from '../utils/format.js';
 
 const createButtonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black transition-colors hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
 const decisionButtonClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:cursor-not-allowed disabled:opacity-50';
@@ -31,6 +33,13 @@ function decisionLabel(order) {
   return 'Decision needed';
 }
 
+function signatureStatusLabel(status) {
+  if (status === 'Pending supervisor') return 'Pending for Reviewer signature';
+  if (status === 'Pending procurement') return 'Pending for Procurement signature';
+  if (status === 'Completed') return 'Completed';
+  return status;
+}
+
 function receivableLines(order) {
   // Only rejected deliveries are excluded. Pending and accepted lines can be
   // documented on an allowed supplier's GRN; stock is still added only when a
@@ -39,12 +48,20 @@ function receivableLines(order) {
     line.deliveryStatus !== 'Rejected' && Number(line.outstandingQuantity) > 0);
 }
 
-export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplierDecision, sentSuppliers = [] }) {
+export default function GoodsReceiptsPage({
+  user, onCreateSupplierGRN, onSupplierDecision, onSignProcurementGRN,
+  sentSuppliers = [], pendingProcurementSignatures = []
+}) {
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [grnOrder, setGrnOrder] = useState(null);
   const [decidingOrder, setDecidingOrder] = useState(null);
+  const [signatureByReceipt, setSignatureByReceipt] = useState({});
+  const [signingReceiptId, setSigningReceiptId] = useState(null);
+  const [signatureResult, setSignatureResult] = useState(null);
+  const [viewingCompletedReceipt, setViewingCompletedReceipt] = useState(false);
   const [error, setError] = useState('');
   const canCreate = ['admin', 'storekeeper', 'procurement'].includes(user?.role);
+  const canSignProcurement = ['admin', 'procurement'].includes(user?.role);
 
   function openSupplierGRN(order) {
     setSelectedSupplier(null);
@@ -65,6 +82,33 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
       setError(exception.message);
     } finally {
       setDecidingOrder(null);
+    }
+  }
+
+  async function signProcurement(receipt) {
+    const signature = signatureByReceipt[receipt.id];
+    if (!signature) {
+      setError('Upload the Received by signature before completing the Good Received Note.');
+      return;
+    }
+    setSigningReceiptId(receipt.id);
+    setError('');
+    setSignatureResult(null);
+    try {
+      const result = await onSignProcurementGRN(receipt.id, signature);
+      setSignatureByReceipt((current) => ({ ...current, [receipt.id]: null }));
+      setSignatureResult({
+        ...receipt,
+        ...result,
+        receivedSignature: signature,
+        receivedByName: user?.name || 'Procurement',
+        procurementSignature: signature,
+        procurementSignedBy: user?.name || 'Procurement'
+      });
+    } catch (exception) {
+      setError(exception.message || 'Could not complete the Good Received Note.');
+    } finally {
+      setSigningReceiptId(null);
     }
   }
 
@@ -155,6 +199,160 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
       </EmptyState>}
     </PageCard>
 
+    {canSignProcurement && <PageCard
+      title="Good Received Notes awaiting Procurement signature"
+      description="Upload the Received by signature after the Reviewer has signed. Completed notes are emailed to the supplier with a PDF copy."
+    >
+      {signatureResult && <div role="status" className="m-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-brand bg-hover px-4 py-3 text-xs">
+        <div>
+          <p className="font-bold">{signatureResult.message}</p>
+          {signatureResult.emailDelivery?.ok
+            ? <p className="mt-1">Signed PDF emailed to {signatureResult.emailRecipient || 'the supplier'}.</p>
+            : signatureResult.emailDelivery
+              ? <p className="mt-1">Email was not delivered: {signatureResult.emailDelivery.error?.message || signatureResult.emailDelivery.reason || 'unknown email error'}</p>
+              : null}
+        </div>
+        <ViewButton onClick={() => setViewingCompletedReceipt(true)}
+          aria-label={`View completed Good Received Note ${signatureResult.reference}`} />
+      </div>}
+      {pendingProcurementSignatures.length ? <div className="space-y-4 p-4">
+        {pendingProcurementSignatures.map((receipt) => <div key={receipt.id} className="space-y-4">
+          <article className="official-document business-document">
+            <DocumentHeader meta={[receipt.reference, receipt.receivingDepartment, 'Goods receipt']} />
+            <DocumentTitle>GOOD RECEIVED NOTE</DocumentTitle>
+            <DocumentInfo>
+              <DocumentField label="GRN reference" value={receipt.reference} />
+              <DocumentField label="Status" value={signatureStatusLabel(receipt.signatureWorkflowStatus)} />
+              <DocumentField label="Purchase order" value={receipt.purchaseOrder || '—'} />
+              <DocumentField label="Supplier" value={receipt.supplier || receipt.suppliedBy || 'Supplier not recorded'} wide />
+              <DocumentField label="Receiving Department" value={receipt.receivingDepartment || 'Department not recorded'} />
+              <DocumentField label="GRN date" value={receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'} />
+            </DocumentInfo>
+            <div className="overflow-x-auto">
+              <table className="official-table">
+                <colgroup>
+                  <col style={{ width: '34%' }} />
+                  <col style={{ width: '14%' }} />
+                  <col style={{ width: '16%' }} />
+                  <col style={{ width: '36%' }} />
+                </colgroup>
+                <thead><tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
+                  <th key={heading}>{heading}</th>)}</tr></thead>
+                <tbody>
+                  {receipt.items.map((item, index) => <tr key={`${receipt.id}-${index}`}>
+                    <td className="official-strong">{item.itemName}</td>
+                    <td>{item.quantity}</td>
+                    <td>{item.unit || 'unit'}</td>
+                    <td>{item.comment || '—'}</td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </div>
+            <DocumentSection title="Verified by signature">
+              {receipt.verifiedSignature
+                ? <div>
+                  <p className="official-label">{receipt.verifiedByName || 'Reviewer'}</p>
+                  <img src={receipt.verifiedSignature} alt="Reviewer signature" className="max-h-16 max-w-full object-contain" />
+                </div>
+                : <p className="official-value">Reviewer signature is not recorded.</p>}
+            </DocumentSection>
+            <DocumentSection title="Received by signature">
+              <SignatureUpload label="Upload signature image" value={signatureByReceipt[receipt.id] || null}
+                onChange={(value) => setSignatureByReceipt((current) => ({ ...current, [receipt.id]: value }))}
+                disabled={signingReceiptId === receipt.id} />
+            </DocumentSection>
+          </article>
+          <div className="mx-auto flex max-w-[210mm] justify-end border-t border-subtle pt-4">
+            <button type="button" onClick={() => void signProcurement(receipt)}
+              disabled={!signatureByReceipt[receipt.id] || signingReceiptId === receipt.id} className={createButtonClass}>
+              <Check size={14} aria-hidden="true" />
+              {signingReceiptId === receipt.id ? 'Completing…' : 'Sign as Received by and complete'}
+            </button>
+          </div>
+        </div>)}
+      </div> : <EmptyState>
+        <div className="px-6 py-8 text-center">
+          <h3 className="text-sm font-bold text-black">No Good Received Notes awaiting your signature</h3>
+          <p className="mt-1 text-xs text-black">Notes appear here after the Reviewer signs them.</p>
+        </div>
+      </EmptyState>}
+    </PageCard>}
+
+    {viewingCompletedReceipt && signatureResult && <Modal
+      title={`Good Received Note · ${signatureResult.reference}`}
+      size="xl"
+      onClose={() => setViewingCompletedReceipt(false)}
+    >
+      <DocumentSheet label={`Completed Good Received Note ${signatureResult.reference}`}>
+        <DocumentHeader meta={[signatureResult.reference, signatureResult.receivingDepartment, 'Goods receipt']} />
+        <DocumentTitle>GOOD RECEIVED NOTE</DocumentTitle>
+        <DocumentInfo>
+          <DocumentField label="GRN reference" value={signatureResult.reference} />
+          <DocumentField label="Status" value="Completed" />
+          <DocumentField label="Purchase order" value={signatureResult.purchaseOrder || '—'} />
+          <DocumentField label="Supplier" value={signatureResult.supplier || signatureResult.suppliedBy || 'Supplier not recorded'} wide />
+          <DocumentField label="Receiving Department" value={signatureResult.receivingDepartment || 'Department not recorded'} />
+          <DocumentField label="GRN date" value={signatureResult.grnDate ? dateLabel(signatureResult.grnDate) : 'Date not recorded'} />
+        </DocumentInfo>
+        <div className="overflow-x-auto">
+          <table className="official-table">
+            <colgroup>
+              <col style={{ width: '34%' }} />
+              <col style={{ width: '14%' }} />
+              <col style={{ width: '16%' }} />
+              <col style={{ width: '36%' }} />
+            </colgroup>
+            <thead><tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
+              <th key={heading}>{heading}</th>)}</tr></thead>
+            <tbody>
+              {signatureResult.items.map((item, index) => <tr key={`${signatureResult.id}-${index}`}>
+                <td className="official-strong">{item.itemName}</td>
+                <td>{item.quantity}</td>
+                <td>{item.unit || 'unit'}</td>
+                <td>{item.comment || '—'}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+        <DocumentSection title="Signatures">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <p className="official-label">Verified by · {signatureResult.verifiedByName || 'Reviewer'}</p>
+              {signatureResult.verifiedSignature && <img src={signatureResult.verifiedSignature}
+                alt="Reviewer signature" className="mt-2 max-h-20 max-w-full object-contain" />}
+              <p className="official-subtext">
+                Signed {signatureResult.supervisorSignedAt ? dateTimeLabel(signatureResult.supervisorSignedAt) : 'date not recorded'}
+              </p>
+            </div>
+            <div>
+              <p className="official-label">Received by · {signatureResult.receivedByName}</p>
+              {signatureResult.receivedSignature && <img src={signatureResult.receivedSignature}
+                alt="Procurement signature" className="mt-2 max-h-20 max-w-full object-contain" />}
+              <p className="official-subtext">
+                Signed {signatureResult.procurementSignedAt ? dateTimeLabel(signatureResult.procurementSignedAt) : 'date not recorded'}
+              </p>
+            </div>
+          </div>
+        </DocumentSection>
+        <DocumentSection title="Supplier delivery">
+          <p className="official-value">
+            {signatureResult.emailDelivery?.ok
+              ? `Signed PDF emailed to ${signatureResult.emailRecipient || 'the supplier'}.`
+              : `Email was not delivered: ${signatureResult.emailDelivery?.error?.message || signatureResult.emailDelivery?.reason || 'unknown email error'}`}
+          </p>
+        </DocumentSection>
+        <DocumentFooter reference={signatureResult.reference}
+          note={signatureResult.emailDelivery?.ok ? 'Completed and sent to supplier' : 'Completed; supplier email was not delivered'} />
+      </DocumentSheet>
+      <div className="flex justify-end gap-2 border-t border-subtle pt-4">
+        <DownloadButton type="goodsReceipt" id={signatureResult.id} />
+        <button type="button" onClick={() => setViewingCompletedReceipt(false)}
+          className="rounded-lg border border-brand px-4 py-2 text-xs font-bold transition-colors hover:bg-accent-tint">
+          Close
+        </button>
+      </div>
+    </Modal>}
+
     <ErrorMessage>{error}</ErrorMessage>
 
     {selectedSupplier && <Modal
@@ -182,7 +380,6 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
             <DocumentField label="Receiving department" value={order.departmentName || 'Not recorded'} />
             <DocumentField label="Expected delivery" value={order.deliveryDate ? dateLabel(order.deliveryDate) : 'â€”'} />
             <DocumentField label="Decision" value={order.grnDecision || 'Decision needed'} />
-            <DocumentField label="Decision reason" value={order.decisionReason || 'â€”'} />
           </DocumentInfo>
 
           {canCreate && <div className="no-print mb-3 flex flex-wrap items-center justify-end gap-2">
@@ -220,7 +417,7 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
           <div className="overflow-x-auto">
             <table className="official-table">
               <thead>
-                <tr>{['Item', 'Quantity', 'Unit', 'Delivery status', 'Outstanding'].map((heading) =>
+                <tr>{['Item', 'Quantity', 'Unit'].map((heading) =>
                   <th key={heading}>{heading}</th>)}</tr>
               </thead>
               <tbody>
@@ -228,12 +425,55 @@ export default function GoodsReceiptsPage({ user, onCreateSupplierGRN, onSupplie
                   <td className="font-bold">{line.itemName}</td>
                   <td>{line.quantity}</td>
                   <td>{line.unit}</td>
-                  <td>{line.deliveryStatus}</td>
-                  <td>{line.deliveryStatus === 'Accepted' ? line.outstandingQuantity : 'â€”'}</td>
                 </tr>)}
               </tbody>
             </table>
           </div>
+
+          {(order.goodsReceipts || []).map((receipt) => <DocumentSection key={receipt.id}
+            title={`Good Received Note ${receipt.reference}`}>
+            <DocumentInfo>
+              <DocumentField label="Status" value={signatureStatusLabel(receipt.signatureWorkflowStatus)} />
+              <DocumentField label="GRN date" value={receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'} />
+            </DocumentInfo>
+            <div className="overflow-x-auto">
+              <table className="official-table">
+                <thead><tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
+                  <th key={heading}>{heading}</th>)}</tr></thead>
+                <tbody>
+                  {receipt.items.map((item, index) => <tr key={`${receipt.id}-${index}`}>
+                    <td className="official-strong">{item.itemName}</td>
+                    <td>{item.quantity}</td>
+                    <td>{item.unit || 'unit'}</td>
+                    <td>{item.comment || '—'}</td>
+                  </tr>)}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <div>
+                <p className="official-label">Verified by · {receipt.verifiedByName || 'Reviewer'}</p>
+                {receipt.verifiedSignature
+                  ? <img src={receipt.verifiedSignature} alt="Reviewer signature" className="mt-2 max-h-20 max-w-full object-contain" />
+                  : <p className="official-value">Pending Reviewer signature</p>}
+                <p className="official-subtext">
+                  Signed {receipt.reviewerSignedAt ? dateTimeLabel(receipt.reviewerSignedAt) : 'date not recorded'}
+                </p>
+              </div>
+              <div>
+                <p className="official-label">Received by · {receipt.receivedByName || 'Procurement'}</p>
+                {receipt.receivedSignature
+                  ? <img src={receipt.receivedSignature} alt="Procurement signature" className="mt-2 max-h-20 max-w-full object-contain" />
+                  : <p className="official-value">Pending Procurement signature</p>}
+                <p className="official-subtext">
+                  Signed {receipt.procurementSignedAt ? dateTimeLabel(receipt.procurementSignedAt) : 'date not recorded'}
+                </p>
+              </div>
+            </div>
+            {receipt.signatureWorkflowStatus === 'Completed' && <div className="no-print mt-4 flex justify-end">
+              <DownloadButton type="goodsReceipt" id={receipt.id} />
+            </div>}
+          </DocumentSection>)}
         </DocumentSection>)}
 
         <DocumentFooter reference={selectedSupplier.supplierName} note="Sent suppliers and goods receipt readiness" />

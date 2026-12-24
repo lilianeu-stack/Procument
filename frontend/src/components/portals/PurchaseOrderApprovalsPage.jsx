@@ -4,6 +4,7 @@ import StatusBadge from '../ui/StatusBadge.jsx';
 import SignatureUpload from '../ui/SignatureUpload.jsx';
 import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import PurchaseOrderDocument from '../documents/PurchaseOrderDocument.jsx';
+import ViewButton from '../ui/ViewButton.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { useSavedSignature } from '../../utils/savedSignature.js';
 import { EmptyState, ErrorState, KeyValue, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
@@ -170,9 +171,9 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
               <td className="px-3 py-3 whitespace-nowrap">{dateTimeLabel(item.sentAt)}</td>
               <td className="px-3 py-3 whitespace-nowrap">{item.deliveryDate ? dateLabel(item.deliveryDate) : '—'}</td>
               <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
-              <td className="px-3 py-3"><button type="button" onClick={() => openApproval(item.id)} className="text-xs font-bold text-black underline">
+              <td className="px-3 py-3"><ViewButton onClick={() => openApproval(item.id)}>
                 {item.status === 'Pending' ? 'Review' : 'View'}
-              </button></td>
+              </ViewButton></td>
             </tr>)}</tbody>
           </table></TableScroll>}
     </div>

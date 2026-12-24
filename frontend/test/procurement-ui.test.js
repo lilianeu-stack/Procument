@@ -97,7 +97,7 @@ test('Purchase orders lists every order in one table with status tabs instead of
 
   assert.match(purchaseOrders, /const pending = \(order\) => \(order\.status === 'Pending approval' \? 0 : 1\);/);
   assert.match(purchaseOrders, /supplierId: Number\(selectedRfq\.__supplierId\)/);
-  assert.match(purchaseOrders, /import\s*\{[^}]*\bPlus\b[^}]*\}\s*from 'lucide-react'/);
+  assert.doesNotMatch(purchaseOrders, /<Plus size=\{15\} \/>Create PO/);
 });
 
 
@@ -116,9 +116,8 @@ test('official purchase order follows the supplied template and requires image s
   assert.match(documentSource, /failure to make the full delivery/);
   assert.match(documentSource, /Sincerely Yours,/);
   assert.match(documentSource, /SignatureLine/);
-  assert.match(documentSource, /order\.preparedSignature/);
-  // Approved by only appears once the approver has signed the order.
-  assert.match(documentSource, /\{order\.approvedSignature\s*\? <SignatureLine label="Approved By:" name=\{order\.approvedBy\}/);
+  assert.match(documentSource, /: <SignatureLine label="Prepared By:" name=\{order\.preparedBy\} signature=\{order\.preparedSignature\} \/>/);
+  assert.match(documentSource, /approvedSignature\s*\? <SignatureLine label="Approved By:" name=\{order\.approvedBy\}/);
   assert.doesNotMatch(purchaseOrders, /SignatureUpload|Official signatures|Approval request ·|Revoke link/);
   assert.doesNotMatch(purchaseOrders, /<Pencil size=\{1[24]\} \/>Edit|'Type', 'Items'/);
   assert.match(purchaseOrders, /signature saved on your Profile page/);
@@ -186,6 +185,21 @@ test('optional PO supporting documents can be reviewed, removed and emailed to t
   assert.match(emailRoute, /content: attachment\.fileData/);
 });
 
+test('individual user permissions can be added, removed and refreshed into the account', () => {
+  const usersPage = source('../src/pages/AdminPages.jsx');
+  const pageContent = source('../src/pages/PageContent.jsx');
+  const app = source('../src/App.jsx');
+  const adminRoutes = source('../../backend/src/routes/admin.js');
+
+  assert.match(usersPage, /Manage direct permissions/);
+  assert.match(usersPage, /Save direct permissions/);
+  assert.match(usersPage, /await onSave\(person\.id, selectedSlugs\)/);
+  assert.match(pageContent, /onUpdateUserPermissions=\{actions\.onUpdateUserPermissions\}/);
+  assert.match(app, /api\('\/admin\/rbac\/users\/permissions'\)/);
+  assert.match(app, /mutate\(`\/admin\/rbac\/users\/\$\{id\}\/permissions`/);
+  assert.match(adminRoutes, /router\.get\('\/rbac\/users\/permissions', allowPermission\('manage', 'Users'\)/);
+});
+
 test('purchase order supplier action emails the saved signed PO directly', () => {
   const app = source('../src/App.jsx');
   const pageContent = source('../src/pages/PageContent.jsx');
@@ -197,8 +211,8 @@ test('purchase order supplier action emails the saved signed PO directly', () =>
   assert.ok(purchaseOrders.includes('async function sendOfficialPurchaseOrder(order, payload = {})'));
   assert.ok(purchaseOrders.includes('await sendPurchaseOrderToSupplier(id, payload)'));
   assert.ok(purchaseOrders.includes('async function emailPurchaseOrder(order)'));
-  assert.ok(purchaseOrders.includes('onClick={() => { void emailPurchaseOrder(order); }}'));
-  assert.ok(purchaseOrders.includes('onClick={() => { void emailPurchaseOrder(detail); }}'));
+  assert.ok(!purchaseOrders.includes('Send to Supplier'));
+  assert.ok(!purchaseOrders.includes('<Plus size={15} />Create PO'));
   assert.ok(purchaseOrders.includes('Save & Send PO'));
 
   // Link generation remains available for Procurement, while the direct PO
@@ -300,7 +314,7 @@ test('RFQ form has only start/deadline dates and a searchable multi-supplier dro
   assert.match(rfqs, /View responses \(\$\{rfq\.responses\.length\}\)/);
   assert.match(rfqs, /Send to Committee/);
   assert.match(rfqs, /View Commit Results/);
-  assert.match(rfqs, /bg-accent-tint px-3 py-2 text-xs font-bold text-black/);
+  assert.match(rfqs, /<ViewButton onClick=\{viewCommitteeResults\}[\s\S]*?View Commit Results<\/ViewButton>/);
   assert.match(rfqs, /disabled=\{!selectedRfq \|\| committeeBusy\}/);
   assert.match(rfqs, /function viewCommitteeResults\(\)[\s\S]*?viewQuotes\(selectedRfq\)/);
   assert.match(rfqs, /onSendToCommittee\(payload\)/);
@@ -387,11 +401,26 @@ test('RFQ document contains the request and all supplier response details in one
 
 test('Committee RFQ workspace shows pending decisions and opens full quotation details', () => {
   const rfqs = source('../src/pages/RfqsPage.jsx');
+  const committeeReviews = source('../../backend/src/routes/committee-review.js');
   assert.match(rfqs, /const committeeOnly = assignedRoles\.includes\('committee'\)/);
   assert.match(rfqs, /committeeOnly && <div className="mb-6">[\s\S]*<CommitteeReviewsPanel/);
   assert.match(rfqs, /\{!committeeOnly && <>[\s\S]*<ReportToolbar/);
   assert.match(rfqs, /reviews\.filter\(\(review\) => !review\.decisionSubmitted\)/);
   assert.match(rfqs, /onClick=\{\(\) => \{ setSelectedReviewId\(review\.id\); setError\(''\); \}\}/);
+  assert.match(rfqs, /decisionSubmitted: true, responded: true/);
+  assert.match(rfqs, /setSelectedReviewId\(null\)/);
+  assert.match(rfqs, /title="Committee Quotations"/);
+  assert.match(rfqs, /<select value=\{reviewFilter\} onChange=\{\(event\) => setReviewFilter\(event\.target\.value\)\}/);
+  assert.match(rfqs, /aria-label="Filter committee quotations"/);
+  assert.match(rfqs, /<option value="pending">Pending \(\{pendingReviews\.length\}\)<\/option>/);
+  assert.match(rfqs, /<option value="submitted">Submitted \(\{submittedReviews\.length\}\)<\/option>/);
+  assert.match(rfqs, />Submitted<\/span>/);
+  assert.match(rfqs, /aria-label="Search committee reviews by title"/);
+  assert.match(rfqs, /filteredPendingReviews = pendingReviews\.filter\(matchesTitle\)/);
+  assert.match(rfqs, /filteredSubmittedReviews = submittedReviews\.filter\(matchesTitle\)/);
+  assert.match(rfqs, /onClick=\{\(\) => \{ setSelectedReviewId\(review\.id\); setError\(''\); \}\}[\s\S]*View/);
+  assert.match(rfqs, /review\.overallDecision\?\.reason/);
+  assert.match(committeeReviews, /decisionSubmitted: Boolean\(review\.submittedAt \|\| review\.status === 'Submitted'\)/);
   for (const detail of [
     'Requested items', 'Supplier quotations', 'Quoted item', 'Unit price', 'Line total',
     'Procurement recommendation', 'Submit decision'

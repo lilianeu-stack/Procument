@@ -153,7 +153,7 @@ export function buildGoodReceivedNoteEmail({
   );
   const body = [
     `Dear ${supplierName || 'Supplier'},`,
-    `Please find good received note ${reference} for purchase order ${purchaseOrderReference} attached.`,
+    `Please find good received note ${reference} for purchase order ${purchaseOrderReference || '—'} attached.`,
     ...(itemLines.length ? ['Received items:', ...itemLines] : []),
     message ? `Message from Procurement: ${message}` : '',
     'The attached document is the authoritative record of the goods received. Please keep it for your records.'

@@ -75,6 +75,20 @@ export async function migrateRbac(database = pool) {
         "INSERT INTO schema_migrations (name) VALUES ('rbac-default-role-permissions-v1')"
       );
     }
+    const [[supervisorGoodsReceiptPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-supervisor-goods-receipts-v1'"
+    );
+    if (!supervisorGoodsReceiptPermissionSeed) {
+      await connection.execute(
+        `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+         SELECT r.id, p.id FROM roles r
+         JOIN permissions p ON p.action_slug = 'review_goods_receipts'
+         WHERE r.slug = 'supervisor'`
+      );
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-supervisor-goods-receipts-v1')"
+      );
+    }
     const [[requesterRequisitionPermissionSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-requester-own-requisitions-v2'"
     );

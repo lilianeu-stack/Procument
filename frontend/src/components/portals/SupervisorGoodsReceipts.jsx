@@ -2,9 +2,19 @@ import { useEffect, useState } from 'react';
 import { Check, ClipboardList, RotateCw } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../ui/PageCard.jsx';
 import SignatureUpload from '../ui/SignatureUpload.jsx';
+import {
+  DocumentField, DocumentHeader, DocumentInfo, DocumentSection, DocumentTitle
+} from '../documents/DocumentTemplate.jsx';
 import { dateLabel } from '../../utils/format.js';
 
 const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black transition-colors hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
+
+function signatureStatusLabel(status) {
+  if (status === 'Pending supervisor') return 'Pending for Reviewer signature';
+  if (status === 'Pending procurement') return 'Pending for Procurement signature';
+  if (status === 'Completed') return 'Completed';
+  return status;
+}
 
 export default function SupervisorGoodsReceipts({ portalApi }) {
   const [receipts, setReceipts] = useState([]);
@@ -59,62 +69,73 @@ export default function SupervisorGoodsReceipts({ portalApi }) {
       : receipts.length ? <div className="space-y-4">
         {receipts.map((receipt) => {
           const awaitingSignature = receipt.signatureWorkflowStatus === 'Pending supervisor';
-          return <article key={receipt.id} className="rounded-xl border border-brand bg-white p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-extrabold text-black">{receipt.reference}</h2>
-                <p className="mt-1 text-xs text-black">
-                  PO {receipt.purchaseOrder || '—'} · {receipt.supplier || receipt.suppliedBy || 'Supplier not recorded'}
-                </p>
-                <p className="mt-1 text-[11px] text-black">
-                  {receipt.receivingDepartment || 'Department not recorded'} · {receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'}
-                </p>
+          return <div key={receipt.id} className="space-y-4">
+            <article className="official-document business-document">
+              <DocumentHeader meta={[receipt.reference, receipt.receivingDepartment, 'Goods receipt']} />
+              <DocumentTitle>GOOD RECEIVED NOTE</DocumentTitle>
+
+              <DocumentInfo>
+                <DocumentField label="GRN reference" value={receipt.reference} />
+                <DocumentField label="Status" value={signatureStatusLabel(receipt.signatureWorkflowStatus)} />
+                <DocumentField label="Purchase order" value={receipt.purchaseOrder || '—'} />
+                <DocumentField label="Supplier" value={receipt.supplier || receipt.suppliedBy || 'Supplier not recorded'} wide />
+                <DocumentField label="Receiving Department" value={receipt.receivingDepartment || 'Department not recorded'} />
+                <DocumentField label="GRN date" value={receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'} />
+              </DocumentInfo>
+
+              <div className="overflow-x-auto">
+                <table className="official-table">
+                  <colgroup>
+                    <col style={{ width: '34%' }} />
+                    <col style={{ width: '14%' }} />
+                    <col style={{ width: '16%' }} />
+                    <col style={{ width: '36%' }} />
+                  </colgroup>
+                  <thead>
+                    <tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
+                      <th key={heading}>{heading}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {receipt.items.map((item, index) => <tr key={`${receipt.id}-${index}`}>
+                      <td className="official-strong">{item.itemName}</td>
+                      <td>{item.quantity}</td>
+                      <td>{item.unit || 'unit'}</td>
+                      <td>{item.comment || '—'}</td>
+                    </tr>)}
+                  </tbody>
+                </table>
               </div>
-              <span className="rounded-full border border-brand bg-white px-3 py-1 text-[10px] font-bold text-black">
-                {receipt.signatureWorkflowStatus}
-              </span>
-            </div>
 
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[420px] text-left text-xs">
-                <thead className="border-b border-subtle text-[10px] uppercase tracking-wide text-black">
-                  <tr>{['Item', 'Quantity', 'Receiving remarks'].map((heading) =>
-                    <th key={heading} className="px-2 py-2 font-extrabold">{heading}</th>)}</tr>
-                </thead>
-                <tbody className="divide-y divide-subtle">
-                  {receipt.items.map((item, index) => <tr key={`${receipt.id}-${index}`}>
-                    <td className="px-2 py-2 font-semibold text-black">{item.itemName}</td>
-                    <td className="px-2 py-2 text-black">{item.quantity}</td>
-                    <td className="px-2 py-2 text-black">{item.comment || '—'}</td>
-                  </tr>)}
-                </tbody>
-              </table>
-            </div>
+              {receipt.receivedSignature || receipt.verifiedSignature ? <DocumentSection title="Recorded signatures">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {receipt.receivedSignature && <div>
+                    <h3 className="official-label">Received by · {receipt.receivedByName || 'Name not recorded'}</h3>
+                    <img src={receipt.receivedSignature} alt="Received by signature" className="max-h-16 max-w-full object-contain" />
+                  </div>}
+                  {receipt.verifiedSignature && <div>
+                    <h3 className="official-label">Verified by · {receipt.verifiedByName || 'Name not recorded'}</h3>
+                    <img src={receipt.verifiedSignature} alt="Verified by signature" className="max-h-16 max-w-full object-contain" />
+                  </div>}
+                </div>
+              </DocumentSection> : null}
 
-            {receipt.receivedSignature || receipt.verifiedSignature ? <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              {receipt.receivedSignature && <div>
-                <h3 className="mb-1 text-[10px] font-bold text-black">Received by · {receipt.receivedByName || 'Name not recorded'}</h3>
-                <img src={receipt.receivedSignature} alt="Received by signature" className="max-h-16 max-w-full object-contain" />
-              </div>}
-              {receipt.verifiedSignature && <div>
-                <h3 className="mb-1 text-[10px] font-bold text-black">Verified by · {receipt.verifiedByName || 'Name not recorded'}</h3>
-                <img src={receipt.verifiedSignature} alt="Verified by signature" className="max-h-16 max-w-full object-contain" />
-              </div>}
-            </div> : null}
+              {awaitingSignature && <DocumentSection title="Verified by signature">
+                <SignatureUpload label="Upload signature image" value={signatures[receipt.id] || null}
+                  onChange={(value) => setSignatures((current) => ({ ...current, [receipt.id]: value }))}
+                  disabled={busyId === receipt.id} />
+              </DocumentSection>}
+            </article>
 
-            {awaitingSignature ? <div className="mt-4 space-y-3 border-t border-subtle pt-4">
-              <SignatureUpload label="Supervisor signature" value={signatures[receipt.id] || null}
-                onChange={(value) => setSignatures((current) => ({ ...current, [receipt.id]: value }))}
-                disabled={busyId === receipt.id} />
+            {awaitingSignature ? <div className="mx-auto flex max-w-[210mm] justify-end border-t border-subtle pt-4">
               <button type="button" onClick={() => void returnReceipt(receipt)}
                 disabled={!signatures[receipt.id] || busyId === receipt.id} className={buttonClass}>
                 <Check size={14} aria-hidden="true" />
-                {busyId === receipt.id ? 'Returning…' : 'Sign and return to Procurement'}
+                {busyId === receipt.id ? 'Returning…' : 'Sign as Verified by and return to Procurement'}
               </button>
             </div> : receipt.signatureWorkflowStatus === 'Pending procurement'
-              ? <p className="mt-4 text-xs font-semibold text-black">Your signature was returned. Procurement will add its signature next.</p>
-              : <p className="mt-4 text-xs font-semibold text-black">This note has been signed by both your department and Procurement.</p>}
-          </article>;
+              ? <p className="mx-auto max-w-[210mm] text-xs font-semibold text-black">Your Verified by signature was returned. Procurement will add the Received by signature next.</p>
+              : <p className="mx-auto max-w-[210mm] text-xs font-semibold text-black">The Received by and Verified by signatures are complete.</p>}
+          </div>;
         })}
       </div> : <EmptyState>
         <div className="flex min-h-[220px] flex-col items-center justify-center px-6 py-10 text-center">

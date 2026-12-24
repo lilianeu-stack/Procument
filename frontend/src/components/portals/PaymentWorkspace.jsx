@@ -1,6 +1,6 @@
 import ViewButton from '../ui/ViewButton.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Copy, Download, Eye, MessageSquare, Plus, Printer, RefreshCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Copy, Download, MessageSquare, Plus, Printer, RefreshCw, X } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import DownloadButton from '../ui/DownloadButton.jsx';
@@ -101,9 +101,7 @@ function FileLink({ file, onView, onDownload, busy = false }) {
       </span>}
     </span>
     <span className="flex gap-3">
-      <button type="button" disabled={busy} onClick={() => onView(file)} className="inline-flex items-center gap-1 text-xs font-bold text-black hover:underline disabled:opacity-50">
-        <Eye size={14} /> Preview
-      </button>
+      <ViewButton disabled={busy} onClick={() => onView(file)}>Preview</ViewButton>
       <button type="button" disabled={busy} onClick={() => onDownload(file)} className="inline-flex items-center gap-1 text-xs font-bold text-black hover:underline disabled:opacity-50">
       <Download size={14} /> Download
       </button>
@@ -954,11 +952,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       </div>;
     }
     return <>
-    <Panel title={queueTitle} action={portal === 'finance' && <button type="button"
+    <Panel title={queueTitle} action={portal === 'finance' && <ViewButton
       disabled={loadingFinanceEmergencyPayments} onClick={toggleFinanceEmergencyPayments}
-      className={secondaryButtonClass()}>
-      <Eye size={14} />{loadingFinanceEmergencyPayments ? 'Loading…' : 'View approved emergency payments'}
-    </button>}>
+    >
+      {loadingFinanceEmergencyPayments ? 'Loading…' : 'View approved emergency payments'}
+    </ViewButton>}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="no-print flex flex-wrap items-center gap-3">
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reference, Department or recipient" className="field max-w-md bg-white" />

@@ -44,6 +44,7 @@ const ROLE_NAVIGATION = {
       ['My Procurement Requests', ClipboardList, 'My Requests'],
       ['My Request History', History],
       ['Stock Overview', Boxes],
+      ['Good Received Notes', ClipboardCheck],
       ['Notifications', Bell],
       [DOCUMENT_ARCHIVE_PAGE, Archive],
       [PROFILE_PAGE, UserRound]

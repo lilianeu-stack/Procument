@@ -24,6 +24,9 @@ const reportPermissions = [
   { action: 'review', subject: 'Requisition', scope: 'all' }
 ];
 const testUser = (role) => ({ role, permissions: reportPermissions });
+const pdfText = (pdf) => [...pdf.toString('latin1').matchAll(/<([0-9a-f]{2,})>/gi)]
+  .map((match) => Buffer.from(match[1], 'hex').toString('latin1'))
+  .join('');
 
 test('report definitions exclude credentials, tokens, file payloads and raw audit details', () => {
   for (const sensitive of [
@@ -211,4 +214,48 @@ test('RFQ quotation PDFs display the supplier quote and every itemized price', a
     '14-inch business laptop', 'Includes 2-year warranty']) {
     assert.equal(pdfText.includes(text), false, `RFQ quotation PDF must omit ${text}`);
   }
+});
+
+test('purchase order PDFs use the official supplier form and only show the relevant signature', async () => {
+  const recordFor = (status) => ({
+    type: 'purchaseOrder',
+    label: 'Purchase Order',
+    reference: 'PO-TEST-1',
+    row: {
+      status,
+      createdAt: '2026-12-20',
+      approvedAt: status === 'Approved' ? '2026-12-24' : null,
+      supplier: 'Example Supplier',
+      supplierContact: 'Jordan Example · +250700000000',
+      supplierAddress: 'Kigali, Rwanda',
+      type: 'Standard',
+      deliveryDate: '2026-12-31',
+      subtotal: 1000,
+      total: 1000,
+      preparedBy: 'Procurement',
+      preparedSignature: 'invalid-test-signature',
+      approvedBy: 'Approver',
+      approvedSignature: status === 'Approved' ? 'invalid-test-signature' : null
+    },
+    meta: [{ label: 'Reference', value: 'PO-TEST-1' }],
+    items: [{
+      Item: 'Desk lamp', Description: 'LED desk lamp',
+      Quantity: 2, Unit: 'each', 'Line total': 1000
+    }],
+    activity: [{ Action: 'created', Actor: 'Procurement' }]
+  });
+
+  const approvedPdf = await renderRecordPdf(recordFor('Approved'));
+  const approvedText = pdfText(approvedPdf);
+  assert.ok(approvedText.includes('PURCHASE ORDER'));
+  assert.ok(approvedText.includes('Gentlemen:'));
+  assert.ok(approvedText.includes('Desk lamp'));
+  assert.ok(approvedText.includes('Approved By:'));
+  assert.equal(approvedText.includes('Prepared By:'), false);
+  assert.equal(approvedText.includes('Activity and approval history'), false);
+
+  const pendingPdf = await renderRecordPdf(recordFor('Pending approval'));
+  const pendingText = pdfText(pendingPdf);
+  assert.ok(pendingText.includes('Prepared By:'));
+  assert.equal(pendingText.includes('Approved By:'), false);
 });

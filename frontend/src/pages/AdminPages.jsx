@@ -1,7 +1,7 @@
 import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown, Eye,
+  AlertTriangle, Ban, Building2, Check, CheckCircle2, ChevronDown,
   FileSpreadsheet, KeyRound, LoaderCircle, MoreHorizontal, Pencil, Plus, RefreshCw,
   Search, Trash2, Upload, Users, X
 } from 'lucide-react';
@@ -639,6 +639,72 @@ function PermissionGroups({
   </div>;
 }
 
+function UserPermissionsDialog({ person, onLoadPermissions, onSave, onClose }) {
+  const [permissions, setPermissions] = useState([]);
+  const [selectedSlugs, setSelectedSlugs] = useState(person.permissionSlugs || []);
+  const [search, setSearch] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const permissionLoader = useRef(onLoadPermissions);
+  permissionLoader.current = onLoadPermissions;
+
+  useEffect(() => {
+    let active = true;
+    permissionLoader.current()
+      .then((result) => {
+        if (active) setPermissions(result.permissions || []);
+      })
+      .catch((exception) => {
+        if (active) setError(exception.message || 'Unable to load available permissions.');
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await onSave(person.id, selectedSlugs);
+      onClose();
+    } catch (exception) {
+      setError(exception.message || 'Unable to update this user’s permissions.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title={`Direct permissions · ${person.name}`} size="xl" onClose={onClose}>
+    <form onSubmit={save} className="space-y-4">
+      <p className="text-xs leading-5 text-black">
+        These permissions are assigned directly to this account and add to role permissions. Uncheck and save to remove a direct grant. Role-based grants must be changed from Roles &amp; Permissions.
+      </p>
+      <label className="relative block w-full max-w-md">
+        <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-black" />
+        <input value={search} onChange={(event) => setSearch(event.target.value)}
+          className="field pl-9" placeholder="Search permissions…" aria-label="Search permissions" />
+      </label>
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
+      {loading ? <p role="status" className="py-6 text-center text-xs text-black">Loading permissions…</p>
+        : <PermissionGroups permissions={permissions} selectedSlugs={selectedSlugs}
+          search={search}
+          onToggle={(slug) => setSelectedSlugs((current) => current.includes(slug)
+            ? current.filter((value) => value !== slug)
+            : [...current, slug])} />}
+      <div className="flex flex-wrap justify-end gap-2 border-t border-subtle pt-4">
+        <button type="button" disabled={busy} onClick={onClose}
+          className="rounded-lg border border-brand px-4 py-2 text-xs font-bold disabled:opacity-60">Cancel</button>
+        <button type="submit" disabled={loading || busy}
+          className="rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black disabled:opacity-60">
+          {busy ? 'Saving…' : 'Save direct permissions'}
+        </button>
+      </div>
+    </form>
+  </Modal>;
+}
+
 export function AccessControlPage({
   users, user, onGetRoles, onGetPermissions, onCreateRole, onUpdateRole, onDeleteRole, onUserActivity
 }) {
@@ -991,7 +1057,7 @@ export function UsersPage({
   users, departments, committeeMembers = [], onCreateUser, onImportCommitteeMembers, onToggleUser, onCreateDepartment, onDepartmentUsers,
   onUpdateDepartment, onDeleteDepartment, onUpdateUser, onDeleteUser,
   onResetPassword, onBulkValidate, onBulkImport, onUserActivity, onReportFilters,
-  onGetAssignableRoles
+  onGetAssignableRoles, onGetUserPermissions, onUpdateUserPermissions
 }) {
   const { notify: pushFeedback } = useNotifications();
   const [roleOptions, setRoleOptions] = useState(FALLBACK_ROLE_OPTIONS);
@@ -1427,8 +1493,12 @@ export function UsersPage({
             <td className="px-4 py-4 align-middle"><StatusBadge value={person.active ? 'Active' : 'Inactive'} /></td>
             <td className="whitespace-nowrap px-4 py-4 align-middle text-black">{dateLabel(person.createdAt)}</td>
             <td className="px-4 py-4 align-middle"><div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => viewDetails(person)} title="View account details" aria-label="View account details" className={iconActionClass}><Eye size={15} /></button>
+              <ViewButton onClick={() => viewDetails(person)} title="View account details" aria-label="View account details" />
               <button type="button" onClick={() => { setSelectedUser(person); setDialog('user'); }} title="Edit account" aria-label="Edit account" className={iconActionClass}><Pencil size={15} /></button>
+              {onGetUserPermissions && onUpdateUserPermissions && <button type="button"
+                onClick={() => { setSelectedUser(person); setDialog('permissions'); }}
+                title="Manage direct permissions" aria-label={`Manage direct permissions for ${person.name}`}
+                className={iconActionClass}><KeyRound size={15} /></button>}
               <button type="button" onClick={() => { setSelectedUser(person); setDialog('reset'); }} title="Reset password" aria-label="Reset password" className={iconActionClass}><KeyRound size={15} /></button>
               <div className="relative">
                 <button type="button" onClick={() => setMenuFor(menuFor === person.id ? null : person.id)} title="More actions" aria-label="More actions" className={iconActionClass}><MoreHorizontal size={15} /></button>
@@ -1456,6 +1526,12 @@ export function UsersPage({
       await run(() => id ? onUpdateUser(id, payload) : onCreateUser(payload), id ? 'Account updated.' : 'Account created.');
       refreshCurrentDepartment();
     }} />}
+    {dialog === 'permissions' && selectedUser && <UserPermissionsDialog
+      person={selectedUser}
+      onLoadPermissions={onGetUserPermissions}
+      onSave={onUpdateUserPermissions}
+      onClose={closeDialog}
+    />}
     {dialog === 'department' && <DepartmentForm
       initial={selectedDepartmentForEdit}
       parentId={selectedDepartmentForEdit ? selectedDepartmentForEdit.parentId : (creatingSubdepartmentIn?.id || null)}

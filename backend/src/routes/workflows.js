@@ -2450,6 +2450,7 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
           departmentName: row.departmentName || '',
           grnDecision: row.grnDecision || '',
           decisionReason: row.decisionReason || '',
+          goodsReceipts: [],
           lines: []
         };
         supplier.purchaseOrders.push(order);
@@ -2469,6 +2470,59 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
         receivedQuantity,
         outstandingQuantity: Math.max(0, quantity - receivedQuantity)
       });
+    }
+
+    const orders = [...suppliers.values()].flatMap((supplier) => supplier.purchaseOrders);
+    if (orders.length) {
+      const placeholders = orders.map(() => '?').join(', ');
+      const [receiptRows] = await pool.execute(
+        `SELECT g.id, g.purchase_order_id AS purchaseOrderId, g.reference,
+          g.signature_workflow_status AS signatureWorkflowStatus, g.grn_date AS grnDate,
+          g.receiving_department AS receivingDepartment, g.supplied_by AS suppliedBy,
+          g.verified_by_name AS verifiedByName, g.verified_signature AS verifiedSignature,
+          g.supervisor_signed_at AS reviewerSignedAt,
+          g.received_by_name AS receivedByName, g.received_signature AS receivedSignature,
+          g.procurement_signed_at AS procurementSignedAt,
+          i.name AS itemName, i.unit, gi.quantity, gi.comment
+         FROM goods_receipts g
+         LEFT JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
+         LEFT JOIN items i ON i.id = gi.item_id
+         WHERE g.purchase_order_id IN (${placeholders})
+         ORDER BY g.purchase_order_id, g.received_at, g.id, gi.id`,
+        orders.map((order) => order.id)
+      );
+      const ordersById = new Map(orders.map((order) => [order.id, order]));
+      const receiptsById = new Map();
+      for (const row of receiptRows) {
+        let receipt = receiptsById.get(Number(row.id));
+        if (!receipt) {
+          receipt = {
+            id: Number(row.id),
+            reference: row.reference,
+            signatureWorkflowStatus: row.signatureWorkflowStatus,
+            grnDate: row.grnDate,
+            receivingDepartment: row.receivingDepartment,
+            suppliedBy: row.suppliedBy,
+            verifiedByName: row.verifiedByName,
+            verifiedSignature: row.verifiedSignature,
+            reviewerSignedAt: row.reviewerSignedAt,
+            receivedByName: row.receivedByName,
+            receivedSignature: row.receivedSignature,
+            procurementSignedAt: row.procurementSignedAt,
+            items: []
+          };
+          receiptsById.set(Number(row.id), receipt);
+          ordersById.get(Number(row.purchaseOrderId))?.goodsReceipts.push(receipt);
+        }
+        if (row.itemName) {
+          receipt.items.push({
+            itemName: row.itemName,
+            quantity: Number(row.quantity),
+            unit: row.unit || 'unit',
+            comment: row.comment
+          });
+        }
+      }
     }
     return res.json({ sentSuppliers: [...suppliers.values()] });
   } catch (error) { return next(error); }
@@ -2506,18 +2560,18 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
   } catch (error) {
     return res.status(error.status || 400).json({ message: error.message });
   }
-  const receivedByName = text(req.body.receivedByName, 150);
-  const verifiedByName = text(req.body.verifiedByName, 150);
-
   return transaction(async (connection) => {
     const [orders] = await connection.execute(
-      `SELECT p.id, p.reference, p.supplier_id,
+      `SELECT p.id, p.reference, p.supplier_id, reviewer.id AS supervisorId,
          p.supplier_address AS poSupplierAddress,
          s.name AS supplierName, s.contact_name AS supplierContact,
          s.phone AS supplierPhone, s.email AS supplierEmail,
          s.address AS supplierAddress, s.city, s.district, s.sector, s.cell,
          d.department_name AS departmentName
         FROM purchase_orders p
+        LEFT JOIN rfqs q ON q.id = p.rfq_id
+        LEFT JOIN requisitions r ON r.id = q.requisition_id
+        LEFT JOIN users reviewer ON reviewer.id = r.supervisor_id AND reviewer.active = TRUE
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         LEFT JOIN purchase_order_delivery_items d ON d.purchase_order_id = p.id
         WHERE p.id = ?
@@ -2527,6 +2581,9 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
     );
     const order = orders[0];
     if (!order) throw httpError(404, 'Purchase order not found.');
+    if (!order.supervisorId) {
+      throw httpError(409, 'Assign an active Reviewer (Supervisor) to the requisition before creating this GRN.');
+    }
     const [[decision]] = await connection.execute(
       'SELECT status FROM grn_supplier_decisions WHERE purchase_order_id = ?',
       [purchaseOrderId]
@@ -2534,13 +2591,6 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
     if (decision?.status !== 'Allowed') {
       throw httpError(409, 'Allow this supplier before creating a Good Received Note.');
     }
-
-    // Normalising inside the transaction keeps the Allow/Deny gate ahead of
-    // upload validation and never stores untrusted browser bytes verbatim.
-    const receivedBySignature = await normalizeSignature(req.body.receivedBySignature, 'Received by');
-    const verifiedBySignature = await normalizeSignature(req.body.verifiedBySignature, 'Verified by');
-    if (!receivedBySignature) throw httpError(400, 'Upload the Received by signature image.');
-    if (!verifiedBySignature) throw httpError(400, 'Upload the Verified by signature image.');
 
     const preparedLines = [];
     for (const [purchaseOrderItemId, requested] of aggregated) {
@@ -2606,17 +2656,19 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
     ].filter(Boolean).join(' · '), 190);
     const source = text(req.body.source, 180) || `${order.reference || `PO-${purchaseOrderId}`} · ${order.supplierName || 'supplier'}`;
     const grnReference = await configuredReference('goods_receipt_prefix', 'GRN');
+    let signatureWorkflowStatus = 'Pending forwarding';
     const [receipt] = await connection.execute(
       `INSERT INTO goods_receipts
          (reference, purchase_order_id, source, received_by, expected_at,
           supplier_id, supplied_by, receiving_department, received_by_name,
-          verified_by_name, received_signature, verified_signature, grn_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          verified_by_name, received_signature, verified_signature, grn_date,
+          supervisor_id, signature_workflow_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         grnReference, purchaseOrderId, source, req.user.id, toUtcDateTime(grnDate),
         order.supplier_id || null, suppliedBy || null, order.departmentName || null,
-        receivedByName || null, verifiedByName || null,
-        receivedBySignature, verifiedBySignature, grnDate
+        null, null, null, null, grnDate,
+        order.supervisorId || null, signatureWorkflowStatus
       ]
     );
     for (const line of preparedLines) {
@@ -2659,6 +2711,21 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
       },
       { newStatus: fullyReceived ? 'Received' : 'Partially received' }
     );
+    if (signatureWorkflowStatus === 'Pending forwarding') {
+      await connection.execute(
+        `UPDATE goods_receipts SET signature_workflow_status = 'Pending supervisor' WHERE id = ?`,
+        [receipt.insertId]
+      );
+      await createNotification(
+        connection, order.supervisorId, 'Good Received Note awaiting your signature',
+        `${grnReference} is ready for your review and Verified by signature.`,
+        '#/supervisor/Good%20Received%20Notes', 'goods_receipt'
+      );
+      await writeAudit(connection, req.user.id, 'forwarded_to_reviewer', 'goods_receipt', receipt.insertId, {
+        reference: grnReference, supervisorId: Number(order.supervisorId)
+      }, { previousStatus: 'Pending forwarding', newStatus: 'Pending supervisor' });
+      signatureWorkflowStatus = 'Pending supervisor';
+    }
     await notifyRoles(
       connection, ['admin', 'procurement'], 'Good Received Note recorded',
       `${grnReference}: ${preparedLines.length} line${preparedLines.length === 1 ? '' : 's'} recorded for ${order.supplierName || 'the supplier'}.`,
@@ -2686,6 +2753,7 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
       purchaseOrderId,
       supplier: order.supplierName || null,
       emailRecipient: order.supplierEmail || '',
+      signatureWorkflowStatus,
       lines: preparedLines.map((line) => ({
         purchaseOrderItemId: Number(line.delivery.purchase_order_item_id),
         itemId: line.itemId,
@@ -2694,15 +2762,22 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
         unit: line.delivery.unit,
         comment: line.comment
       })),
-      message: 'Good Received Note recorded from the sent purchase order.'
+      message: signatureWorkflowStatus === 'Pending supervisor'
+        ? 'Good Received Note recorded and forwarded to the Reviewer for the Verified by signature.'
+        : 'Good Received Note recorded from the sent purchase order.'
     };
 
     return {
       status: 201,
       body,
-      // The GRN is committed first. Email is best-effort: a failed or
-      // unconfigured provider is reported but never rolls back the document.
+      // Notes assigned to a Supervisor wait for both signatures before email.
+      // Notes without a Supervisor keep the existing no-review workflow.
       afterCommit: async () => {
+        if (signatureWorkflowStatus === 'Pending supervisor') {
+          body.emailDelivery = null;
+          body.message = 'Good Received Note recorded and forwarded to the Supervisor for the Verified by signature.';
+          return;
+        }
         let delivery;
         try {
           const record = await fetchRecord('goodsReceipt', Number(receipt.insertId), req.user);
@@ -2743,6 +2818,232 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
   }, res, next);
 });
 
+router.post('/goods-receipts/:id/forward-to-reviewer', allowRoles(...procurement), async (req, res, next) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    return res.status(400).json({ message: 'Invalid Good Received Note identifier.' });
+  }
+  return transaction(async (connection) => {
+    const [receipts] = await connection.execute(
+      `SELECT id, reference, supervisor_id AS supervisorId,
+        signature_workflow_status AS signatureWorkflowStatus,
+        purchase_order_id AS purchaseOrderId
+       FROM goods_receipts WHERE id = ? FOR UPDATE`,
+      [id]
+    );
+    const receipt = receipts[0];
+    if (!receipt) throw httpError(404, 'Good Received Note not found.');
+    if (!receipt.supervisorId) throw httpError(409, 'This Good Received Note has no assigned Reviewer.');
+    if (receipt.signatureWorkflowStatus !== 'Pending forwarding') {
+      throw httpError(409, 'This Good Received Note is not awaiting forwarding.');
+    }
+    await connection.execute(
+      `UPDATE goods_receipts SET signature_workflow_status = 'Pending supervisor' WHERE id = ?`,
+      [id]
+    );
+    await createNotification(
+      connection, receipt.supervisorId, 'Good Received Note awaiting your signature',
+      `${receipt.reference} is ready for your review and Verified by signature.`,
+      '#/supervisor/Good%20Received%20Notes', 'goods_receipt'
+    );
+    await writeAudit(connection, req.user.id, 'forwarded_to_reviewer', 'goods_receipt', id, {
+      reference: receipt.reference, supervisorId: Number(receipt.supervisorId)
+    }, { previousStatus: 'Pending forwarding', newStatus: 'Pending supervisor' });
+    return {
+      body: { id, reference: receipt.reference, signatureWorkflowStatus: 'Pending supervisor', message: 'Good Received Note forwarded to the Reviewer.' }
+    };
+  }, res, next);
+});
+
+router.patch('/goods-receipts/:id/procurement-signature', allowRoles(...procurement), async (req, res, next) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    return res.status(400).json({ message: 'Invalid Good Received Note identifier.' });
+  }
+  let signature;
+  try {
+    signature = await normalizeSignature(req.body.signature, 'Received by');
+    if (!signature) throw httpError(400, 'Upload the Received by signature before completing the Good Received Note.');
+  } catch (error) {
+    return res.status(error.status || 400).json({ message: error.message });
+  }
+  return transaction(async (connection) => {
+    const [receipts] = await connection.execute(
+      `SELECT g.id, g.reference, g.supervisor_id AS supervisorId,
+        g.signature_workflow_status AS signatureWorkflowStatus,
+        g.supervisor_signed_at AS supervisorSignedAt,
+        p.reference AS purchaseOrderReference, s.name AS supplierName,
+        s.email AS supplierEmail
+       FROM goods_receipts g
+       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+       LEFT JOIN suppliers s ON s.id = g.supplier_id
+       WHERE g.id = ? FOR UPDATE`,
+      [id]
+    );
+    const receipt = receipts[0];
+    if (!receipt) throw httpError(404, 'Good Received Note not found.');
+    if (receipt.signatureWorkflowStatus !== 'Pending procurement') {
+      throw httpError(409, 'This Good Received Note is not awaiting Procurement’s signature.');
+    }
+    await connection.execute(
+      `UPDATE goods_receipts
+       SET received_signature = ?, received_by_name = ?, procurement_signature = ?,
+           procurement_signed_by = ?, procurement_signed_at = NOW(),
+           signature_workflow_status = 'Completed'
+       WHERE id = ?`,
+      [signature, req.user.name, signature, req.user.id, id]
+    );
+    if (receipt.supervisorId) {
+      await createNotification(
+        connection, receipt.supervisorId, 'Good Received Note completed',
+        `${receipt.reference} has been signed by Procurement.`,
+        '#/supervisor/Good%20Received%20Notes', 'goods_receipt'
+      );
+    }
+    await writeAudit(connection, req.user.id, 'procurement_signed', 'goods_receipt', id, {
+      reference: receipt.reference
+    }, { newStatus: 'Completed' });
+    const [[signedReceipt]] = await connection.execute(
+      'SELECT procurement_signed_at AS procurementSignedAt FROM goods_receipts WHERE id = ?',
+      [id]
+    );
+    const body = {
+      id,
+      reference: receipt.reference,
+      signatureWorkflowStatus: 'Completed',
+      supervisorSignedAt: receipt.supervisorSignedAt,
+      procurementSignedAt: signedReceipt.procurementSignedAt,
+      emailRecipient: receipt.supplierEmail || '',
+      emailDelivery: null,
+      message: 'Good Received Note signatures completed.'
+    };
+    return {
+      body,
+      afterCommit: async () => {
+        let delivery;
+        try {
+          const record = await fetchRecord('goodsReceipt', id, req.user);
+          const pdf = await renderRecordPdf(record);
+          const filename = `${String(receipt.reference).replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
+          const email = buildGoodReceivedNoteEmail({
+            supplierName: receipt.supplierName,
+            recipientEmail: receipt.supplierEmail,
+            reference: receipt.reference,
+            purchaseOrderReference: receipt.purchaseOrderReference,
+            lines: record.items.map((item) => ({
+              itemName: item['Description item received'],
+              quantity: item.Quantity,
+              unit: item.Unit,
+              comment: item.Comment
+            }))
+          });
+          delivery = await sendEmail({
+            ...email,
+            attachments: [{ filename, contentType: 'application/pdf', content: pdf }]
+          });
+        } catch (error) {
+          delivery = {
+            ok: false,
+            status: 'Failed',
+            reason: 'grn_email_error',
+            error: {
+              code: 'GRN_EMAIL_ERROR',
+              message: error.message || 'Could not prepare the signed Good Received Note email.'
+            }
+          };
+        }
+        try {
+          await writeAudit(pool, req.user.id, 'grn_email_sent', 'goods_receipt', id, {
+            reference: receipt.reference,
+            recipientEmail: receipt.supplierEmail || null,
+            emailStatus: delivery.status,
+            reason: delivery.reason || null
+          });
+        } catch {
+          // Keep the signature and email outcome visible if audit storage is unavailable.
+        }
+        body.emailDelivery = delivery;
+        body.message = emailFailureMessage(
+          delivery,
+          'Good Received Note signatures completed and the signed PDF was emailed to the supplier.',
+          'GRN email'
+        );
+      }
+    };
+  }, res, next);
+});
+
+router.get('/goods-receipts/pending-reviewer-forward', allowRoles(...procurement), async (_req, res, next) => {
+  try {
+    const [goodsReceipts] = await pool.execute(
+      `SELECT g.id, g.reference, g.signature_workflow_status AS signatureWorkflowStatus,
+        g.grn_date AS grnDate, g.receiving_department AS receivingDepartment,
+        g.supplied_by AS suppliedBy, p.reference AS purchaseOrder, s.name AS supplier,
+        GROUP_CONCAT(CONCAT(i.name, ' × ', gi.quantity) SEPARATOR ', ') AS items
+       FROM goods_receipts g
+       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+       LEFT JOIN suppliers s ON s.id = g.supplier_id
+       LEFT JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
+       LEFT JOIN items i ON i.id = gi.item_id
+       WHERE g.signature_workflow_status = 'Pending forwarding'
+       GROUP BY g.id ORDER BY g.received_at ASC, g.id`,
+      []
+    );
+    return res.json({ goodsReceipts });
+  } catch (error) { return next(error); }
+});
+
+router.get('/goods-receipts/pending-procurement-signatures', allowRoles(...procurement), async (_req, res, next) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT g.id, g.reference, g.signature_workflow_status AS signatureWorkflowStatus,
+        g.grn_date AS grnDate, g.receiving_department AS receivingDepartment,
+        g.supplied_by AS suppliedBy, g.verified_signature AS verifiedSignature,
+        g.verified_by_name AS verifiedByName, g.supervisor_signed_at AS supervisorSignedAt,
+        p.reference AS purchaseOrder, s.name AS supplier,
+        i.name AS itemName, i.unit AS unit, gi.quantity, gi.comment
+       FROM goods_receipts g
+       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+       LEFT JOIN suppliers s ON s.id = g.supplier_id
+       LEFT JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
+       LEFT JOIN items i ON i.id = gi.item_id
+       WHERE g.signature_workflow_status = 'Pending procurement'
+       ORDER BY g.supervisor_signed_at ASC, g.id, gi.id`,
+      []
+    );
+    const receiptsById = new Map();
+    for (const row of rows) {
+      let receipt = receiptsById.get(Number(row.id));
+      if (!receipt) {
+        receipt = {
+          id: Number(row.id),
+          reference: row.reference,
+          signatureWorkflowStatus: row.signatureWorkflowStatus,
+          grnDate: row.grnDate,
+          receivingDepartment: row.receivingDepartment,
+          suppliedBy: row.suppliedBy,
+          verifiedSignature: row.verifiedSignature,
+          verifiedByName: row.verifiedByName,
+          supervisorSignedAt: row.supervisorSignedAt,
+          purchaseOrder: row.purchaseOrder,
+          supplier: row.supplier,
+          items: []
+        };
+        receiptsById.set(Number(row.id), receipt);
+      }
+      if (row.itemName) {
+        receipt.items.push({
+          itemName: row.itemName,
+          quantity: Number(row.quantity),
+          unit: row.unit || 'unit',
+          comment: row.comment
+        });
+      }
+    }
+    return res.json({ goodsReceipts: [...receiptsById.values()] });
+  } catch (error) { return next(error); }
+});
+
 router.get('/goods-receipts', async (req, res, next) => {
   try {
     const columns = { received: 'g.received_at', expected: 'g.expected_at' };
@@ -2755,7 +3056,7 @@ router.get('/goods-receipts', async (req, res, next) => {
         g.received_at AS receivedAt, g.updated_at AS updatedAt,
         g.supplied_by AS suppliedBy, g.receiving_department AS receivingDepartment,
         g.received_by_name AS receivedByName, g.verified_by_name AS verifiedByName,
-        g.grn_date AS grnDate,
+        g.grn_date AS grnDate, g.signature_workflow_status AS signatureWorkflowStatus,
         p.reference AS purchaseOrder, s.name AS supplier, u.name AS receivedBy,
         GROUP_CONCAT(CONCAT(i.name, ' × ', gi.quantity) SEPARATOR ', ') AS items
        FROM goods_receipts g

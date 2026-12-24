@@ -59,6 +59,7 @@ export function permissionsForApiRequest(method, requestPath) {
     return [actionForMethod(verb, permission('read', 'Requisition', 'own'), permission('create', 'Requisition', 'own'))];
   }
   if (isPath(path, '/portal/supervisor')) {
+    if (isPath(path, '/portal/supervisor/goods-receipts')) return [review('GoodsReceipt')];
     if (isPath(path, '/portal/supervisor/stock')) return [has('Inventory')];
     if (isPath(path, '/portal/supervisor/requesters') || isPath(path, '/portal/supervisor/department-users')) {
       return [has('DepartmentUser')];

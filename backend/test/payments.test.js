@@ -643,7 +643,9 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const missingPaymentMethod = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
+      requestType: 'Goods',
       title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
+      items: [{ itemName: 'Emergency supplies', quantity: 1 }],
       requestedDate: '2026-03-10', amount: '250.50',
       recipientName: 'QA External Approver',
       recipientEmail: 'external-approver@example.test'
@@ -654,7 +656,9 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const submitted = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
+      requestType: 'Goods',
       title: 'Emergency supplies', description: 'Purchase urgently needed supplies.',
+      items: [{ itemName: 'Emergency supplies', quantity: 1 }],
       requestedDate: '2026-03-10', amount: '250.50',
       paymentMethod: 'MoMo', momoIdentificationType: 'PHONE_NUMBER',
       momoIdentificationValue: '+250780123456',
@@ -707,13 +711,17 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   });
   assert.equal(decision.status, 200, JSON.stringify(decision.data));
   assert.equal(decision.data.approval.status, 'Approved');
-  assert.equal(decision.data.approval.paymentStatus, 'Pending Petty Cash Acceptance');
+  assert.equal(decision.data.approval.paymentStatus, 'Payment Completed');
   const approvedFinanceQueue = await request('/payments/finance/emergency-payments', { user: financeUser });
   const financeApprovedEmergency = approvedFinanceQueue.data.payments.find((item) => Number(item.id) === requestId);
   assert.ok(financeApprovedEmergency);
   assert.equal(financeApprovedEmergency.approvalStatus, 'Approved');
+  assert.equal(financeApprovedEmergency.paymentStatus, 'Payment Completed');
   assert.equal(financeApprovedEmergency.title, 'Emergency supplies');
   assert.equal(financeApprovedEmergency.requestedPaymentMethod, 'MoMo (Phone: +250780123456)');
+  const approvedRequesterQueue = await request('/payments/petty-cash/emergency-requests', { user: requester });
+  const approvedRequesterEmergency = approvedRequesterQueue.data.requests.find((item) => Number(item.id) === requestId);
+  assert.equal(approvedRequesterEmergency.status, 'Payment Completed');
   const [financeNotifications] = await pool.execute(
     `SELECT title, body FROM notifications
       WHERE user_id = ? AND related_record_id = ?`,
@@ -727,7 +735,7 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
     'SELECT status, finance_decision AS decision, finance_reason AS reason FROM payment_requests WHERE id = ?',
     [requestId]
   );
-  assert.equal(requestState.status, 'Pending Petty Cash Acceptance');
+  assert.equal(requestState.status, 'Payment Completed');
   assert.equal(requestState.decision, 'Approved');
   assert.equal(requestState.reason, 'Approved for urgent supplies.');
 
@@ -786,7 +794,9 @@ test('emergency Petty Cash requests are sent to an external approver by secure e
   const rejectedSubmission = await request('/payments/petty-cash/emergency-requests', {
     method: 'POST', user: requester,
     body: {
+      requestType: 'Goods',
       title: 'Emergency repairs', description: 'Repair an urgent water leak.',
+      items: [{ itemName: 'Emergency repairs', quantity: 1 }],
       requestedDate: '2026-03-10', amount: '100.00',
       paymentMethod: 'In hand',
       recipientName: 'QA External Approver',

@@ -526,9 +526,8 @@ protectedRouter.get('/purchase-orders/:id/stock-keepers', allowRoles(...procurem
 export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actorUser, {
   deliveryLocation, deliveryDate = '', message = '', itemCategories = new Map(), assignedStockkeeperId = null
 }) {
-  // Reuse the exact record and renderer behind Download official PDF, so the
-  // supplier receives the created purchase order with its signatures rather
-  // than an RFQ or a pricing form.
+  // Use the official purchase-order renderer so the supplier receives the
+  // approved order rather than an RFQ or a pricing form.
   const record = await fetchRecord('purchaseOrder', purchaseOrderId, actorUser);
   if (record.row.status !== 'Approved') {
     throw httpError(409, 'Send the purchase order for approval first. It can be sent to the supplier once it has been approved.');
@@ -1393,8 +1392,7 @@ publicRouter.get('/supplier-pricing/:token', async (req, res, next) => {
         isSubmitted,
         expiresAt: response.expiresAt
       },
-      // The exact purchase order created by Procurement, including the
-      // Prepared by and Approved by signatures, is shown to the supplier.
+      // Approved supplier copies show only the Approver's signature.
       purchaseOrder: {
         id: response.purchaseOrderId,
         reference: response.purchaseOrderReference,

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
-import { allowRoles } from '../middleware/auth.js';
+import { allowPermission, allowRoles } from '../middleware/auth.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import { departmentFamilyIds, hodDepartmentIds, placeholderList } from '../utils/department-family.js';
@@ -11,6 +11,7 @@ import {
 } from '../utils/requisition-status.js';
 import { getSettings } from '../services/settings.js';
 import { eligibleStockkeepers } from '../services/stockkeeper-scope.js';
+import { normalizeSignature } from '../utils/signature.js';
 
 const router = Router();
 
@@ -1091,6 +1092,116 @@ async function unreadMessages(userId) {
 }
 
 router.get('/session', (req, res) => res.json({ portal: req.user.portal, user: req.user }));
+
+router.get('/supervisor/goods-receipts', allowRoles('supervisor'), allowPermission('review', 'GoodsReceipt'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT g.id, g.reference, g.signature_workflow_status AS signatureWorkflowStatus,
+        g.grn_date AS grnDate, g.receiving_department AS receivingDepartment,
+        g.supplied_by AS suppliedBy, g.received_by_name AS receivedByName,
+        g.verified_by_name AS verifiedByName, g.received_signature AS receivedSignature,
+        g.verified_signature AS verifiedSignature,
+        g.supervisor_signature AS supervisorSignature,
+        g.procurement_signature AS procurementSignature,
+        g.supervisor_signed_at AS supervisorSignedAt,
+        g.procurement_signed_at AS procurementSignedAt,
+        p.reference AS purchaseOrder, s.name AS supplier,
+        supervisor.name AS supervisorSignedBy, procurement.name AS procurementSignedBy,
+        gi.quantity, gi.comment, i.name AS itemName, i.unit AS unit
+       FROM goods_receipts g
+       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+       LEFT JOIN suppliers s ON s.id = g.supplier_id
+       LEFT JOIN users supervisor ON supervisor.id = g.supervisor_signed_by
+       LEFT JOIN users procurement ON procurement.id = g.procurement_signed_by
+       LEFT JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
+       LEFT JOIN items i ON i.id = gi.item_id
+       WHERE g.supervisor_id = ?
+         AND g.signature_workflow_status IN ('Pending supervisor','Pending procurement','Completed')
+       ORDER BY g.received_at DESC, gi.id`,
+      [req.user.id]
+    );
+    const receiptsById = new Map();
+    for (const row of rows) {
+      let receipt = receiptsById.get(Number(row.id));
+      if (!receipt) {
+        receipt = {
+          id: Number(row.id),
+          reference: row.reference,
+          signatureWorkflowStatus: row.signatureWorkflowStatus,
+          grnDate: row.grnDate,
+          receivingDepartment: row.receivingDepartment,
+          suppliedBy: row.suppliedBy,
+          receivedByName: row.receivedByName,
+          verifiedByName: row.verifiedByName,
+          receivedSignature: row.receivedSignature,
+          verifiedSignature: row.verifiedSignature,
+          supervisorSignature: row.supervisorSignature,
+          procurementSignature: row.procurementSignature,
+          supervisorSignedAt: row.supervisorSignedAt,
+          procurementSignedAt: row.procurementSignedAt,
+          supervisorSignedBy: row.supervisorSignedBy,
+          procurementSignedBy: row.procurementSignedBy,
+          purchaseOrder: row.purchaseOrder,
+          supplier: row.supplier,
+          items: []
+        };
+        receiptsById.set(Number(row.id), receipt);
+      }
+      if (row.itemName) {
+        receipt.items.push({
+          itemName: row.itemName,
+          quantity: Number(row.quantity),
+          unit: row.unit || 'unit',
+          comment: row.comment
+        });
+      }
+    }
+    return res.json({ goodsReceipts: [...receiptsById.values()] });
+  } catch (error) { return next(error); }
+});
+
+router.post('/supervisor/goods-receipts/:id/signature', allowRoles('supervisor'), allowPermission('review', 'GoodsReceipt'), async (req, res, next) => {
+  const id = parseId(req.params.id);
+  if (!id) return res.status(400).json({ message: 'Invalid Good Received Note identifier.' });
+  let signature;
+  try {
+    signature = await normalizeSignature(req.body.signature, 'Verified by');
+    if (!signature) throw httpError(400, 'Upload the Verified by signature before returning the Good Received Note.');
+  } catch (error) {
+    return res.status(error.status || 400).json({ message: error.message });
+  }
+  return transaction(async (connection) => {
+    const [receipts] = await connection.execute(
+      `SELECT id, reference, signature_workflow_status AS signatureWorkflowStatus
+       FROM goods_receipts WHERE id = ? AND supervisor_id = ? FOR UPDATE`,
+      [id, req.user.id]
+    );
+    const receipt = receipts[0];
+    if (!receipt) throw httpError(404, 'Good Received Note not found.');
+    if (receipt.signatureWorkflowStatus !== 'Pending supervisor') {
+      throw httpError(409, 'This Good Received Note is not awaiting your signature.');
+    }
+    await connection.execute(
+      `UPDATE goods_receipts
+       SET verified_signature = ?, verified_by_name = ?, supervisor_signature = ?,
+           supervisor_signed_by = ?, supervisor_signed_at = NOW(),
+           signature_workflow_status = 'Pending procurement'
+       WHERE id = ?`,
+      [signature, req.user.name, signature, req.user.id, id]
+    );
+    await notifyRoles(
+      connection, ['admin', 'procurement'], 'Good Received Note returned by Reviewer',
+      `${receipt.reference} has been signed by its Reviewer and is awaiting Procurement's signature.`,
+      '/goods-receipts'
+    );
+    await writeAudit(connection, req.user.id, 'supervisor_signed', 'goods_receipt', id, {
+      reference: receipt.reference
+    }, { newStatus: 'Pending procurement' });
+    return {
+      body: { id, reference: receipt.reference, signatureWorkflowStatus: 'Pending procurement', message: 'Signed Good Received Note returned to Procurement.' }
+    };
+  }, res, next);
+});
 
 router.get('/supervisor/summary', allowRoles('supervisor'), async (req, res, next) => {
   try {

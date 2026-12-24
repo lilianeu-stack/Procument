@@ -1,6 +1,6 @@
 import ViewButton from '../components/ui/ViewButton.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Mail, Plus, Send } from 'lucide-react';
+import { Mail, Send } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
@@ -37,7 +37,6 @@ const PO_STATUS_TABS = [
 ];
 const PO_STATUS_GROUPS = Object.fromEntries(PO_STATUS_TABS.filter(([, statuses]) => statuses));
 
-const createPoButtonClass = 'inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-reference px-4 py-2.5 text-xs font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2 sm:w-auto';
 const rowActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-2.5 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 const rowPrimaryActionClass = 'inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-reference px-2.5 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 
@@ -916,7 +915,7 @@ export default function PurchaseOrdersPage({
   }
 
   return <>
-    <PageCard className="shadow-dashboard" title="Purchase orders" description={`${visibleOrders.length} orders${requisition ? ` · ${requisitionDisplayReference(requisition)}` : ''} · Official forms, approval and delivery tracking`} action={canCreate && <button type="button" onClick={() => { setPoSelection(null); setCreating(true); }} className={createPoButtonClass}><Plus size={15} />Create PO</button>}>
+    <PageCard className="shadow-dashboard" title="Purchase orders" description={`${visibleOrders.length} orders${requisition ? ` · ${requisitionDisplayReference(requisition)}` : ''} · Official forms, approval and delivery tracking`}>
       {error && <div className="p-4"><ErrorMessage>{error}</ErrorMessage></div>}
       {detailError && <div className="p-4"><ErrorMessage>{detailError}</ErrorMessage></div>}
       {recommendationError && <div className="px-4 pb-3"><ErrorMessage>{recommendationError}</ErrorMessage></div>}
@@ -984,10 +983,6 @@ export default function PurchaseOrdersPage({
                     onClick={() => { setNotice(''); setError(''); void generateSupplierLink(order); }} disabled={linkBusy} className={rowActionClass}>
                     {linkBusy ? 'Generating…' : 'Get supplier link'}
                   </button>}
-                  {canCreate && order.status === 'Approved' && <button type="button"
-                    onClick={() => { void emailPurchaseOrder(order); }} disabled={sendBusy} className={rowPrimaryActionClass}>
-                    <Send size={12} />{sendBusy ? 'Sending…' : 'Send to Supplier'}
-                  </button>}
                   {canApprove && order.status === 'Pending approval' && order.approval?.status === 'Pending' && <div className="grid grid-cols-2 gap-1.5">
                     <button type="button" onClick={() => decide(order.id, 'Approved')}
 
@@ -1048,7 +1043,6 @@ export default function PurchaseOrdersPage({
         <div className="flex flex-wrap gap-2">
           {canCreate && detail.status === 'Pending approval' && canSendForApproval(detail) && <button type="button" onClick={() => { setNotice(''); setSendOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black"><Mail size={14} />{approvalSendLabel(detail)}</button>}
           {canCreate && detail.status === 'Pending approval' && sendPurchaseOrderToSuppliers && <button type="button" onClick={() => { setNotice(''); setError(''); setPricingOrder(detail); }} className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black">Get supplier link</button>}
-          {canCreate && detail.status === 'Approved' && <button type="button" onClick={() => { void emailPurchaseOrder(detail); }} disabled={sendBusy} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-2 text-xs font-bold text-black"><Send size={14} />{sendBusy ? 'Sending…' : 'Send to Supplier'}</button>}
           <button type="button" onClick={closeDetail} className="rounded-lg border border-brand px-3 py-2 text-xs font-bold">Close</button>
         </div>
       </div>

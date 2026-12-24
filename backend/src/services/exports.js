@@ -1359,7 +1359,8 @@ const RECORD_QUERIES = {
         g.supplied_by AS suppliedBy, g.receiving_department AS receivingDepartment,
         g.received_by_name AS receivedByName, g.verified_by_name AS verifiedByName,
         g.received_signature AS receivedSignature, g.verified_signature AS verifiedSignature,
-        g.grn_date AS grnDate, p.reference AS purchaseOrder
+        g.grn_date AS grnDate, g.supervisor_signed_at AS verifiedAt,
+        g.procurement_signed_at AS receivedAt, p.reference AS purchaseOrder
       FROM goods_receipts g JOIN users u ON u.id = g.received_by
       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
       WHERE g.id = ?`,
@@ -1555,17 +1556,30 @@ function paintDocumentPage(doc) {
   return inset;
 }
 
-function recordFooter(doc) {
+function recordFooter(doc, record = null) {
   const pages = doc.bufferedPageRange();
   const generated = `Generated ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC`;
   for (let index = pages.start; index < pages.start + pages.count; index += 1) {
     doc.switchToPage(index);
-    const footerY = doc.page.height - doc.page.margins.bottom - 12;
-    doc.font('Helvetica').fontSize(8).fillColor(THEME.muted)
-      .text(generated, 40, footerY, { width: 260, lineBreak: false });
-    doc.text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, footerY, {
-      width: doc.page.width - 80, align: 'right', lineBreak: false
-    });
+    const footerY = doc.page.height - doc.page.margins.bottom - (record?.type === 'purchaseOrder' ? 34 : 12);
+    if (record?.type === 'purchaseOrder') {
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+        .text(BRAND.organization, 40, footerY, { width: 260, lineBreak: false });
+      doc.font('Helvetica').fontSize(7).fillColor(THEME.muted)
+        .text('Procurement & Stores — official document', 40, footerY + 11, { width: 260, lineBreak: false });
+      doc.text(`Ref: ${documentValue(record.reference)}`, 40, footerY - 5,
+        { width: doc.page.width - 80, align: 'right', lineBreak: false });
+      doc.text(`Status: ${documentValue(record.row.status)}`, 40, footerY + 4,
+        { width: doc.page.width - 80, align: 'right', lineBreak: false });
+      doc.text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, footerY + 13,
+        { width: doc.page.width - 80, align: 'right', lineBreak: false });
+    } else {
+      doc.font('Helvetica').fontSize(8).fillColor(THEME.muted)
+        .text(generated, 40, footerY, { width: 260, lineBreak: false });
+      doc.text(`Page ${index - pages.start + 1} of ${pages.count}`, 40, footerY, {
+        width: doc.page.width - 80, align: 'right', lineBreak: false
+      });
+    }
   }
 }
 
@@ -1672,7 +1686,7 @@ async function signatureBuffer(value) {
   } catch { return null; }
 }
 
-async function drawSignatureField(doc, label, value, signature, x, y, width) {
+async function drawSignatureField(doc, label, value, signature, x, y, width, date = '') {
   const panelHeight = 92;
   doc.save().rect(x - 8, y - 8, width, panelHeight).fill(THEME.stripe).restore();
   doc.save().rect(x - 8, y - 8, 3, panelHeight).fill(THEME.teal).restore();
@@ -1687,6 +1701,33 @@ async function drawSignatureField(doc, label, value, signature, x, y, width) {
   doc.moveTo(x, y + 70).lineTo(x + width - 16, y + 70).strokeColor(THEME.rule).stroke();
   doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
     .text(documentValue(value), x, y + 74, { width: width - 16, lineBreak: false, ellipsis: true });
+  if (date) {
+    doc.font('Helvetica').fontSize(7).fillColor(THEME.navy)
+      .text(documentValue(date), x, y + 84, { width: width - 16, lineBreak: false, ellipsis: true });
+  }
+}
+
+async function drawGoodsReceiptSignatureField(doc, label, name, signature, signedAt, x, y, width) {
+  const panelHeight = 92;
+  doc.save().rect(x - 8, y - 8, width, panelHeight).fill(THEME.stripe).restore();
+  doc.save().rect(x - 8, y - 8, 3, panelHeight).fill(THEME.teal).restore();
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+    .text(label, x, y, { width: width - 16, lineBreak: false });
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+    .text(documentValue(name) || 'Name not recorded', x, y + 12, {
+      width: width - 16, lineBreak: false, ellipsis: true
+    });
+  const image = await signatureBuffer(signature);
+  if (image) {
+    try {
+      doc.image(image, x, y + 25, { fit: [width - 24, 42], align: 'left', valign: 'bottom' });
+    } catch { /* a corrupt cached signature must not block the document */ }
+  }
+  doc.moveTo(x, y + 70).lineTo(x + width - 16, y + 70).strokeColor(THEME.rule).stroke();
+  doc.font('Helvetica').fontSize(7).fillColor(THEME.navy)
+    .text(signedAt ? `Signed: ${documentDate(signedAt)}` : 'Date not recorded', x, y + 76, {
+      width: width - 16, lineBreak: false, ellipsis: true
+    });
 }
 
 function drawOfficialTable(doc, { columns, rows, y, emptyRows = 0, pageStart, rowHeight = 22 }) {
@@ -1925,11 +1966,11 @@ async function drawGoodsReceiptDocument(doc, record) {
   y = ensureSpace(doc, y, 120, pageStart);
   const signatureWidth = (doc.page.width - 100) / 2;
   const signatureX = 40 + signatureWidth + 20;
-  await drawSignatureField(
-    doc, 'Received by:', row.receivedByName, row.receivedSignature, 40, y, signatureWidth
+  await drawGoodsReceiptSignatureField(
+    doc, 'RECEIVED BY', row.receivedByName, row.receivedSignature, row.receivedAt, 40, y, signatureWidth
   );
-  await drawSignatureField(
-    doc, 'Verified by:', row.verifiedByName, row.verifiedSignature, signatureX, y, signatureWidth
+  await drawGoodsReceiptSignatureField(
+    doc, 'VERIFIED BY', row.verifiedByName, row.verifiedSignature, row.verifiedAt, signatureX, y, signatureWidth
   );
 }
 
@@ -2220,8 +2261,220 @@ function drawRfqQuotationDocument(doc, record) {
   }
 }
 
+function purchaseOrderDate(value) {
+  const text = documentValue(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : text;
+}
+
+function purchaseOrderPageStart(record) {
+  return (doc) => {
+    const inset = paintDocumentPage(doc);
+    const margin = 40;
+    const width = doc.page.width - margin * 2;
+    const bandY = inset + 22;
+    const bandHeight = 62;
+    const row = record.row;
+    doc.save().rect(margin, bandY, width, bandHeight).fill(THEME.teal).restore();
+
+    const logo = logoPath();
+    if (logo) {
+      try {
+        doc.image(logo, margin + 14, bandY + 10, { width: 42, height: 42, fit: [42, 42], contain: true });
+      } catch { /* Branding is optional if the asset cannot be read. */ }
+    }
+    const textX = margin + (logo ? 66 : 14);
+    doc.font('Helvetica-Bold').fontSize(13).fillColor(THEME.card)
+      .text(BRAND.organization.toUpperCase(), textX, bandY + 17, { width: 220, lineBreak: false });
+    doc.font('Helvetica-Bold').fontSize(8).fillColor('#D8DFDF')
+      .text(BRAND.caption, textX, bandY + 36, { width: 220, lineBreak: false });
+
+    const approvedAt = purchaseOrderDate(row.approvedAt || row.createdAt);
+    doc.font('Helvetica').fontSize(7).fillColor(THEME.card)
+      .text(documentValue(record.reference), margin + width - 150, bandY + 13, { width: 138, align: 'right', lineBreak: false });
+    doc.text(documentValue(row.status), margin + width - 150, bandY + 25, { width: 138, align: 'right', lineBreak: false });
+    doc.text(approvedAt, margin + width - 150, bandY + 37, { width: 138, align: 'right', lineBreak: false });
+
+    doc.font('Helvetica-Bold').fontSize(15).fillColor(THEME.navy)
+      .text('PURCHASE ORDER', margin, bandY + 76, { width, align: 'center', lineBreak: false });
+    const ruleY = bandY + 101;
+    doc.moveTo(margin, ruleY).lineTo(doc.page.width - margin, ruleY).strokeColor('#CFE5C8').stroke();
+    return ruleY + 14;
+  };
+}
+
+function drawPurchaseOrderTable(doc, rows, y, pageStart) {
+  const margin = 40;
+  const width = doc.page.width - margin * 2;
+  const columns = [
+    { key: 'number', label: 'Item No.', weight: 0.65, align: 'center' },
+    { key: 'quantity', label: 'Quantity', weight: 0.85, align: 'center' },
+    { key: 'unit', label: 'Unit', weight: 0.7 },
+    { key: 'description', label: 'Description', weight: 3.8 },
+    { key: 'amount', label: 'Amount', weight: 1.15, align: 'right' }
+  ];
+  const weightTotal = columns.reduce((sum, column) => sum + column.weight, 0);
+  const widths = columns.map((column) => width * column.weight / weightTotal);
+  let currentY = y;
+
+  function drawHeader() {
+    doc.save().rect(margin, currentY, width, 24).fill(THEME.stripeStrong).restore();
+    let x = margin;
+    columns.forEach((column, index) => {
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+        .text(column.label, x + 5, currentY + 7, {
+          width: widths[index] - 10, align: column.align || 'left', lineBreak: false, ellipsis: true
+        });
+      x += widths[index];
+    });
+    doc.save().rect(margin, currentY, width, 24).strokeColor('#CFE5C8').lineWidth(0.5).stroke().restore();
+    let verticalX = margin;
+    widths.slice(0, -1).forEach((columnWidth) => {
+        verticalX += columnWidth;
+        doc.moveTo(verticalX, currentY).lineTo(verticalX, currentY + 24).strokeColor('#CFE5C8').lineWidth(0.5).stroke();
+    });
+    currentY += 24;
+  }
+
+  drawHeader();
+  rows.forEach((row, rowIndex) => {
+    doc.font('Helvetica').fontSize(8);
+    const descriptionWidth = widths[3] - 10;
+    const nameHeight = doc.heightOfString(row.itemName || ' ', { width: descriptionWidth });
+    const detailHeight = row.description ? doc.heightOfString(row.description, { width: descriptionWidth }) : 0;
+    const descriptionHeight = nameHeight + (detailHeight ? detailHeight + 2 : 0);
+    const rowHeight = Math.max(22, descriptionHeight + 10);
+    if (currentY + rowHeight > doc.page.height - 110) {
+      doc.addPage();
+      currentY = pageStart(doc);
+      drawHeader();
+    }
+    if (rowIndex % 2 === 1) doc.save().rect(margin, currentY, width, rowHeight).fill(THEME.stripe).restore();
+    let x = margin;
+    columns.forEach((column, index) => {
+      if (index === 3) {
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+          .text(documentValue(row.itemName), x + 5, currentY + 5, { width: widths[index] - 10 });
+        if (row.description) {
+          doc.font('Helvetica').fontSize(7).fillColor(THEME.muted)
+            .text(documentValue(row.description), x + 5, currentY + 5 + nameHeight + 1,
+              { width: widths[index] - 10 });
+        }
+      } else {
+        doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+          .text(documentValue(row[column.key]), x + 5, currentY + 5, {
+            width: widths[index] - 10,
+            align: column.align || 'left',
+            lineBreak: false,
+            ellipsis: true
+          });
+      }
+      x += widths[index];
+    });
+    doc.save().rect(margin, currentY, width, rowHeight).strokeColor('#CFE5C8').lineWidth(0.5).stroke().restore();
+    let verticalX = margin;
+    widths.slice(0, -1).forEach((columnWidth) => {
+      verticalX += columnWidth;
+      doc.moveTo(verticalX, currentY).lineTo(verticalX, currentY + rowHeight).strokeColor('#CFE5C8').lineWidth(0.5).stroke();
+    });
+    currentY += rowHeight;
+  });
+  return currentY + 8;
+}
+
+function drawPurchaseOrderField(doc, label, value, x, y, width) {
+  const labelWidth = 94;
+  const valueX = x + labelWidth;
+  const valueWidth = width - labelWidth;
+  const text = documentValue(value) || '—';
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+    .text(label, x, y, { width: labelWidth - 4 });
+  doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+    .text(text, valueX, y, { width: valueWidth });
+  const height = doc.heightOfString(text, { width: valueWidth });
+  return Math.max(14, height + 2);
+}
+
 async function drawPurchaseOrderDocument(doc, record) {
-  await drawGenericRecordDocument(doc, { ...record, label: 'Purchase Order' });
+  const row = record.row;
+  const pageStart = purchaseOrderPageStart(record);
+  const margin = 40;
+  const columnWidth = (doc.page.width - margin * 2 - 20) / 2;
+  const secondColumnX = margin + columnWidth + 20;
+  let y = pageStart(doc);
+  const fieldRows = [
+    [['Supplier:', row.supplier], ['P.O No:', record.reference]],
+    [['Supplier Contact:', row.supplierContact], ['Type:', row.type || 'Standard']],
+    [['Address:', row.supplierAddress], ['Date:', purchaseOrderDate(row.createdAt)]],
+    [['Date of Delivery:', purchaseOrderDate(row.deliveryDate)], null]
+  ];
+  for (const [left, right] of fieldRows) {
+    const leftHeight = drawPurchaseOrderField(doc, left[0], left[1], margin, y, columnWidth);
+    const rightHeight = right
+      ? drawPurchaseOrderField(doc, right[0], right[1], secondColumnX, y, columnWidth)
+      : leftHeight;
+    y += Math.max(leftHeight, rightHeight) + 7;
+  }
+
+  y += 4;
+  doc.save().rect(margin, y, doc.page.width - margin * 2, 34).fill(THEME.stripe).restore();
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+    .text('Gentlemen:', margin + 8, y + 6, { width: doc.page.width - margin * 2 - 16, lineBreak: false });
+  doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+    .text('Please furnish this office the following articles subject to the terms and conditions contained herein:',
+      margin + 8, y + 19, { width: doc.page.width - margin * 2 - 16, lineBreak: false, ellipsis: true });
+  y += 42;
+
+  const items = (record.items || []).map((item, index) => ({
+    number: String(index + 1),
+    quantity: documentValue(item.Quantity),
+    unit: documentValue(item.Unit) || 'unit',
+    itemName: documentValue(item.Item),
+    description: documentValue(item.Description),
+    amount: moneyText(item['Line total'])
+  }));
+  y = drawPurchaseOrderTable(doc, items.length ? items : [{
+    number: '', quantity: '', unit: '', itemName: '', description: '', amount: ''
+  }], y, pageStart);
+
+  const totalsX = margin + (doc.page.width - margin * 2) * 0.55;
+  const totalsWidth = doc.page.width - margin - totalsX;
+  if (row.subtotal !== null && row.subtotal !== undefined) {
+    doc.save().rect(totalsX, y, totalsWidth, 20).fill(THEME.stripe).restore();
+    doc.font('Helvetica').fontSize(8).fillColor(THEME.navy)
+      .text('Subtotal', totalsX + 6, y + 6, { width: totalsWidth * 0.5 });
+    doc.text(moneyText(row.subtotal), totalsX + totalsWidth * 0.5, y + 6,
+      { width: totalsWidth - 10, align: 'right' });
+    y += 20;
+  }
+  doc.save().rect(totalsX, y, totalsWidth, 20).fill(THEME.stripe).restore();
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(THEME.navy)
+    .text('Total', totalsX + 6, y + 6, { width: totalsWidth * 0.5 });
+  doc.text(moneyText(row.total), totalsX + totalsWidth * 0.5, y + 6,
+    { width: totalsWidth - 10, align: 'right' });
+  y += 28;
+
+  doc.save().rect(margin, y, doc.page.width - margin * 2, 22).fill(THEME.stripe).restore();
+  doc.font('Helvetica').fontSize(7).fillColor(THEME.navy)
+    .text('In case of failure to make the full delivery within the time specified and specification above.',
+      margin + 6, y + 7, { width: doc.page.width - margin * 2 - 12, lineBreak: false, ellipsis: true });
+  y += 34;
+  y = ensureSpace(doc, y, 110, pageStart);
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(THEME.navy)
+    .text('Sincerely Yours,', margin, y, { width: doc.page.width - margin * 2 });
+  y += 18;
+  const approved = Boolean(row.approvedAt)
+    || ['Approved', 'Partially received', 'Received', 'Completed'].includes(row.status);
+  if (approved && row.approvedSignature) {
+    await drawSignatureField(
+      doc, 'Approved By:', row.approvedBy, row.approvedSignature, margin, y, columnWidth,
+      purchaseOrderDate(row.approvedAt)
+    );
+  } else if (!approved) {
+    await drawSignatureField(
+      doc, 'Prepared By:', row.preparedBy, row.preparedSignature, margin, y, columnWidth
+    );
+  }
 }
 
 export async function renderRecordPdf(record) {
@@ -2242,7 +2495,7 @@ export async function renderRecordPdf(record) {
   else if (record.type === 'purchaseOrder') await drawPurchaseOrderDocument(doc, record);
   else if (record.type === 'goodsReceipt') await drawGoodsReceiptDocument(doc, record);
   else await drawGenericRecordDocument(doc, record);
-  recordFooter(doc);
+  recordFooter(doc, record);
   doc.end();
   return done;
 }

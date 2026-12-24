@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Download, Eye, Send, Trash2, Upload, X } from 'lucide-react';
+import { Check, Download, Send, Trash2, Upload, X } from 'lucide-react';
 import PageCard, { ErrorMessage } from '../components/ui/PageCard.jsx';
 import Breadcrumbs from '../components/ui/Breadcrumbs.jsx';
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { api, apiBlob } from '../services/api.js';
 
 const createButtonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-bold text-black transition-colors hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
@@ -298,20 +299,16 @@ export default function SendToFinancePage({
                   <span className="font-bold text-black">{label}</span>
                   <span className="text-black/60">{item?.found ? item.reference || 'Found' : 'Missing'}</span>
                 </div>
-                {item?.found && item.viewUrl && <button type="button"
+                {item?.found && item.viewUrl && <ViewButton
                   onClick={() => viewDocument(item.viewUrl, label)}
-                  className={secondaryButtonClass}>
-                  <Eye size={13} aria-hidden="true" />View
-                </button>}
+                />}
               </div>
             ))}
             {financePackage.financeFormUrl && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-brand px-3 py-2.5">
               <span className="font-bold text-black">Finance payment form</span>
-              <button type="button"
+              <ViewButton
                 onClick={() => viewDocument(financePackage.financeFormUrl, 'Finance payment form')}
-                className={secondaryButtonClass}>
-                <Eye size={13} aria-hidden="true" />View form
-              </button>
+              >View form</ViewButton>
             </div>}
           </div>
         </section>
@@ -333,11 +330,9 @@ export default function SendToFinancePage({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
                     <span className="break-all text-[11px] text-black/70">{file.fileName}</span>
                     <div className="flex flex-wrap items-center gap-2">
-                      <button type="button"
+                      <ViewButton
                         onClick={() => viewDocument(file.viewUrl, file.fileName || label, file.fileName || label)}
-                        className={secondaryButtonClass}>
-                        <Eye size={12} aria-hidden="true" />Review uploaded
-                      </button>
+                      >Review uploaded</ViewButton>
                       {!readOnly && <button type="button" disabled={removingDocumentId === file.id}
                         onClick={() => removeUploadedFile(file)}
                         className={secondaryButtonClass}>
@@ -356,10 +351,7 @@ export default function SendToFinancePage({
                 {!readOnly && files[key] && <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-normal text-black/60">
                   <span>Selected: {files[key].name}</span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" onClick={() => viewSelectedFile(files[key], label)}
-                      className={secondaryButtonClass}>
-                      <Eye size={12} aria-hidden="true" />Review selected
-                    </button>
+                    <ViewButton onClick={() => viewSelectedFile(files[key], label)}>Review selected</ViewButton>
                     <button type="button"
                       onClick={() => setFiles((current) => ({ ...current, [key]: null }))}
                       className={secondaryButtonClass}>

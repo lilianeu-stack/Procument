@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Eye, FileText, RefreshCw } from 'lucide-react';
+import { FileText, RefreshCw } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { api } from '../services/api.js';
 import { currency, dateLabel } from '../utils/format.js';
 import SendToFinancePage from './SendToFinancePage.jsx';
 
 const refreshButtonClass = 'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-1.5 text-[10px] font-semibold text-black transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50';
-const viewButtonClass = 'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg bg-reference px-3 py-1.5 text-[10px] font-semibold text-black transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-1';
 
 export default function FinancePaymentDocumentsPage() {
   const [packages, setPackages] = useState([]);
@@ -93,10 +93,10 @@ export default function FinancePaymentDocumentsPage() {
               <td className="px-3 py-3">{dateLabel(item.sentAt)}</td>
               <td className="px-3 py-3"><StatusBadge value={item.status} /></td>
               <td className="px-3 py-3">
-                <button type="button" onClick={openDocuments} className={viewButtonClass}
+                <ViewButton onClick={openDocuments}
                   aria-label={`View payment documents for ${item.supplierName || item.purchaseOrderReference}`}>
-                  <Eye size={12} aria-hidden="true" />View documents
-                </button>
+                  View documents
+                </ViewButton>
               </td>
             </tr>;
           })}

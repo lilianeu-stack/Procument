@@ -103,15 +103,16 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
     if (row.status !== 'Pending') throw Object.assign(new Error('This emergency approval request has already been decided.'), { status: 409 });
     if (new Date(row.expires_at).getTime() <= Date.now()) throw Object.assign(new Error('This approval link has expired.'), { status: 410 });
 
-    const newStatus = decision === 'Approved' ? 'Pending Petty Cash Acceptance' : 'Finance Rejected';
+    const newStatus = decision === 'Approved' ? 'Payment Completed' : 'Finance Rejected';
     const [requestUpdated] = await connection.execute(
       `UPDATE payment_requests
-          SET status = ?, finance_decision = ?, finance_decided_by = NULL,
+          SET status = ?, completed_at = IF(? = 'Approved', UTC_TIMESTAMP(), completed_at),
+              finance_decision = ?, finance_decided_by = NULL,
               finance_decision_at = UTC_TIMESTAMP(), finance_reason = ?,
               forwarded_to_petty_cash_by = IF(? = 'Approved', requester_id, forwarded_to_petty_cash_by),
               forwarded_to_petty_cash_at = IF(? = 'Approved', UTC_TIMESTAMP(), forwarded_to_petty_cash_at)
         WHERE id = ? AND status = 'Pending Finance Review' AND is_emergency = 1`,
-      [newStatus, decision, comment, decision, decision, row.payment_request_id]
+      [newStatus, decision, decision, comment, decision, decision, row.payment_request_id]
     );
     if (requestUpdated.affectedRows !== 1) {
       throw Object.assign(new Error('This emergency payment request is no longer pending.'), { status: 409 });
@@ -148,8 +149,8 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
           (payment_request_id, instruction_id, user_id, user_role, action, comments,
            previous_status, new_status, destination)
          VALUES (?, ?, NULL, 'external_approver', 'Emergency request approved',
-           ?, 'Pending Finance Review', 'Pending Petty Cash Acceptance', 'Petty Cash')`,
-        [row.payment_request_id, instructionId, comment]
+           ?, 'Pending Finance Review', ?, 'Petty Cash')`,
+        [row.payment_request_id, instructionId, comment, newStatus]
       );
       await writeAudit(connection, null, 'emergency_payment_decided', 'payment_request', String(row.payment_request_id), {
         reference: row.payment_reference,
@@ -160,7 +161,7 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
         instructionReference
       }, { previousStatus: 'Pending Finance Review', newStatus });
       await createNotification(connection, row.requesterId, 'Emergency request approved',
-        `${row.displayReference} was approved by ${row.recipient_name} and is ready for Petty Cash processing.`,
+        `${row.displayReference} was approved by ${row.recipient_name} and its payment status is now Payment Completed.`,
         `#/petty-cash/Instructions?instruction=${instructionId}`, 'payment', {
           module: 'Payments',
           relatedRecordId: String(row.payment_request_id),
@@ -228,7 +229,7 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
     }
     return res.json({
       message: decision === 'Approved'
-        ? 'Emergency payment request approved and recorded. It is now pending Petty Cash processing.'
+        ? 'Emergency payment request approved and its payment status is now Payment Completed.'
         : 'Emergency payment request rejected and recorded.',
       approval: {
         ...payload(row),

@@ -3221,10 +3221,11 @@ test('official requisition and purchase order PDFs render the supplied form temp
     pendingOrderPdf.buffer,
     'PURCHASE ORDER', 'Supplier:', 'P.O No:', 'Supplier Contact:', 'Type:',
     'Address:', 'Date:', 'Date of Delivery:',
-    'Item No.', 'Quantity', 'Unit', 'Description', 'Prepared By:', 'Approved By:',
+    'Item No.', 'Quantity', 'Unit', 'Description', 'Prepared By:',
     context.purchaseOrder.reference, context.supplier.name, context.supplier.address,
     users.procurement.name
   );
+  assert.ok(!pendingOrderPdfText.includes('Approved By:'));
   assert.doesNotMatch(
     pendingOrderPdfText,
     /Unit Price|Total Price|VAT:|Total Amount:|Total Amount in Words|Rwandan Francs|\bRWF\b/
@@ -3240,15 +3241,19 @@ test('official requisition and purchase order PDFs render the supplied form temp
     `/exports/record/purchaseOrder/${purchaseOrderId}/pdf`, users.procurement
   );
   assert.equal(approvedOrderPdf.response.status, 200);
-  assert.ok(pdfText(approvedOrderPdf.buffer).includes(admin.name),
+  const approvedOrderPdfText = pdfText(approvedOrderPdf.buffer);
+  assert.ok(approvedOrderPdfText.includes(admin.name),
     'Approved By must show the approver after approval');
+  assert.ok(approvedOrderPdfText.includes('Approved By:'));
+  assert.ok(!approvedOrderPdfText.includes('Prepared By:'),
+    'the supplier-facing approved order must omit the Prepared By signature');
 });
 
 test('official purchase order PDF embeds large WebP signatures with the supplied design palette', async () => {
   const context = await createAwardedPurchaseOrder('PDFWEBP');
   const signature = await webpSignature();
   await pool.execute(
-    'UPDATE purchase_orders SET prepared_signature = ?, approved_signature = ? WHERE id = ?',
+    "UPDATE purchase_orders SET prepared_signature = ?, approved_signature = ?, status = 'Approved', approved_at = NOW() WHERE id = ?",
     [signature, signature, context.purchaseOrder.id]
   );
 
@@ -3256,12 +3261,18 @@ test('official purchase order PDF embeds large WebP signatures with the supplied
     `/exports/record/purchaseOrder/${context.purchaseOrder.id}/pdf`, users.procurement
   );
   assert.equal(pdf.response.status, 200);
-  assertPdfIncludes(pdf.buffer, 'PURCHASE ORDER', 'Hope Haven', 'Prepared By:', 'Approved By:');
+  assertPdfIncludes(
+    pdf.buffer, 'PURCHASE ORDER', 'Hope Haven', 'Supplier:', 'P.O No:',
+    'Gentlemen:', 'Please furnish this office', 'Approved By:'
+  );
+  const purchaseOrderPdfText = pdfText(pdf.buffer);
+  assert.ok(!purchaseOrderPdfText.includes('Prepared By:'));
+  assert.ok(!purchaseOrderPdfText.includes('Activity and approval history'));
 
   const raw = pdf.buffer.toString('latin1');
   const imageCount = (raw.match(/\/Subtype\s*\/Image/g) || []).length;
-  assert.ok(imageCount >= 3,
-    `the logo and both WebP signatures should be embedded (found ${imageCount} image objects)`);
+  assert.ok(imageCount >= 2,
+    `the logo and approver WebP signature should be embedded (found ${imageCount} image objects)`);
   assert.match(raw, /0\.070\d*\s+0\.239\d*\s+0\.227\d*\s+(?:scn|SCN)/,
     'the masthead and accents should use the deep teal from the design reference');
   assert.match(raw, /0\.956\d*\s+0\.968\d*\s+0\.964\d*\s+(?:scn|SCN)/,
@@ -3271,11 +3282,12 @@ test('official purchase order PDF embeds large WebP signatures with the supplied
 
   const renderer = readFileSync(new URL('../src/services/exports.js', import.meta.url), 'utf8');
   assert.match(renderer, /fit: \[width - 24, 52\]/,
-    'both signatures should be embedded at the enlarged size');
-  const purchaseRenderer = renderer.slice(renderer.indexOf('async function drawPurchaseOrderDocument'));
-  assert.match(purchaseRenderer, /emptyRows: 0/,
-    'the purchase order must not add blank item rows below the real items');
-  assert.doesNotMatch(purchaseRenderer, /emptyRows: Math\.max\(0, 7 - itemRows\.length\)/);
+    'the approver signature should be embedded at the enlarged size');
+  const purchaseRenderer = renderer.match(
+    /async function drawPurchaseOrderDocument[\s\S]*?\n}\n\nexport async function renderRecordPdf/
+  )?.[0] || '';
+  assert.match(purchaseRenderer, /drawPurchaseOrderTable/);
+  assert.doesNotMatch(purchaseRenderer, /drawGenericRecordDocument/);
 });
 
 test('supplier RFQ email delivery, secure links, statuses and retry use the real SMTP path', async () => {
@@ -4564,7 +4576,8 @@ test('sending a purchase order to its supplier attaches the official signed PO P
     );
     const pdf = attachmentBuffer(raw, filename);
     assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
-    assertPdfIncludes(pdf, 'PURCHASE ORDER', purchaseOrder.reference, context.supplier.name, 'Prepared By:', 'Approved By:');
+    assertPdfIncludes(pdf, 'PURCHASE ORDER', purchaseOrder.reference, context.supplier.name, 'Approved By:');
+    assert.ok(!pdfText(pdf).includes('Prepared By:'));
     assert.ok(pdf.includes(Buffer.from('/Subtype /Image')), 'the official PDF should embed the uploaded signatures');
     assert.ok(!raw.includes('/supplier-pricing/quote?token='));
     assert.ok(!raw.includes('/#/supplier/RFQ?token='));
@@ -4959,8 +4972,7 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     assert.equal(grn.response.status, 201, grn.data.message);
     assert.equal(grn.data.purchaseOrderId, purchaseOrderId);
     assert.equal(grn.data.lines.length, 1);
-    assert.equal(grn.data.emailDelivery.ok, false, 'an unreachable SMTP provider is reported');
-    assert.match(grn.data.message, /email was not delivered/i);
+    assert.equal(grn.data.emailDelivery, null, 'the supplier email waits until both signatures are complete');
     createdGoodsReceiptIds.push(Number(grn.data.id));
     const [receivedCatalogItems] = await pool.execute(
       'SELECT id, quantity FROM items WHERE name = ? ORDER BY id',
@@ -4997,18 +5009,62 @@ test('sent suppliers create a Good Received Note from accepted lines without add
       `SELECT supplier_id AS supplierId, supplied_by AS suppliedBy,
          receiving_department AS receivingDepartment, received_by_name AS receivedByName,
          verified_by_name AS verifiedByName, received_signature AS receivedSignature,
-         verified_signature AS verifiedSignature, DATE_FORMAT(grn_date, '%Y-%m-%d') AS grnDate
+         verified_signature AS verifiedSignature, supervisor_id AS supervisorId,
+         signature_workflow_status AS signatureWorkflowStatus,
+         DATE_FORMAT(grn_date, '%Y-%m-%d') AS grnDate
         FROM goods_receipts WHERE id = ?`,
       [grn.data.id]
     );
     assert.equal(Number(grnRows[0].supplierId), Number(context.supplier.id));
     assert.match(grnRows[0].suppliedBy, new RegExp(context.supplier.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.equal(grnRows[0].receivingDepartment, order.departmentName);
-    assert.equal(grnRows[0].receivedByName, 'QA Receiver');
-    assert.equal(grnRows[0].verifiedByName, 'QA Verifier');
-    assert.match(grnRows[0].receivedSignature, /^data:image\/webp;base64,/);
-    assert.match(grnRows[0].verifiedSignature, /^data:image\/webp;base64,/);
+    assert.equal(grnRows[0].receivedByName, null);
+    assert.equal(grnRows[0].verifiedByName, null);
+    assert.equal(grnRows[0].receivedSignature, null);
+    assert.equal(grnRows[0].verifiedSignature, null);
     assert.equal(String(grnRows[0].grnDate).slice(0, 10), body.grnDate);
+    assert.equal(Number(grnRows[0].supervisorId), context.supervisor.id);
+    assert.equal(grnRows[0].signatureWorkflowStatus, 'Pending supervisor');
+
+    const reviewerQueue = await request('/portal/supervisor/goods-receipts', { user: context.supervisor });
+    assert.equal(reviewerQueue.response.status, 200, reviewerQueue.data.message);
+    const reviewerReceipt = reviewerQueue.data.goodsReceipts.find((entry) => Number(entry.id) === Number(grn.data.id));
+    assert.equal(reviewerReceipt?.signatureWorkflowStatus, 'Pending supervisor');
+    assert.equal(reviewerReceipt?.items[0]?.itemName, acceptedLine.itemName);
+    assert.equal(reviewerReceipt?.items[0]?.unit, acceptedLine.unit);
+    const reviewerSignature = await request(`/portal/supervisor/goods-receipts/${grn.data.id}/signature`, {
+      method: 'POST', user: context.supervisor, body: { signature }
+    });
+    assert.equal(reviewerSignature.response.status, 200, reviewerSignature.data.message);
+    assert.equal(reviewerSignature.data.signatureWorkflowStatus, 'Pending procurement');
+
+    const procurementQueue = await request('/goods-receipts/pending-procurement-signatures', {
+      user: users.procurement
+    });
+    assert.equal(procurementQueue.response.status, 200, procurementQueue.data.message);
+    const pendingProcurementReceipt = procurementQueue.data.goodsReceipts
+      .find((entry) => Number(entry.id) === Number(grn.data.id));
+    assert.equal(pendingProcurementReceipt?.signatureWorkflowStatus, 'Pending procurement');
+    assert.equal(pendingProcurementReceipt?.items[0]?.unit, acceptedLine.unit);
+    const procurementSignature = await request(`/goods-receipts/${grn.data.id}/procurement-signature`, {
+      method: 'PATCH', user: users.procurement, body: { signature }
+    });
+    assert.equal(procurementSignature.response.status, 200, procurementSignature.data.message);
+    assert.equal(procurementSignature.data.signatureWorkflowStatus, 'Completed');
+    assert.equal(procurementSignature.data.emailDelivery.ok, false, 'an unreachable SMTP provider is reported after signatures');
+    assert.match(procurementSignature.data.message, /email was not delivered/i);
+
+    const supplierView = await request('/goods-receipts/sent-suppliers', { user: users.procurement });
+    const viewedOrder = supplierView.data.sentSuppliers
+      .find((entry) => entry.supplierName === context.supplier.name)
+      ?.purchaseOrders.find((entry) => entry.id === purchaseOrderId);
+    const viewedReceipt = viewedOrder?.goodsReceipts.find((entry) => Number(entry.id) === Number(grn.data.id));
+    assert.equal(viewedReceipt?.verifiedByName, context.supervisor.name);
+    assert.match(viewedReceipt?.verifiedSignature || '', /^data:image\/webp;base64,/);
+    assert.ok(viewedReceipt?.reviewerSignedAt, 'the Reviewer signature date should be visible');
+    assert.equal(viewedReceipt?.receivedByName, users.procurement.name);
+    assert.match(viewedReceipt?.receivedSignature || '', /^data:image\/webp;base64,/);
+    assert.ok(viewedReceipt?.procurementSignedAt, 'the Procurement signature date should be visible');
 
     const [grnLines] = await pool.execute(
       'SELECT item_id AS itemId, quantity, comment FROM goods_receipt_items WHERE goods_receipt_id = ?',
@@ -5047,6 +5103,167 @@ test('sent suppliers create a Good Received Note from accepted lines without add
     assert.equal(deniedGrn.response.status, 409, deniedGrn.data.message);
     assert.match(deniedGrn.data.message, /Allow this supplier/i);
   } finally {
+    for (const name of envNames) {
+      if (savedEnv[name] === undefined) delete process.env[name];
+      else process.env[name] = savedEnv[name];
+    }
+  }
+});
+
+test('Reviewers sign only their assigned Good Received Notes before Procurement completes them', async () => {
+  const stamp = Date.now();
+  const department = await createDepartment(`QA GRN signature department ${stamp}`);
+  const reviewer = await createUser(
+    'QA GRN Reviewer', `qa.grn.reviewer.${stamp}@example.org`, 'supervisor', department.id
+  );
+  const otherReviewer = await createUser(
+    'QA Other GRN Reviewer', `qa.grn.other-reviewer.${stamp}@example.org`, 'supervisor', department.id
+  );
+  const item = await createInventoryItem(`QA GRN signature item ${stamp}`, 0, 2, department.id);
+  const reference = `QA-GRN-SIG-${stamp}`;
+  const [created] = await pool.execute(
+    `INSERT INTO goods_receipts
+       (reference, source, received_by, receiving_department, supervisor_id, signature_workflow_status)
+     VALUES (?, ?, ?, ?, ?, 'Pending forwarding')`,
+    [reference, 'QA signature workflow', users.procurement.id, department.name, reviewer.id]
+  );
+  const receiptId = Number(created.insertId);
+  createdGoodsReceiptIds.push(receiptId);
+  await pool.execute(
+    'INSERT INTO goods_receipt_items (goods_receipt_id, item_id, quantity) VALUES (?, ?, ?)',
+    [receiptId, item.id, 3]
+  );
+
+  const hiddenQueue = await request('/portal/supervisor/goods-receipts', { user: otherReviewer });
+  assert.equal(hiddenQueue.response.status, 200, hiddenQueue.data.message);
+  assert.equal(hiddenQueue.data.goodsReceipts.some((receipt) => Number(receipt.id) === receiptId), false);
+  const outOfScopeSign = await request(`/portal/supervisor/goods-receipts/${receiptId}/signature`, {
+    method: 'POST', user: otherReviewer, body: { signature: await imageSignature() }
+  });
+  assert.equal(outOfScopeSign.response.status, 404);
+
+  const forward = await request(`/goods-receipts/${receiptId}/forward-to-reviewer`, {
+    method: 'POST', user: users.procurement, body: {}
+  });
+  assert.equal(forward.response.status, 200, forward.data.message);
+  assert.equal(forward.data.signatureWorkflowStatus, 'Pending supervisor');
+  const reviewerQueue = await request('/portal/supervisor/goods-receipts', { user: reviewer });
+  assert.equal(reviewerQueue.response.status, 200, reviewerQueue.data.message);
+  const receipt = reviewerQueue.data.goodsReceipts.find((entry) => Number(entry.id) === receiptId);
+  assert.equal(receipt?.items[0]?.itemName, item.name);
+  assert.equal(receipt?.items[0]?.unit, item.unit || 'unit');
+  assert.equal(receipt?.signatureWorkflowStatus, 'Pending supervisor');
+
+  const signature = await imageSignature();
+  const reviewerSign = await request(`/portal/supervisor/goods-receipts/${receiptId}/signature`, {
+    method: 'POST', user: reviewer, body: { signature }
+  });
+  assert.equal(reviewerSign.response.status, 200, reviewerSign.data.message);
+  assert.equal(reviewerSign.data.signatureWorkflowStatus, 'Pending procurement');
+
+  const procurementQueue = await request('/goods-receipts/pending-procurement-signatures', {
+    user: users.procurement
+  });
+  assert.equal(procurementQueue.response.status, 200, procurementQueue.data.message);
+  assert.ok(procurementQueue.data.goodsReceipts.some((entry) => Number(entry.id) === receiptId));
+  const procurementSign = await request(`/goods-receipts/${receiptId}/procurement-signature`, {
+    method: 'PATCH', user: users.procurement, body: { signature }
+  });
+  assert.equal(procurementSign.response.status, 200, procurementSign.data.message);
+  assert.equal(procurementSign.data.signatureWorkflowStatus, 'Completed');
+
+  const [rows] = await pool.execute(
+    `SELECT supervisor_signature AS supervisorSignature, procurement_signature AS procurementSignature,
+        signature_workflow_status AS signatureWorkflowStatus
+       FROM goods_receipts WHERE id = ?`,
+    [receiptId]
+  );
+  assert.match(rows[0].supervisorSignature, /^data:image\/webp;base64,/);
+  assert.match(rows[0].procurementSignature, /^data:image\/webp;base64,/);
+  assert.equal(rows[0].signatureWorkflowStatus, 'Completed');
+});
+
+test('Procurement emails the signed GRN PDF to the supplier after signing', async () => {
+  const envNames = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_REQUIRE_TLS', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMTP_FROM_NAME', 'APP_BASE_URL'];
+  const savedEnv = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+  let relay = null;
+  try {
+    relay = await startTestSmtp();
+    process.env.SMTP_HOST = '127.0.0.1';
+    process.env.SMTP_PORT = String(relay.port);
+    process.env.SMTP_SECURE = 'false';
+    process.env.SMTP_REQUIRE_TLS = 'false';
+    process.env.SMTP_USER = `qa.grn.signed.${Date.now()}@example.test`;
+    process.env.SMTP_PASS = 'QaLocalRelayPass!2026';
+    process.env.SMTP_FROM = 'qa.grn.sender@hopehaven.test';
+    process.env.SMTP_FROM_NAME = 'Hope Haven QA';
+    process.env.APP_BASE_URL = 'http://localhost:5173';
+
+    const stamp = Date.now();
+    const department = await createDepartment(`QA GRN signed email department ${stamp}`);
+    const reviewer = await createUser(
+      'QA GRN email Reviewer', `qa.grn.email.reviewer.${stamp}@example.org`, 'supervisor', department.id
+    );
+    const supplierEmail = `qa.grn.signed.supplier.${stamp}@example.test`;
+    const supplierName = `QA GRN signed supplier ${stamp}`;
+    const supplierResponse = await request('/suppliers', {
+      method: 'POST', user: admin,
+      body: { name: supplierName, email: supplierEmail }
+    });
+    assert.equal(supplierResponse.response.status, 201, supplierResponse.data.message);
+    createdSupplierIds.push(supplierResponse.data.id);
+
+    const item = await createInventoryItem(`QA GRN signed email item ${stamp}`, 0, 2, department.id);
+    const reference = `QA-GRN-EMAIL-${stamp}`;
+    const [created] = await pool.execute(
+      `INSERT INTO goods_receipts
+         (reference, source, received_by, supplier_id, supplied_by, receiving_department,
+          grn_date, supervisor_id, verified_by_name, verified_signature,
+          supervisor_signature, supervisor_signed_by, supervisor_signed_at,
+          signature_workflow_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'Pending procurement')`,
+      [
+        reference, 'QA signed email workflow', users.procurement.id,
+        supplierResponse.data.id, supplierName, department.name,
+        new Date().toISOString().slice(0, 10), reviewer.id, reviewer.name,
+        await imageSignature(), await imageSignature(), reviewer.id
+      ]
+    );
+    const receiptId = Number(created.insertId);
+    createdGoodsReceiptIds.push(receiptId);
+    await pool.execute(
+      'INSERT INTO goods_receipt_items (goods_receipt_id, item_id, quantity, comment) VALUES (?, ?, ?, ?)',
+      [receiptId, item.id, 2, 'QA signed delivery']
+    );
+
+    const queue = await request('/goods-receipts/pending-procurement-signatures', {
+      user: users.procurement
+    });
+    assert.equal(queue.response.status, 200, queue.data.message);
+    const queuedReceipt = queue.data.goodsReceipts.find((entry) => Number(entry.id) === receiptId);
+    assert.equal(queuedReceipt?.signatureWorkflowStatus, 'Pending procurement');
+    assert.equal(queuedReceipt?.items[0]?.unit, item.unit || 'unit');
+
+    const signature = await imageSignature();
+    const completed = await request(`/goods-receipts/${receiptId}/procurement-signature`, {
+      method: 'PATCH', user: users.procurement, body: { signature }
+    });
+    assert.equal(completed.response.status, 200, completed.data.message);
+    assert.equal(completed.data.signatureWorkflowStatus, 'Completed');
+    assert.equal(completed.data.emailDelivery.ok, true, completed.data.message);
+    assert.equal(completed.data.emailRecipient.toLowerCase(), supplierEmail.toLowerCase());
+    assert.equal(relay.messages.length, 1, 'the signed GRN should be emailed once');
+
+    const filename = `${reference}.pdf`;
+    const raw = relay.messages[0];
+    assert.ok(raw.includes(`filename=${filename}`) || raw.includes(`filename="${filename}"`));
+    const pdf = attachmentBuffer(raw, filename);
+    assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+    assertPdfIncludes(pdf, 'GOOD RECEIVED NOTE', reference);
+    assertPdfIncludes(pdf, 'Signed:');
+    assert.ok(pdf.includes(Buffer.from('/Subtype /Image')), 'the signed PDF should include the signatures');
+  } finally {
+    if (relay) await relay.close();
     for (const name of envNames) {
       if (savedEnv[name] === undefined) delete process.env[name];
       else process.env[name] = savedEnv[name];
@@ -5216,10 +5433,25 @@ test('an allowed supplier receives the Good Received Note PDF by email', async (
     });
     assert.equal(grn.response.status, 201, grn.data.message);
     createdGoodsReceiptIds.push(Number(grn.data.id));
-    assert.equal(grn.data.emailDelivery.ok, true, grn.data.message);
-    assert.equal(grn.data.emailDelivery.accepted, 1);
-    assert.equal(grn.data.emailRecipient.toLowerCase(), context.supplier.email.toLowerCase());
-    assert.equal(relay.messages.length - messageCountBeforeGrn, 1, 'only the GRN should be emailed');
+    assert.equal(grn.data.signatureWorkflowStatus, 'Pending supervisor');
+    assert.equal(grn.data.emailDelivery, null, 'the note is not emailed before signatures');
+    assert.equal(relay.messages.length, messageCountBeforeGrn, 'email waits for both signatures');
+
+    const reviewerSigned = await request(`/portal/supervisor/goods-receipts/${grn.data.id}/signature`, {
+      method: 'POST', user: context.supervisor, body: { signature }
+    });
+    assert.equal(reviewerSigned.response.status, 200, reviewerSigned.data.message);
+    assert.equal(reviewerSigned.data.signatureWorkflowStatus, 'Pending procurement');
+
+    const procurementSigned = await request(`/goods-receipts/${grn.data.id}/procurement-signature`, {
+      method: 'PATCH', user: users.procurement, body: { signature }
+    });
+    assert.equal(procurementSigned.response.status, 200, procurementSigned.data.message);
+    assert.equal(procurementSigned.data.signatureWorkflowStatus, 'Completed');
+    assert.equal(procurementSigned.data.emailDelivery.ok, true, procurementSigned.data.message);
+    assert.equal(procurementSigned.data.emailDelivery.accepted, 1);
+    assert.equal(procurementSigned.data.emailRecipient.toLowerCase(), context.supplier.email.toLowerCase());
+    assert.equal(relay.messages.length - messageCountBeforeGrn, 1, 'the signed GRN should be emailed once');
 
     const raw = relay.messages[relay.messages.length - 1];
     const filename = `${grn.data.reference}.pdf`;

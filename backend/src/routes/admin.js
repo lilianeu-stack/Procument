@@ -202,16 +202,26 @@ router.delete('/rbac/roles/:slug', allowPermission('manage', 'Roles'), async (re
   } finally { connection.release(); }
 });
 
+async function permissionCatalog() {
+  const [permissions] = await pool.query(
+    `SELECT id, action_slug AS actionSlug, action, subject,
+        own_user_only AS ownUserOnly, description
+       FROM permissions ORDER BY subject, action`
+  );
+  return permissions.map((permission) => ({
+    ...permission, ownUserOnly: Boolean(permission.ownUserOnly)
+  }));
+}
+
 router.get('/rbac/permissions', allowPermission('manage', 'Permissions'), async (_req, res, next) => {
   try {
-    const [permissions] = await pool.query(
-      `SELECT id, action_slug AS actionSlug, action, subject,
-          own_user_only AS ownUserOnly, description
-         FROM permissions ORDER BY subject, action`
-    );
-    return res.json({ permissions: permissions.map((permission) => ({
-      ...permission, ownUserOnly: Boolean(permission.ownUserOnly)
-    })) });
+    return res.json({ permissions: await permissionCatalog() });
+  } catch (error) { return next(error); }
+});
+
+router.get('/rbac/users/permissions', allowPermission('manage', 'Users'), async (_req, res, next) => {
+  try {
+    return res.json({ permissions: await permissionCatalog() });
   } catch (error) { return next(error); }
 });
 

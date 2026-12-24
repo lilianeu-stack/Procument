@@ -223,7 +223,9 @@ export default function PageContent({
     content = <GoodsReceiptsPage
       user={data.user}
       sentSuppliers={data.grnSuppliers}
+      pendingProcurementSignatures={data.pendingProcurementSignatures}
       onCreateSupplierGRN={actions.onCreateSupplierGRN}
+      onSignProcurementGRN={actions.onSignProcurementGRN}
       onSupplierDecision={actions.onSupplierDecision}
     />;
   } else if (page === 'Store requests') {
@@ -249,6 +251,8 @@ export default function PageContent({
       onUserActivity={actions.onUserActivity}
       onReportFilters={setLocalParams}
       onGetAssignableRoles={actions.onGetAssignableRoles}
+      onGetUserPermissions={actions.onGetUserPermissions}
+      onUpdateUserPermissions={actions.onUpdateUserPermissions}
     />;
   }
 

@@ -92,6 +92,8 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   const purchaseOrderDecisionRules = permissionsForApiRequest('PATCH', '/purchase-orders/3/decision');
   const requisitionRules = permissionsForApiRequest('GET', '/requisitions');
   const requesterCreateRules = permissionsForApiRequest('POST', '/requisitions');
+  const supervisorGrnReadRules = permissionsForApiRequest('GET', '/portal/supervisor/goods-receipts');
+  const supervisorGrnSignRules = permissionsForApiRequest('POST', '/portal/supervisor/goods-receipts/42/signature');
 
   assert.equal(hasApiPermission([
     { action: 'read', subject: 'Requisition', ownUserOnly: true }
@@ -117,13 +119,23 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   assert.equal(hasApiPermission([
     { action: 'create', subject: 'Requisition', ownUserOnly: true }
   ], requesterCreateRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'review', subject: 'GoodsReceipt', ownUserOnly: false }
+  ], supervisorGrnReadRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'review', subject: 'GoodsReceipt', ownUserOnly: false }
+  ], supervisorGrnSignRules), true);
+  assert.equal(hasApiPermission([
+    { action: 'review', subject: 'Requisition', ownUserOnly: false }
+  ], supervisorGrnSignRules), false);
 });
 
 test('user-management APIs require an all-scope Manage Users grant', () => {
   const permissions = [
     permissionsForApiRequest('GET', '/admin/users'),
     permissionsForApiRequest('GET', '/admin/departments'),
-    permissionsForApiRequest('PUT', '/admin/rbac/users/42/roles')
+    permissionsForApiRequest('PUT', '/admin/rbac/users/42/roles'),
+    permissionsForApiRequest('GET', '/admin/rbac/users/permissions')
   ];
   const manageUsers = [{ action: 'manage', subject: 'Users', ownUserOnly: false }];
 

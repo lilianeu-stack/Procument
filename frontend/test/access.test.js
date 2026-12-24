@@ -149,6 +149,19 @@ test('Read Inventory does not leak another portal’s inventory pages', () => {
   }
 });
 
+test('Reviewers can access and navigate to Good Received Notes only with the review grant', () => {
+  const reviewer = {
+    role: 'supervisor',
+    roles: ['supervisor'],
+    permissions: [{ action: 'review', subject: 'GoodsReceipt' }]
+  };
+  assert.equal(canAccessPage(reviewer, 'Good Received Notes'), true);
+  assert.equal(canAccessPage({ ...reviewer, permissions: [] }, 'Good Received Notes'), false);
+  const navigation = roleNavigationGroupsForUser(reviewer)
+    .find((group) => group.role === 'supervisor');
+  assert.ok(navigation.links.some((link) => link.name === 'Good Received Notes'));
+});
+
 test('Administrator keeps its shared pages while other portals stay isolated', () => {
   const admin = {
     role: 'admin',

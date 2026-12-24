@@ -1,4 +1,5 @@
 import { ArrowUpFromLine, PackageMinus } from 'lucide-react';
+import ViewButton from '../components/ui/ViewButton.jsx';
 import { dateTimeLabel } from '../utils/format.js';
 
 function readField(lines, prefix) {
@@ -108,10 +109,7 @@ export default function StockIssuanceNotification({
     </dl>
 
     <footer className="mt-3 flex flex-wrap items-center justify-between gap-2">
-      <button type="button" disabled={!canOpen} onClick={() => onView?.(notification)}
-        className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-strong bg-white px-3 py-1.5 text-[10px] font-extrabold text-black hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:cursor-not-allowed">
-        View Issuance Details
-      </button>
+      <ViewButton disabled={!canOpen} onClick={() => onView?.(notification)}>View Issuance Details</ViewButton>
       {actions}
     </footer>
   </article>;

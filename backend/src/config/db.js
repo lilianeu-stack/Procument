@@ -475,6 +475,14 @@ export async function applySchemaMigrations() {
     { table: 'goods_receipts', column: 'received_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN received_signature LONGTEXT NULL AFTER verified_by_name' },
     { table: 'goods_receipts', column: 'verified_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN verified_signature LONGTEXT NULL AFTER received_signature' },
     { table: 'goods_receipts', column: 'grn_date', ddl: 'ALTER TABLE goods_receipts ADD COLUMN grn_date DATE NULL AFTER verified_signature' },
+    { table: 'goods_receipts', column: 'supervisor_id', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_id INT UNSIGNED NULL AFTER grn_date' },
+    { table: 'goods_receipts', column: 'supervisor_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_signature LONGTEXT NULL AFTER supervisor_id' },
+    { table: 'goods_receipts', column: 'supervisor_signed_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_signed_by INT UNSIGNED NULL AFTER supervisor_signature' },
+    { table: 'goods_receipts', column: 'supervisor_signed_at', ddl: 'ALTER TABLE goods_receipts ADD COLUMN supervisor_signed_at DATETIME NULL AFTER supervisor_signed_by' },
+    { table: 'goods_receipts', column: 'procurement_signature', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signature LONGTEXT NULL AFTER supervisor_signed_at' },
+    { table: 'goods_receipts', column: 'procurement_signed_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signed_by INT UNSIGNED NULL AFTER procurement_signature' },
+    { table: 'goods_receipts', column: 'procurement_signed_at', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signed_at DATETIME NULL AFTER procurement_signed_by' },
+    { table: 'goods_receipts', column: 'signature_workflow_status', ddl: "ALTER TABLE goods_receipts ADD COLUMN signature_workflow_status ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Completed') NOT NULL DEFAULT 'Not required' AFTER procurement_signed_at" },
     { table: 'goods_receipt_items', column: 'comment', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN comment TEXT NULL AFTER quantity' },
     { table: 'goods_receipts', column: 'comments', ddl: 'ALTER TABLE goods_receipts ADD COLUMN comments TEXT NULL AFTER updated_at' },
     { table: 'goods_receipts', column: 'idempotency_key', ddl: 'ALTER TABLE goods_receipts ADD COLUMN idempotency_key VARCHAR(80) NULL AFTER comments' },
@@ -532,6 +540,42 @@ export async function applySchemaMigrations() {
     const [[row]] = await pool.query('SELECT name FROM schema_migrations WHERE name = ?', [name]);
     return Boolean(row);
   };
+
+  if (!(await migrationApplied('goods-receipt-signature-workflow-v1'))) {
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending supervisor','Pending procurement','Complete','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query(
+      `UPDATE goods_receipts SET signature_workflow_status = 'Completed'
+       WHERE signature_workflow_status = 'Complete'`
+    );
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending supervisor','Pending procurement','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('goods-receipt-signature-workflow-v1')");
+  }
+
+  if (!(await migrationApplied('goods-receipt-signature-workflow-v2'))) {
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Complete','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query(
+      `UPDATE goods_receipts SET signature_workflow_status = 'Completed'
+       WHERE signature_workflow_status = 'Complete'`
+    );
+    await pool.query(
+      `ALTER TABLE goods_receipts MODIFY COLUMN signature_workflow_status
+       ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Completed')
+       NOT NULL DEFAULT 'Not required'`
+    );
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('goods-receipt-signature-workflow-v2')");
+  }
 
   if (!(await migrationApplied('stock-issuance-notification-body-text'))) {
     await pool.query('ALTER TABLE notifications MODIFY COLUMN body TEXT NOT NULL');
@@ -1691,6 +1735,26 @@ export async function applySchemaMigrations() {
   ];
   for (const migration of emergencyApprovalColumns) {
     if (!(await columnExists('emergency_payment_approval_requests', migration.column))) await pool.query(migration.ddl);
+  }
+  if (!(await migrationApplied('forward-pending-good-received-notes-v1'))) {
+    await pool.query(`
+      UPDATE goods_receipts
+         SET signature_workflow_status = 'Pending supervisor'
+       WHERE signature_workflow_status = 'Pending forwarding'
+         AND supervisor_id IS NOT NULL
+    `);
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('forward-pending-good-received-notes-v1')");
+  }
+  if (!(await migrationApplied('approved-emergency-payment-status-v1'))) {
+    await pool.query(`
+      UPDATE payment_requests pr
+      JOIN emergency_payment_approval_requests approval
+        ON approval.payment_request_id = pr.id AND approval.status = 'Approved'
+         SET pr.status = 'Payment Completed',
+             pr.completed_at = COALESCE(pr.completed_at, approval.decided_at, UTC_TIMESTAMP())
+       WHERE pr.is_emergency = 1 AND pr.status = 'Pending Petty Cash Acceptance'
+    `);
+    await pool.query("INSERT INTO schema_migrations (name) VALUES ('approved-emergency-payment-status-v1')");
   }
   if (!(await constraintExists('payment_requests', 'fk_payment_req_finance_reviewer'))) {
     await pool.query(
