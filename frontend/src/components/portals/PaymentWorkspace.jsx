@@ -739,8 +739,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
           <section className="space-y-4">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Request details</p>
-              <p className="mt-1 text-xs text-black/70">Enter the emergency request information.</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black">Request details</p>
+              <p className="mt-1 text-xs text-black">Enter the emergency request information.</p>
             </div>
             <label className="block text-xs font-bold">Request title
               <input required maxLength={180} value={emergencyForm.title}
@@ -778,8 +778,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           {emergencyForm.requestType === 'GOODS' && <section className="space-y-4 border-t border-subtle pt-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Items</p>
-                <p className="mt-1 text-xs text-black/70">Add the items needed for this goods request.</p>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-black">Items</p>
+                <p className="mt-1 text-xs text-black">Add the items needed for this goods request.</p>
               </div>
               <button type="button" onClick={() => setEmergencyForm((current) => ({
                 ...current,
@@ -796,7 +796,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
                         ...current,
                         items: current.items.filter((_, i) => i !== index)
                       }))}
-                      className="text-xs font-semibold text-red-600 hover:underline">Remove</button>}
+                      className="text-xs font-semibold text-black hover:underline">Remove</button>}
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="block text-xs font-bold">Item name
@@ -839,8 +839,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
 
           <section className="space-y-4 border-t border-subtle pt-4">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Approver &amp; payment</p>
-              <p className="mt-1 text-xs text-black/70">Select the approver and the payment method for this emergency request.</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black">Approver &amp; payment</p>
+              <p className="mt-1 text-xs text-black">Select the approver and the payment method for this emergency request.</p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block text-xs font-bold">Approver name

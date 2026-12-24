@@ -18,12 +18,14 @@ import PortalMessages from './components/portals/PortalMessages.jsx';
 import PortalNotifications from './components/portals/PortalNotifications.jsx';
 import PortalProfile from './components/portals/PortalProfile.jsx';
 import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
+import FinancePaymentDocumentsPage from './pages/FinancePaymentDocumentsPage.jsx';
 import DocumentArchivePage from './components/portals/DocumentArchivePage.jsx';
 import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
 import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
 import SupervisorRequests from './components/portals/SupervisorRequests.jsx';
 import SupervisorApprovals from './components/portals/SupervisorApprovals.jsx';
 import SupervisorStock from './components/portals/SupervisorStock.jsx';
+import SupervisorGoodsReceipts from './components/portals/SupervisorGoodsReceipts.jsx';
 import StockKeeperDashboard from './components/portals/StockKeeperDashboard.jsx';
 import StockKeeperNotifications from './components/portals/StockKeeperNotifications.jsx';
 import StockKeeperBinCards from './components/portals/StockKeeperBinCards.jsx';
@@ -50,7 +52,7 @@ import {
   ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
   defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
   resolvePageForUser, roleLabelForUser,
-  PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
+  PAYMENT_DOCUMENTS_PAGE, PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
@@ -75,7 +77,7 @@ const initialData = {
   rfqs: [],
   quotations: [],
   purchaseOrders: [],
-  goodsReceipts: [], grnSuppliers: [],
+  goodsReceipts: [], grnSuppliers: [], pendingProcurementSignatures: [],
   invoices: [],
   storeRequests: [],
   users: [],
@@ -200,8 +202,7 @@ async function loadPortalExtras(portal, page, user = null) {
       ]);
       return { approvalRequests, requesters: users };
     }
-    if (page === 'My Procurement Requests' || page === 'My Request History'
-      || page === 'Create Purchase Request') {
+    if (page === 'My Procurement Requests' || page === 'Create Purchase Request') {
       return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
     }
     if (page === 'Stock Overview') {
@@ -218,6 +219,7 @@ export default function App() {
   const [route, setRoute] = useState(readRoute);
   const [data, setData] = useState(initialData);
   const [search, setSearch] = useState('');
+  const [headerRequestReference, setHeaderRequestReference] = useState({ requestId: '', reference: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
@@ -258,6 +260,15 @@ export default function App() {
     setSearch('');
     setMobileNav(false);
   }
+
+  const onRequestReferenceChange = useCallback((requestId, reference) => {
+    const normalizedId = String(requestId || '');
+    const normalizedReference = String(reference || '');
+    setHeaderRequestReference((current) =>
+      current.requestId === normalizedId && current.reference === normalizedReference
+        ? current
+        : { requestId: normalizedId, reference: normalizedReference });
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setRoute(readRoute());
@@ -461,7 +472,8 @@ export default function App() {
         const empty = {
           requisitions: [], receivedRequests: [], inventory: { items: [] }, suppliers: { suppliers: [] },
           rfqs: { rfqs: [] }, purchaseOrders: { purchaseOrders: [] }, goodsReceipts: { goodsReceipts: [] },
-          grnSuppliers: { sentSuppliers: [] }, invoices: { invoices: [] }, storeRequests: { storeRequests: [] },
+          grnSuppliers: { sentSuppliers: [] }, pendingProcurementSignatures: { goodsReceipts: [] },
+          invoices: { invoices: [] }, storeRequests: { storeRequests: [] },
           notifications: { notifications: [] }, committee: { members: [] }
         };
         const needsRequisitions = may('Requisitions') || may('Approvals')
@@ -471,7 +483,7 @@ export default function App() {
           .includes(activePage);
         const [
           dashboard, requisitions, receivedRequests, inventory, suppliers, rfqs, purchaseOrders,
-          goodsReceipts, grnSuppliers, invoices, storeRequests, notifications, committee,
+          goodsReceipts, grnSuppliers, pendingProcurementSignatures, invoices, storeRequests, notifications, committee,
           receivedRequestStats, rfqStats
         ] = await Promise.all([
           activePage === 'Overview' && may('Overview') ? api('/dashboard') : Promise.resolve(null),
@@ -497,6 +509,9 @@ export default function App() {
           may('Goods receipts')
             ? api('/goods-receipts/sent-suppliers')
             : Promise.resolve(empty.grnSuppliers),
+          may('Goods receipts') && ['admin', 'procurement'].includes(user.role)
+            ? api('/goods-receipts/pending-procurement-signatures')
+            : Promise.resolve(empty.pendingProcurementSignatures),
           Promise.resolve(empty.invoices),
           may('Store requests') ? api(filtered('/store-requests')) : Promise.resolve(empty.storeRequests),
           may('Notifications') ? api('/notifications') : Promise.resolve(empty.notifications),
@@ -543,6 +558,7 @@ export default function App() {
           purchaseOrders: purchaseOrders.purchaseOrders || [],
           goodsReceipts: goodsReceipts.goodsReceipts || [],
           grnSuppliers: grnSuppliers.sentSuppliers || [],
+          pendingProcurementSignatures: pendingProcurementSignatures.goodsReceipts || [],
           invoices: invoices.invoices || [],
           storeRequests: storeRequests.storeRequests || [], notifications: notifications.notifications || [],
           committeeMembers: committee.members || [],
@@ -723,6 +739,11 @@ export default function App() {
       resubmitRequesterRequest: (id, payload = {}) => post(`/portal/requester/requisitions/${id}/resubmit`, payload),
       getSupervisorRequests: (params = {}) => api(`/portal/supervisor/requisitions${toQuery(params)}`),
       getSupervisorRequest: (id) => api(`/portal/supervisor/requisitions/${id}`),
+      getSupervisorGoodsReceipts: () => api('/portal/supervisor/goods-receipts'),
+      signSupervisorGoodsReceipt: (id, signature) =>
+        post(`/portal/supervisor/goods-receipts/${id}/signature`, { signature }),
+      getPendingProcurementSignatures: () => api('/goods-receipts/pending-procurement-signatures'),
+      getReceiptsAwaitingReviewerForward: () => api('/goods-receipts/pending-reviewer-forward'),
       decideRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/decision`, payload),
       getHodRequests: (params = {}) => api(`/portal/hod/requisitions${toQuery(params)}`),
       getHodRequest: (id) => api(`/portal/hod/requisitions/${id}`),
@@ -819,6 +840,11 @@ export default function App() {
       },
       deleteNotification: async (id) => {
         const result = await api(`/notifications/${id}`, { method: 'DELETE' });
+        await refreshSidebarCounts();
+        return result;
+      },
+      deleteAllNotifications: async () => {
+        const result = await api('/notifications', { method: 'DELETE' });
         await refreshSidebarCounts();
         return result;
       },
@@ -1071,6 +1097,8 @@ export default function App() {
     onRequisitionDecision: (id, decision) => mutate(`/requisitions/${id}/decision`, { decision }, 'PATCH'),
     onAddItem: (form) => mutate('/inventory/items', form),
     onCreateSupplierGRN: (form) => mutate('/goods-receipts/from-supplier', form),
+    onSignProcurementGRN: (id, signature) =>
+      mutate(`/goods-receipts/${id}/procurement-signature`, { signature }, 'PATCH'),
     onSupplierDecision: (purchaseOrderId, decision, reason) =>
       mutate('/goods-receipts/supplier-decision', { purchaseOrderId, decision, reason }),
     onCreateSupplier: (form) => mutate('/suppliers', form),
@@ -1132,6 +1160,7 @@ export default function App() {
     onStoreDecision: (id, decision) => mutate(`/store-requests/${id}/decision`, { decision }, 'PATCH'),
     onIssueStoreRequest: (id) => mutate(`/store-requests/${id}/issue`, {}, 'PATCH'),
     onCreateUser: (form) => mutate('/admin/users', form),
+    onImportCommitteeMembers: (form) => mutate('/admin/users/import-committee-members', form),
     onToggleUser: (id, active) => mutate(`/admin/users/${id}/status`, { active }, 'PATCH'),
     onCreateDepartment: (form) => mutate('/admin/departments', form),
     onDepartmentUsers: (id) => api(`/admin/departments/${id}/users`),
@@ -1145,12 +1174,26 @@ export default function App() {
     onUserActivity: (id) => api(`/admin/users/${id}/activity`),
     onGetRbacRoles: () => api('/admin/rbac/roles'),
     onGetAssignableRoles: () => api('/admin/users/assignable-roles'),
+    onGetUserPermissions: () => api('/admin/rbac/users/permissions'),
     onGetRbacPermissions: () => api('/admin/rbac/permissions'),
     onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
     onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),
     onDeleteRbacRole: (slug) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, {}, 'DELETE'),
     onUpdateUserRoles: (id, roleSlugs) => mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT'),
-    onUpdateUserPermissions: (id, permissionSlugs) => mutate(`/admin/rbac/users/${id}/permissions`, { permissionSlugs }, 'PUT'),
+    onUpdateUserPermissions: async (id, permissionSlugs) => {
+      const result = await mutate(`/admin/rbac/users/${id}/permissions`, { permissionSlugs }, 'PUT');
+      if (Number(id) === Number(user?.id)) {
+        setData((current) => ({
+          ...current,
+          users: current.users.map((person) => Number(person.id) === Number(id)
+            ? { ...person, permissionSlugs: result.permissionSlugs }
+            : person)
+        }));
+      } else {
+        await loadData();
+      }
+      return result;
+    },
     onUpdateRolePermissions: (slug, permissionSlugs) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT'),
     onCreateRbacPermission: (form) => mutate('/admin/rbac/permissions', form),
     onUpdateRbacPermission: (id, form) => mutate(`/admin/rbac/permissions/${id}`, form, 'PATCH'),
@@ -1166,16 +1209,40 @@ export default function App() {
     : portal === 'finance' ? 'Finance Dashboard'
       : portal === 'hod' ? 'HOD Dashboard'
         : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
+  const isProcessingPage = activePage === PROCUREMENT_PROCESSING_PAGE;
+  const isReceivedRequestsPage = activePage === RECEIVED_REQUESTS_PAGE;
+  const headerRequestId = isReceivedRequestsPage
+    ? route.query?.view || route.query?.request || ''
+    : isProcessingPage ? route.query?.request || route.query?.view || '' : '';
+  const headerReference = headerRequestReference.requestId === String(headerRequestId)
+    ? headerRequestReference.reference : '';
+  const headerBreadcrumbs = isProcessingPage || isReceivedRequestsPage
+    ? [
+      { label: 'Dashboard', onClick: () => go('admin', 'Overview') },
+      {
+        label: 'Request received',
+        ...(isProcessingPage || (isReceivedRequestsPage && headerRequestId)
+          ? { onClick: () => go('admin', RECEIVED_REQUESTS_PAGE) } : {})
+      },
+      ...(headerRequestId ? [{
+        label: headerReference || 'Request details',
+        ...(isProcessingPage ? {
+          onClick: () => go('admin', RECEIVED_REQUESTS_PAGE, { view: headerRequestId })
+        } : {})
+      }] : []),
+      ...(isProcessingPage ? [{ label: 'Continue processing' }] : [])
+    ]
+    : null;
   const shellProps = {
     user: displayUser,
     portal: activePortal,
     page: activePage,
+    headerBreadcrumbs,
     hidePageHeading: (portal === 'supervisor' && (
       activePage === 'My Department'
       || activePage === 'Procurement Requests'
       || activePage === 'Stock Overview'
       || activePage === 'My Procurement Requests'
-      || activePage === 'My Request History'
       || activePage === 'Create Purchase Request'
     )),
     counts: sidebarCounts,
@@ -1235,6 +1302,7 @@ export default function App() {
           loading={loading}
           counts={sidebarCounts}
           onOpenNotification={openNotification}
+          onRequestReferenceChange={onRequestReferenceChange}
           navigate={(nextPage, nextQuery) => go('admin', nextPage, nextQuery)}
           dateFilter={activeFilter}
           onDateFilterChange={setDateFilter}
@@ -1308,6 +1376,8 @@ export default function App() {
       />;
     } else if (activePage === PROFILE_PAGE) {
       portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
+    } else if (portal === 'finance' && activePage === PAYMENT_DOCUMENTS_PAGE) {
+      portalContent = <FinancePaymentDocumentsPage />;
     } else if (portal === 'hod' && activePage === 'PO Approvals') {
       portalContent = <Suspense fallback={<div role="status" className="p-8 text-sm text-black">Loading purchase order approvals…</div>}>
         <PurchaseOrderApprovalsPage portalApi={portalApi} initial={extras.poApprovals} query={route.query || {}} user={displayUser} />
@@ -1400,14 +1470,13 @@ export default function App() {
       portalContent = <SupervisorRequests portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.supervisorRequests} user={displayUser} />;
     } else if (activePage === 'Approvals') {
       portalContent = <SupervisorApprovals portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.approvalRequests} user={displayUser} />;
-    } else if (activePage === 'My Procurement Requests' || activePage === 'My Request History') {
+    } else if (activePage === 'My Procurement Requests') {
       portalContent = <RequesterRequests
         key={activePage}
         portalApi={portalApi}
         query={route.query || {}}
         navigate={navigatePage}
-        history={activePage === 'My Request History'}
-        initial={activePage === 'My Request History' ? null : extras.requesterRequests}
+        initial={extras.requesterRequests}
         user={displayUser}
         summary={data.portalSummary}
       />;
@@ -1415,6 +1484,8 @@ export default function App() {
       portalContent = <CreatePurchaseRequestModal portalApi={portalApi} query={route.query || {}} navigate={navigatePage} user={displayUser} />;
     } else if (activePage === 'Stock Overview') {
       portalContent = <SupervisorStock portalApi={portalApi} initial={extras.stock} user={displayUser} />;
+    } else if (activePage === 'Good Received Notes') {
+      portalContent = <SupervisorGoodsReceipts portalApi={portalApi} />;
     } else if (activePage === 'Department Messages') {
       portalContent = <PortalMessages
         portal="supervisor"

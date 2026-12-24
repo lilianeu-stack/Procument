@@ -76,9 +76,9 @@ function filterSummary(filters, rangeError = '') {
 }
 
 export default function RequesterRequests({
-  portalApi, query = {}, navigate, history = false, initial = null, user = null, summary = null
+  portalApi, query = {}, navigate, initial = null, user = null, summary = null
 }) {
-  const pageName = history ? 'My Request History' : 'My Procurement Requests';
+  const pageName = 'My Procurement Requests';
   const departmentName = summary?.department?.name || user?.department || 'No Department assigned';
   const requesterName = user?.name || 'Requester';
   const requestedStatus = normalizeStatus(query.status);
@@ -257,10 +257,9 @@ export default function RequesterRequests({
           </select>
         </label>
         <div className="flex items-end gap-2">
-          {!history && <button type="button" onClick={() => navigate('Create Purchase Request')} className={primaryButtonClass('min-h-10')}>
+          <button type="button" onClick={() => navigate('Create Purchase Request')} className={primaryButtonClass('min-h-10')}>
             <FilePlus2 size={15} aria-hidden="true" />New Request
           </button>
-          }
           {hasFilters && <button type="button" onClick={clearFilters}
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-brand bg-white px-3 text-[11px] font-bold text-black">
             <X size={12} aria-hidden="true" />Clear filters
@@ -314,8 +313,8 @@ export default function RequesterRequests({
       </div>
       <ErrorState message={error} onRetry={load} />
       {loading && !result ? <LoadingState label="Loading your requests…" /> : !requisitions.length ?
-        <EmptyState title={history ? 'No request history yet' : 'No requests found'}
-          description={history ? 'Requests you created will appear here as they move through the workflow.' : 'Use New Request to create your first purchase request.'} /> :
+        <EmptyState title="No requests found"
+          description="Use New Request to create your first purchase request." /> :
         <>
           <div className="overflow-hidden rounded-xl border border-brand bg-white">
             <TableScroll minWidth={1080} label="My procurement requests table" className="scrollbar-hide">
@@ -377,7 +376,7 @@ export default function RequesterRequests({
                       <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white`}>
                         <span className="inline-flex max-w-full items-center gap-1">
                           <ViewButton onClick={() => openRequest(request.id)} title={`View ${displayReference}`} />
-                          {!history && canEditRequisition(request, user) && <button
+                          {canEditRequisition(request, user) && <button
                             type="button"
                             title={`${isDraft(request.status) ? 'Edit' : 'Correct'} ${displayReference}`}
                             aria-label={`${isDraft(request.status) ? 'Edit' : 'Correct'} ${displayReference}`}
@@ -428,7 +427,7 @@ export default function RequesterRequests({
       user={user}
       onClose={closeRequest}
       onMessage={(userId, request) => navigate('Messages', { userId, request })}
-      onEdit={!history && canEditRequisition(detail, user)
+      onEdit={canEditRequisition(detail, user)
         ? () => navigate('Create Purchase Request', { request: detail.id })
         : undefined}
       onChanged={async () => { await loadDetail(); await load(); }}

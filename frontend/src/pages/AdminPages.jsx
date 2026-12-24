@@ -686,7 +686,7 @@ function UserPermissionsDialog({ person, onLoadPermissions, onSave, onClose }) {
         <input value={search} onChange={(event) => setSearch(event.target.value)}
           className="field pl-9" placeholder="Search permissions…" aria-label="Search permissions" />
       </label>
-      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-black">{error}</div>}
       {loading ? <p role="status" className="py-6 text-center text-xs text-black">Loading permissions…</p>
         : <PermissionGroups permissions={permissions} selectedSlugs={selectedSlugs}
           search={search}

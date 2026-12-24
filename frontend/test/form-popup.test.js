@@ -18,7 +18,7 @@ test('requester form opens as a popup instead of a full page', () => {
   assert.match(modal, /<CreatePurchaseRequest[\s\S]*inModal/);
 
   assert.match(form, /inModal = false/);
-  assert.match(form, /\{!inModal && <button/);
+  assert.match(form, /\{!inModal && <Breadcrumbs/);
 });
 
 test('profile renders as a normal page (not a popup) in every portal', () => {

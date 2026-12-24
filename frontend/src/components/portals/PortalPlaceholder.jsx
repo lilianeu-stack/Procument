@@ -1,6 +1,6 @@
 import {
   Bell, Building2, ClipboardCheck, ClipboardList,
-  FilePlus2, History, UserRound, UsersRound
+  FilePlus2, UserRound, UsersRound
 } from 'lucide-react';
 import SharedUserProfile from './SharedUserProfile.jsx';
 import Breadcrumbs from '../ui/Breadcrumbs.jsx';
@@ -14,8 +14,7 @@ const pageMeta = {
   'Procurement Requests': { icon: ClipboardList, description: 'Procurement requests raised within your Department.' },
   Approvals: { icon: ClipboardCheck, description: 'Department-level approval review area.' },
   'My Procurement Requests': { icon: ClipboardList, description: 'Purchase requests you have submitted.' },
-  'Create Purchase Request': { icon: FilePlus2, description: 'The purchase request builder for your Department.' },
-  'My Request History': { icon: History, description: 'A history of your submitted procurement requests.' }
+  'Create Purchase Request': { icon: FilePlus2, description: 'The purchase request builder for your Department.' }
 };
 
 export default function PortalPlaceholder({ portal, page, user, summary, notifications = [], onNavigate }) {

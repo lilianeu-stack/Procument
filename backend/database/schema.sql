@@ -1319,6 +1319,7 @@ CREATE TABLE IF NOT EXISTS notification_read_receipts (
   notification_id BIGINT UNSIGNED NOT NULL,
   user_id INT UNSIGNED NOT NULL,
   read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  dismissed_at TIMESTAMP NULL DEFAULT NULL,
   PRIMARY KEY (notification_id, user_id),
   CONSTRAINT fk_notification_read_notification FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE,
   CONSTRAINT fk_notification_read_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE

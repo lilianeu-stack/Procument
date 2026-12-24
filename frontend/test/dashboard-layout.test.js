@@ -52,7 +52,7 @@ test('Requester quick access contains no management or cross-department pages', 
   assert.match(quickLinks, /Requester Dashboard/);
   assert.match(quickLinks, /REQUESTS_PAGE/);
   assert.match(quickLinks, /CREATE_PAGE/);
-  assert.match(quickLinks, /HISTORY_PAGE/);
+  assert.doesNotMatch(quickLinks, /HISTORY_PAGE|My Request History/);
   for (const removed of ['Finance', 'Petty Cash', 'Stock Keeper', 'Administrator', 'Reports']) {
     assert.doesNotMatch(quickLinks, new RegExp(removed.replace(/[?*+()]/g, '\\$&')), `${removed} must not appear in requester quick access`);
   }

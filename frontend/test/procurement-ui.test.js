@@ -655,6 +655,16 @@ test('request view hides attachments and activity history in every portal', () =
   assert.match(detail, /AttachmentPicker/);
 });
 
+test('request details hide forwarding history and official-form/print actions', () => {
+  const detail = source('../src/components/portals/RequestDetail.jsx');
+
+  assert.doesNotMatch(detail, /Forwarding history/);
+  assert.doesNotMatch(detail, /Official form<\/button>/);
+  assert.doesNotMatch(detail, /PrintButton|PrintHeader|showOfficial/);
+  assert.match(detail, /label="Download PDF"/);
+  assert.match(detail, /label="Download Excel"/);
+});
+
 test('Supervisor details provide stock visibility without approval or rejection controls', () => {
   const detail = source('../src/components/portals/RequestDetail.jsx');
   const official = source('../src/components/documents/MaterialRequestDocument.jsx');
@@ -979,7 +989,8 @@ test('all signature uploads require removal before a replacement', () => {
   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
   assert.doesNotMatch(upload, /ml-auto/);
-  for (const [name, source] of Object.entries({ receipts, rfqs, publicApproval })) {
+  assert.match(receipts, /signatureWorkflowStatus/);
+  for (const [name, source] of Object.entries({ rfqs, publicApproval })) {
     assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
   }
 });

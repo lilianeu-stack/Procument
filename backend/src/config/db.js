@@ -838,11 +838,15 @@ export async function applySchemaMigrations() {
       notification_id BIGINT UNSIGNED NOT NULL,
       user_id INT UNSIGNED NOT NULL,
       read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      dismissed_at TIMESTAMP NULL DEFAULT NULL,
       PRIMARY KEY (notification_id, user_id),
       CONSTRAINT fk_notification_read_notification FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE,
       CONSTRAINT fk_notification_read_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )
   `);
+  if (!(await columnExists('notification_read_receipts', 'dismissed_at'))) {
+    await pool.query('ALTER TABLE notification_read_receipts ADD COLUMN dismissed_at TIMESTAMP NULL DEFAULT NULL AFTER read_at');
+  }
 
   // Explicit recipients of a Supervisor-routed request. Department scope is
   // the default, but an assignment is the authoritative per-request grant and

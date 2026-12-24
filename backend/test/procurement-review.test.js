@@ -246,4 +246,3 @@ test('Procurement users retain the existing generic review for Finance-routed Se
   assert.equal(result.review.stages.length, 6);
   assert.equal(result.review.stages[0].key, 'request');
 });
-

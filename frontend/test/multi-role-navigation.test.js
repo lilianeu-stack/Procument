@@ -71,7 +71,7 @@ const approved = {
     section: 'SUPERVISOR WORKSPACE',
     portal: 'supervisor',
     links: [
-      'Supervisor Dashboard', 'My Procurement Requests', 'My Request History',
+      'Supervisor Dashboard', 'My Procurement Requests',
       'Stock Overview', 'Notifications', 'Document Archive', 'Profile'
     ]
   },

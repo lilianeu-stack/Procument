@@ -345,4 +345,3 @@ test('Procurement-only users see a restricted Finance payment stage', async () =
   assert.equal(financeStage.documents[0].status, 'Restricted');
   assert.match(financeStage.documents[0].message, /permissions do not allow access/i);
 });
-

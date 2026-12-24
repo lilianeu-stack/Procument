@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Check, CheckCircle2, ChevronDown, Clock3, FileEdit, FileText,
+  Archive, Check, ChevronDown, Clock3, FileEdit, FileText,
   Plus, RefreshCw, Search, Send, X as XIcon
 } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
@@ -8,6 +8,7 @@ import Modal from '../components/ui/Modal.jsx';
 import DownloadButton from '../components/ui/DownloadButton.jsx';
 import PrintButton from '../components/ui/PrintButton.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
+import ViewButton from '../components/ui/ViewButton.jsx';
 import CommitteeReviewModal from './CommitteeReviewModal.jsx';
 import SignatureUpload from '../components/ui/SignatureUpload.jsx';
 import {
@@ -212,6 +213,8 @@ function CommitteeReviewsPanel({ portalApi, user }) {
   const [savingId, setSavingId] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [selectedReviewId, setSelectedReviewId] = useState(null);
+  const [titleSearch, setTitleSearch] = useState('');
+  const [reviewFilter, setReviewFilter] = useState('pending');
 
   const load = useCallback(async () => {
     if (!portalApi?.getMyCommitteeReviews) return;
@@ -240,8 +243,11 @@ function CommitteeReviewsPanel({ portalApi, user }) {
     if (!reason) return setError('Please give a reason for your decision.');
     setSavingId(review.id); setError('');
     try {
-      await portalApi.submitMyCommitteeDecision(review.id, { decision, reason });
-      await load();
+      const result = await portalApi.submitMyCommitteeDecision(review.id, { decision, reason });
+      setReviews((current) => current.map((entry) => Number(entry.id) === Number(review.id)
+        ? { ...entry, ...(result?.review || {}), decisionSubmitted: true, responded: true }
+        : entry));
+      setSelectedReviewId(null);
     } catch (e) {
       setError(e.message || 'Could not save your decision.');
     } finally {
@@ -250,25 +256,57 @@ function CommitteeReviewsPanel({ portalApi, user }) {
   }
 
   if (!portalApi?.getMyCommitteeReviews) return null;
+  const searchTerm = titleSearch.trim().toLowerCase();
   const pendingReviews = reviews.filter((review) => !review.decisionSubmitted);
-  const selectedReview = pendingReviews.find((review) => Number(review.id) === Number(selectedReviewId));
+  const submittedReviews = reviews.filter((review) => review.decisionSubmitted);
+  const matchesTitle = (review) => !searchTerm || (review.title || '').toLowerCase().includes(searchTerm);
+  const filteredPendingReviews = pendingReviews.filter(matchesTitle);
+  const filteredSubmittedReviews = submittedReviews.filter(matchesTitle);
+  const filteredReviews = reviewFilter === 'pending' ? filteredPendingReviews : filteredSubmittedReviews;
+  const selectedReview = reviews.find((review) => Number(review.id) === Number(selectedReviewId));
+  const reviewSummary = (review) => <span>
+    <span className="block text-[10px] font-bold uppercase text-black">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</span>
+    <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
+    <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || '—'}</strong> · {review.department || 'Department not specified'}</span>
+  </span>;
 
   return <>
-    <PageCard title="Quotations Awaiting Committee Decision" description="Open a review to see the request and all supplier quotations, then accept or deny Procurement’s recommendation.">
-    {loading ? <p className="text-sm text-black">Loading reviews...</p>
-      : error ? <ErrorMessage>{error}</ErrorMessage>
-      : pendingReviews.length ? <div className="divide-y divide-slate-100">
-        {pendingReviews.map((review) => <button key={review.id} type="button"
-          onClick={() => { setSelectedReviewId(review.id); setError(''); }}
-          className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50">
-          <span>
-            <span className="block text-[10px] font-bold uppercase text-black">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</span>
-            <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
-            <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || '—'}</strong> · {review.department || 'Department not specified'}</span>
-          </span>
-          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-black">Awaiting your decision</span>
-        </button>)}
-      </div> : <EmptyState>No quotations are currently waiting for your decision.</EmptyState>}
+    <PageCard title="Committee Quotations" description="Search by title and filter pending reviews or submitted decisions.">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <select value={reviewFilter} onChange={(event) => setReviewFilter(event.target.value)}
+          aria-label="Filter committee quotations" className="field max-w-xs bg-white">
+          <option value="pending">Pending ({pendingReviews.length})</option>
+          <option value="submitted">Submitted ({submittedReviews.length})</option>
+        </select>
+        <label className="flex min-w-[220px] max-w-md flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3">
+          <Search size={14} aria-hidden="true" className="text-black" />
+          <input type="search" value={titleSearch} onChange={(event) => setTitleSearch(event.target.value)}
+            aria-label="Search committee reviews by title" placeholder="Search by title…"
+            className="w-full py-2 text-xs outline-none" />
+        </label>
+      </div>
+      {loading ? <p className="px-5 py-4 text-sm text-black">Loading reviews...</p>
+        : error ? <div className="px-5 py-4"><ErrorMessage>{error}</ErrorMessage></div>
+        : filteredReviews.length ? <div className="divide-y divide-slate-100">
+          {filteredReviews.map((review) => review.decisionSubmitted
+            ? <div key={review.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              {reviewSummary(review)}
+              <div className="flex items-center gap-2">
+                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-black">Submitted</span>
+                <ViewButton onClick={() => { setSelectedReviewId(review.id); setError(''); }} />
+              </div>
+            </div>
+            : <div key={review.id}
+              className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              {reviewSummary(review)}
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-black">Pending</span>
+                <ViewButton onClick={() => { setSelectedReviewId(review.id); setError(''); }} />
+              </div>
+            </div>)}
+        </div> : <EmptyState>{reviewFilter === 'pending'
+          ? pendingReviews.length ? 'No pending reviews match this title.' : 'No quotations are currently waiting for your decision.'
+          : submittedReviews.length ? 'No submitted reviews match this title.' : 'No decisions have been submitted yet.'}</EmptyState>}
     </PageCard>
     {selectedReview && (() => {
       const review = selectedReview;
@@ -348,7 +386,18 @@ function CommitteeReviewsPanel({ portalApi, user }) {
               <p className="mt-1 text-xs"><strong>Quoted amount:</strong> {currency(recommendation.amount)}</p>}
             {recommendation.reason && <p className="mt-2 whitespace-pre-wrap text-xs text-black">{recommendation.reason}</p>}
           </section>
-          <section className="border-t border-slate-200 pt-4">
+          {review.decisionSubmitted ? <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+            <h3 className="text-sm font-extrabold">Your submitted decision</h3>
+            <p className="mt-2 text-xs"><strong>Status:</strong> Submitted</p>
+            <p className="mt-1 text-xs"><strong>Decision:</strong> {
+              review.overallDecision?.decision === 'Accepted' ? 'Accept'
+                : review.overallDecision?.decision === 'Rejected' ? 'Deny' : '—'
+            }</p>
+            <p className="mt-1 whitespace-pre-wrap text-xs"><strong>Reason:</strong> {review.overallDecision?.reason || '—'}</p>
+            {review.overallDecision?.responderName && <p className="mt-1 text-xs">
+              <strong>Submitted by:</strong> {review.overallDecision.responderName}
+            </p>}
+          </section> : <section className="border-t border-slate-200 pt-4">
             <h3 className="text-xs font-extrabold">Your decision on the recommendation</h3>
             <div className="mt-3 flex flex-wrap gap-4 text-xs font-bold">
               <label className="inline-flex items-center gap-2"><input type="radio" name={`rfq-review-${review.id}`} checked={decision === 'Accept'} onChange={() => setDraft(review.id, { decision: 'Accept' })} />Accept</label>
@@ -366,7 +415,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
                 {savingId === review.id ? 'Saving...' : 'Submit decision'}
               </button>
             </div>
-          </section>
+          </section>}
         </div>
       </Modal>;
     })()}
@@ -374,7 +423,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
 }
 export default function RfqsPage({
   rfqs = [], requisitions = [], suppliers = [], quotations = [], user = {}, query = {},
-  committeeMembers = [], initialRequisitionId, autoOpenCreate = false,
+  initialRequisitionId, autoOpenCreate = false,
   onCreate, onLoadQuotes, onAward, onLoadEmailDeliveries,
   onRetryFailedEmails, onResendRfqEmail, onSendToCommittee, onPreviewCommittee,
   onLoadCommitteeReviews, onResendCommitteeReview,
@@ -642,7 +691,7 @@ export default function RfqsPage({
           <span className="block text-[10px] font-bold uppercase leading-4 tracking-[.08em] text-black">RFQ status</span>
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="field mt-0">
             <option value="">All statuses</option>
-            {['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'].map((status) =>
+            {['Draft', 'Sent', 'Evaluating', 'Awarded', 'Completed', 'Closed'].map((status) =>
               <option key={status} value={status}>{status}</option>)}
           </select>
         </label>
@@ -668,12 +717,10 @@ export default function RfqsPage({
             className="inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-xs font-bold text-black hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50">
             <Send size={14} />{committeeBusy ? 'Sending…' : `Send to Committee${selectedRfqIds.length ? ` (${selectedRfqIds.length})` : ''}`}
           </button>}
-          {canSendToCommittee && <button type="button" onClick={viewCommitteeResults}
+          {canSendToCommittee && <ViewButton onClick={viewCommitteeResults}
             disabled={!selectedRfq || committeeBusy}
             title={!selectedRfq ? 'Select exactly one RFQ to view committee results' : 'View committee results for the selected RFQ'}
-            className="inline-flex items-center gap-2 rounded-lg border border-accent-border bg-accent-tint px-3 py-2 text-xs font-bold text-black hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50">
-            <CheckCircle2 size={14} />View Commit Results
-          </button>}
+          >View Commit Results</ViewButton>}
         </div>}>
       {visibleRfqs.length ? <div className="overflow-x-auto"><table className="w-full min-w-[1160px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>
         {canSendToCommittee && <th className="px-3 py-3">
@@ -708,9 +755,9 @@ export default function RfqsPage({
         </td>
         <td className="px-5 py-4">{rfq.status}{rfq.selectedSupplier && <div className="text-[10px] text-black">{rfq.selectedSupplier}</div>}</td>
         <td className="px-5 py-4"><button onClick={() => viewEmailStatus(rfq)} className="font-bold text-black">Email status</button></td>
-        <td className="px-5 py-4"><button type="button" onClick={() => viewQuotes(rfq)} className="font-bold text-black">
+        <td className="px-5 py-4"><ViewButton onClick={() => viewQuotes(rfq)}>
           {(rfq.responses || []).length ? `View responses (${rfq.responses.length})` : 'View RFQ details'}
-        </button></td>
+        </ViewButton></td>
       </tr>)}</tbody></table></div> : <EmptyState>{rfqs.length ? 'No RFQs match this response filter.' : 'No RFQs have been created.'}</EmptyState>}
     </PageCard>
 
@@ -762,26 +809,26 @@ export default function RfqsPage({
 
               <DocumentSection title={`Supplier responses (${loadedResponseDetails.quotations.length})`}>
                 {loadedResponseDetails.quotations.length ? <div className="space-y-3">
-                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle">
-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle bg-white px-3 py-2">
-                      <div>
-                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.company ? <span className="ml-2 font-bold text-black">· {quote.company}</span> : null}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
-
-                        <p className="mt-1 text-xs text-black">
-                          {quote.supplierContact ? `${quote.supplierContact} · ` : ''}{quote.supplierEmail || 'No email on file'}
-                          {quote.supplierPhone ? ` · ${quote.supplierPhone}` : ''}
-                        </p>
-                        <p className="mt-1 text-[11px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</p>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
-                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : `${quote.deliveryDays} days`}</div>}
-                        {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
-                          Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 · rating {Number(quote.ratingScore) || 0}/5
-                        </div>}
-                      </div>
+                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle bg-white p-3">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-2">
+                      <h4 className="text-sm font-extrabold">Supplier response · {quote.supplier}</h4>
+                      <span className="text-[10px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</span>
                     </div>
-                    <div className="px-3 py-3">
+                    <DocumentInfo>
+                      <DocumentField label="Supplier contact" value={quote.supplierContact || '—'} />
+                      <DocumentField label="Supplier email" value={quote.supplierEmail || 'No email on file'} />
+                      <DocumentField label="Supplier phone" value={quote.supplierPhone || '—'} />
+                      <DocumentField label="Amount" value={currency(quote.amount)} />
+                      <DocumentField label="Delivery days" value={quote.deliveryDays ?? '—'} />
+                      <DocumentField label="Delivery date" value={quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : '—'} />
+                      <DocumentField label="Company" value={quote.company || '—'} />
+                      <DocumentField label="Quality score" value={`${Number(quote.qualityScore) || 0}/5`} />
+                      <DocumentField label="Rating score" value={`${Number(quote.ratingScore) || 0}/5`} />
+                      <DocumentField label="Notes" value={quote.notes || 'N/A'} wide />
+                      <DocumentField label="Submitted" value={dateTimeLabel(quote.submittedAt)} />
+                      <DocumentField label="Status" value={quote.selected ? 'Selected supplier' : 'Submitted'} />
+                    </DocumentInfo>
+                    <DocumentSection title="Supplier itemized prices">
                       {quote.items.length ? <div className="overflow-x-auto">
                         <table className="official-table" style={{ minWidth: '860px' }}>
                           <colgroup>
@@ -794,15 +841,12 @@ export default function RfqsPage({
                             <td>{item.quantity} {item.unit}</td>
                             <td>{stackedAmount(item.unitPrice)}</td>
                             <td className="font-bold">{stackedAmount(item.lineTotal)}</td>
-                            {/* A supplier who left no per-item note still has their overall remark shown here. */}
-                            <td className="whitespace-pre-wrap">{item.comment || quote.notes || '—'}</td>
+                            <td className="whitespace-pre-wrap">{item.comment || '—'}</td>
                           </tr>)}</tbody>
                         </table>
                       </div> : <p className="text-xs text-black">No itemized prices were submitted.</p>}
-                      <div className="mt-3 border border-subtle bg-white p-3 text-xs">
-                        <div className="font-bold">Overall supplier comment</div>
-                        <p className="mt-1 whitespace-pre-wrap text-black">{quote.notes || 'No additional comment.'}</p>
-                      </div>
+                    </DocumentSection>
+                    <div className="no-print">
                       {canAward && <div className="mt-3 flex justify-end">
                         <button disabled={quote.selected || !['Sent', 'Evaluating'].includes(detailRfq.status)} onClick={() => award(quote.id)} className="no-print rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black disabled:opacity-40">
                           {quote.selected ? 'Selected supplier' : 'Select supplier'}
@@ -880,7 +924,6 @@ export default function RfqsPage({
 
     {reviewOpen && <CommitteeReviewModal
       rfqIds={reviewRfqIds}
-      members={committeeMembers}
       onClose={() => setReviewOpen(false)}
       onPreview={onPreviewCommittee}
       onSend={sendCommitteeReview}

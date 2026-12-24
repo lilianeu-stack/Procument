@@ -63,9 +63,9 @@ export default function FinancePaymentDocumentsPage() {
     {loading && <p role="status" className="py-6 text-center text-xs font-semibold text-black">Loading supplier payment documents...</p>}
     {!loading && !error && !packages.length && <EmptyState>
       <div className="flex min-h-[180px] flex-col items-center justify-center px-6 py-8">
-        <FileText size={24} aria-hidden="true" className="text-black/60" />
+        <FileText size={24} aria-hidden="true" className="text-black" />
         <h3 className="mt-3 text-sm font-bold text-black">No supplier documents sent yet</h3>
-        <p className="mt-1 max-w-sm text-center text-xs leading-5 text-black/70">
+        <p className="mt-1 max-w-sm text-center text-xs leading-5 text-black">
           Purchase orders sent to Finance by Procurement will appear here.
         </p>
       </div>
