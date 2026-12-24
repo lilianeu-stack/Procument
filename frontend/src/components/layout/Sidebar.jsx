@@ -2,13 +2,13 @@ import {
   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, ChevronLeft, ChevronRight,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History, Inbox, KeyRound,
   LayoutDashboard, Mail, MessageSquare, PackageCheck, PackagePlus, PackageSearch, ShoppingCart,
-  Siren, Truck, UserRound, Users, Wallet
+  Siren, Truck, UserRound, Users, Video, Wallet
 } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
 import {
   ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
-  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, rolesForUser, workspacePageGroupsForUser
+  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, workspacePageGroupsForUser
 } from '../../utils/access.js';
 import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
@@ -19,6 +19,7 @@ const groups = [
     { name: 'RFQs', icon: FileText },
     { name: 'Email Inbox', icon: Mail },
     { name: 'Messages', icon: MessageSquare },
+    { name: INTERNAL_MEETINGS_PAGE, icon: Video },
     { name: 'Notifications', icon: Bell },
     { name: PURCHASE_ORDERS_PAGE, icon: ShoppingCart },
     { name: 'Goods receipts', icon: ArrowDownToLine },

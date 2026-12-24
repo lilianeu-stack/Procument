@@ -4,14 +4,17 @@ import { readFileSync } from 'node:fs';
 import {
   MONTH_NAMES, SOURCES, ARCHIVE_DOCUMENT_TYPES, ARCHIVE_METADATA_FIELDS, ARCHIVE_METADATA_LABELS,
   ARCHIVE_REQUIRED_METADATA, prepareArchivedDocument,
-  archiveDays, archiveSelection, archivedDocumentAttachment, createArchiveYear,
+  archiveDays, archiveDepartments, archiveDestinations, archiveDocuments, archiveMonths, archiveSelection, archiveYears, archivedDocumentAttachment, createArchiveYear,
   createArchivedDocument, createDocumentShare, deleteArchiveYear, documentShareDetail,
   listDocumentShares, resolveArchiveDocuments, searchLinkableDocuments, shareRecipients,
   visibleArchiveSources
 } from '../src/services/document-archive.js';
-import { permissionsForApiRequest } from '../src/lib/route-permissions.js';
+import {
+  enforceApiPermission, hasApiPermission, permissionsForApiRequest
+} from '../src/lib/route-permissions.js';
 import { permissions } from '../src/seeds/permissions.js';
 import { rolePermissions } from '../src/seeds/role_permissions.js';
+import pool from '../src/config/db.js';
 
 test('document archive uses the twelve calendar month names', () => {
   assert.deepEqual(MONTH_NAMES, [
@@ -26,6 +29,8 @@ test('every archive source is a read-only projection of an existing document tab
   for (const source of SOURCES) {
     assert.match(source.select, /\{\{scope\}\}/, `${source.key} must apply an authorization scope`);
     assert.match(source.select, /createdAt/, `${source.key} must expose its creation date`);
+    assert.match(source.select, /AS departmentId/i, `${source.key} must expose its stored department relationship`);
+    assert.match(source.select, /AS rootRequisitionId/i, `${source.key} must expose its linked procurement workflow root`);
     assert.match(source.select, /reference/, `${source.key} must expose a document reference`);
     assert.match(source.dateColumn, /\./, `${source.key} must expose a real date column`);
     assert.ok(source.roles.length, `${source.key} must declare the roles that can see it`);
@@ -36,6 +41,192 @@ test('every archive source is a read-only projection of an existing document tab
     'stockMovement', 'paymentRequest', 'pettyInstruction', 'purchaseOrderApproval']) {
     assert.ok(categories.has(required), `missing ${required} from the archive`);
   }
+  assert.match(SOURCES.find((source) => source.key === 'archivedDocument').select, /ad\.department_id AS departmentId/);
+  assert.match(SOURCES.find((source) => source.key === 'goodsReceipt').select,
+    /BINARY receiving_department\.name = BINARY g\.receiving_department/);
+});
+
+test('archive departments include every registered department and authorized document counts', async () => {
+  const originalQuery = pool.query;
+  const calls = [];
+  pool.query = async (sql, params) => {
+    calls.push({ sql, params });
+    if (sql.includes('FROM departments ORDER BY name, id')) return [[
+      { id: 31, name: 'Education' },
+      { id: 35, name: 'Family' },
+      { id: 14, name: 'Facility' },
+      { id: 22, name: 'Finance' },
+      { id: 24, name: 'HHR' },
+      { id: 25, name: 'Leadership Institute' },
+      { id: 27, name: 'Procurement' },
+      { id: 30, name: 'Research & Innovation' }
+    ]];
+    return [[
+      { departmentId: 14, total: '3' },
+      { departmentId: null, total: '1' }
+    ]];
+  };
+  try {
+    const departments = await archiveDepartments({ id: 71, role: 'requestor', departmentId: 14 });
+    assert.equal(calls.length, 2);
+    assert.match(calls[0].sql, /FROM departments ORDER BY name, id/);
+    assert.match(calls[1].sql, /COUNT\(DISTINCT CONCAT\(sourceKey, ':', recordId\)\)/);
+    assert.match(calls[1].sql, /GROUP BY departmentId/);
+    assert.ok(calls[1].params.includes(71), 'the requestor source scope must remain in the count query');
+    assert.deepEqual(departments, [
+      { id: 31, name: 'Education', total: 0 },
+      { id: 35, name: 'Family', total: 0 },
+      { id: 14, name: 'Facility', total: 3 },
+      { id: 22, name: 'Finance', total: 0 },
+      { id: 24, name: 'HHR', total: 0 },
+      { id: 25, name: 'Leadership Institute', total: 0 },
+      { id: 27, name: 'Procurement', total: 0 },
+      { id: 30, name: 'Research & Innovation', total: 0 },
+      { id: 'unassigned', name: 'Unassigned', total: 1 }
+    ]);
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('a permitted archive user sees registered departments with zero when no source documents are in scope', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    assert.match(sql, /FROM departments ORDER BY name, id/);
+    return [[{ id: 9, name: 'Leadership Institute' }, { id: 18, name: 'HHR' }]];
+  };
+  try {
+    assert.deepEqual(await archiveDepartments({ id: 71, role: 'unknown' }), [
+      { id: 9, name: 'Leadership Institute', total: 0 },
+      { id: 18, name: 'HHR', total: 0 }
+    ]);
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('archive date and document queries enforce the selected department in SQL', async () => {
+  const originalQuery = pool.query;
+  const calls = [];
+  pool.query = async (sql, params) => {
+    calls.push({ sql, params });
+    if (sql.includes('SELECT YEAR(createdAt) AS archiveYear')) return [[
+      { archiveYear: 2026, archiveMonth: 11, archiveDay: 30, total: 4 },
+      { archiveYear: 2026, archiveMonth: 12, archiveDay: 10, total: 2 },
+      { archiveYear: 2027, archiveMonth: 1, archiveDay: 3, total: 7 }
+    ]];
+    if (sql.includes('SELECT COUNT(*) AS total')) return [[{ total: 2 }]];
+    if (sql.includes('SELECT DISTINCT category')) return [[{ category: 'Procurement Requests' }]];
+    if (sql.includes('SELECT DISTINCT department')) return [[{ department: 'IT Department' }]];
+    if (sql.includes('SELECT DISTINCT createdBy')) return [[{ createdBy: 'Requester' }]];
+    if (sql.includes('SELECT DISTINCT status')) return [[{ status: 'Submitted' }]];
+    return [[
+      { sourceKey: 'requisition', recordId: 5, reference: 'REQ-5', departmentId: 741 }
+    ]];
+  };
+  try {
+    const user = { id: 71, role: 'requestor', departmentId: 14 };
+    const days = await archiveDays(user, 2026, 12, 741);
+    assert.equal(days.days.length, 35);
+    assert.equal(days.days[0].date, '2026-11-30');
+    assert.equal(days.days[days.days.length - 1].date, '2027-01-03');
+    assert.equal(days.days.find((day) => day.date === '2026-12-10').total, 2);
+    assert.equal(days.days.find((day) => day.date === '2026-11-30').total, 4);
+    assert.equal(days.days.find((day) => day.date === '2027-01-03').total, 7);
+    assert.equal(days.total, 2, 'the month total excludes adjacent-month boundary dates');
+    assert.match(calls[0].sql, /WHERE departmentId = \?/);
+    assert.equal(calls[0].params[calls[0].params.length - 1], 741);
+    assert.match(calls[0].sql, /GROUP BY YEAR\(createdAt\), MONTH\(createdAt\), DAY\(createdAt\)/);
+
+    calls.length = 0;
+    const listing = await archiveDocuments(user, 2026, 12, {
+      day: 10, departmentId: 741, destination: 'Finance'
+    });
+    assert.equal(listing.total, 2);
+    assert.equal(listing.destination, 'Finance');
+    assert.ok(calls.length >= 6);
+    assert.ok(calls.every(({ sql, params }) => sql.includes('departmentId = ?')
+      && sql.includes('archiveDestination = ?') && params.includes(741) && params.includes('Finance')),
+    'counts, rows and filter options must remain inside the selected department and destination');
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('day destinations count only authorized documents with confirmed requisition workflow routing', async () => {
+  const originalQuery = pool.query;
+  let observed;
+  pool.query = async (sql, params) => {
+    observed = { sql, params };
+    return [[{ archiveDestination: 'Finance', total: '4' }]];
+  };
+  try {
+    const result = await archiveDestinations(
+      { id: 71, role: 'requestor', departmentId: 14 }, 2026, 12, 10, 741
+    );
+    assert.deepEqual(result.destinations, [
+      { destination: 'Finance', total: 4 },
+      { destination: 'Procurement', total: 0 }
+    ]);
+    assert.match(observed.sql, /finance_forwarded_at IS NOT NULL/);
+    assert.match(observed.sql, /hod_destination = 'Finance'/);
+    assert.match(observed.sql, /forwarded_by_supervisor IS NOT NULL/);
+    assert.match(observed.sql, /hod_destination = 'Procurement'/);
+    assert.match(observed.sql, /archive_documents\.rootRequisitionId/);
+    assert.match(observed.sql, /departmentId = \?/);
+    assert.ok(observed.params.includes(71), 'source visibility parameters must be retained');
+    assert.ok(observed.params.includes(741), 'the selected department must be enforced');
+    assert.equal(await archiveDestinations({ id: 71, role: 'requestor' }, 2026, 12, 10), null,
+      'destination counts require a selected department');
+    assert.equal(await archiveDocuments(
+      { id: 71, role: 'requestor' }, 2026, 12, { day: 10, destination: 'Finance' }
+    ), null, 'day document retrieval cannot omit the selected department');
+    assert.equal(await archiveSelection(
+      { id: 71, role: 'requestor' }, 2026, 12, 10, undefined, 'Finance'
+    ), null, 'day bulk selection cannot omit the selected department');
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('every selected year returns twelve month cards with zero-count months', async () => {
+  const originalQuery = pool.query;
+  pool.query = async (sql) => {
+    assert.match(sql, /SELECT MONTH\(createdAt\)/);
+    return [[{ archiveMonth: 2, total: '5' }, { archiveMonth: 12, total: '3' }]];
+  };
+  try {
+    const result = await archiveMonths({ id: 71, role: 'requestor', departmentId: 14 }, 2024, 741);
+    assert.equal(result.months.length, 12);
+    assert.deepEqual(result.months.slice(0, 3).map(({ name, total }) => [name, total]), [
+      ['January', 0], ['February', 5], ['March', 0]
+    ]);
+    assert.deepEqual(result.months.slice(-1).map(({ name, total }) => [name, total]), [['December', 3]]);
+    assert.equal(result.total, 8);
+  } finally {
+    pool.query = originalQuery;
+  }
+});
+
+test('leap February produces complete Monday-through-Sunday weeks including adjacent dates', async () => {
+  const result = await archiveDays({ id: 71, role: 'unknown' }, 2024, 2, 741);
+  assert.equal(result.days.length, 35);
+  assert.equal(result.days[0].date, '2024-01-29');
+  assert.equal(result.days[result.days.length - 1].date, '2024-03-03');
+  assert.ok(result.days.some((day) => day.date === '2024-02-29'));
+  assert.equal(result.days.every((day) => day.total === 0), true);
+});
+
+test('the current year remains openable for departments with no accessible records', async () => {
+  const currentYear = new Date().getUTCFullYear();
+  const years = await archiveYears({ id: 71, role: 'unknown' }, 741);
+  assert.deepEqual(years, [{
+    year: currentYear,
+    total: 0,
+    monthsWithDocuments: 0,
+    current: true,
+    registered: false
+  }]);
 });
 
 test('Document Archive is an independent permission, not an automatic Finance grant', () => {
@@ -49,6 +240,25 @@ test('Document Archive is an independent permission, not an automatic Finance gr
 
   const requirements = permissionsForApiRequest('GET', '/documents/archive/years');
   assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
+  assert.deepEqual(
+    permissionsForApiRequest('GET', '/documents/archive/departments').map((entry) => entry.subject),
+    ['DocumentArchive']
+  );
+  assert.equal(hasApiPermission(
+    [{ subject: 'DocumentArchive', action: 'read', ownUserOnly: false }],
+    permissionsForApiRequest('GET', '/documents/archive/departments')
+  ), true);
+  assert.equal(hasApiPermission(
+    [{ subject: 'DocumentArchive', action: 'read', ownUserOnly: true }],
+    permissionsForApiRequest('GET', '/documents/archive/departments')
+  ), false, 'a direct department-list request still requires archive-wide permission');
+  let denied;
+  enforceApiPermission({
+    method: 'GET',
+    path: '/documents/archive/departments',
+    user: { permissions: [{ subject: 'DocumentArchive', action: 'read', ownUserOnly: true }] }
+  }, {}, (error) => { denied = error; });
+  assert.equal(denied?.status, 403, 'a direct department-list request without archive-wide access is forbidden');
   assert.ok(permissionsForApiRequest('POST', '/documents/archive/shares'));
   assert.equal(permissionsForApiRequest('GET', '/unrelated'), null);
 });
@@ -325,13 +535,21 @@ test('the review route is protected by the Document Archive permission', async (
   const { permissionsForApiRequest } = await import('../src/lib/route-permissions.js');
   const requirements = permissionsForApiRequest('GET', '/documents/archive/documents/requisition/1/review');
   assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
+  const destinations = permissionsForApiRequest(
+    'GET', '/documents/archive/years/2026/months/12/days/10/destinations'
+  );
+  const destinationDocuments = permissionsForApiRequest(
+    'GET', '/documents/archive/years/2026/months/12/days/10/documents'
+  );
+  assert.deepEqual(destinations.map((entry) => entry.subject), ['DocumentArchive']);
+  assert.deepEqual(destinationDocuments.map((entry) => entry.subject), ['DocumentArchive']);
 });
 
 test('archive Excel downloads use the archive-scoped record lookup and permission', async () => {
   const { permissionsForApiRequest } = await import('../src/lib/route-permissions.js');
   const route = readFileSync(new URL('../src/routes/document-archive.js', import.meta.url), 'utf8');
   assert.match(route, /router\.get\('\/documents\/archive\/documents\/:source\/:recordId\/xlsx'/);
-  assert.match(route, /archiveDocumentRecord\(req\.user, req\.params\.source, req\.params\.recordId\)[\s\S]*?renderRecordXlsx\(record\)/);
+  assert.match(route, /archiveDocumentRecord\(req\.user, req\.params\.source, req\.params\.recordId, req\.query\.departmentId\)[\s\S]*?renderRecordXlsx\(record\)/);
   const requirements = permissionsForApiRequest('GET', '/documents/archive/documents/requisition/1/xlsx');
   assert.deepEqual(requirements.map((entry) => entry.subject), ['DocumentArchive']);
 });

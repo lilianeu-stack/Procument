@@ -36,5 +36,7 @@ export const permissions = [
   ['read_department_users', 'read', 'DepartmentUser', false, 'View user directory entries in the assigned department.'],
   ['read_document_archive', 'read', 'DocumentArchive', false, 'View the Document Archive and documents shared with the user.'],
   ['manage_goods_receipts', 'manage', 'GoodsReceipt', false, 'Record and manage goods received notes.']
+  ,['read_meetings', 'read', 'Meeting', false, 'View authorized internal meetings.']
+  ,['manage_meetings', 'manage', 'Meeting', false, 'Create, organize, and manage internal meetings.']
 
 ];

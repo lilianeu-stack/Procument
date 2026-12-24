@@ -4,6 +4,7 @@ import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { optionalAuthenticate } from '../middleware/auth.js';
 import { buildEmergencyPaymentDecisionEmail, sendEmail } from '../services/email.js';
+import { requisitionDisplayReference } from '../utils/requisition-display.js';
 
 const router = Router();
 
@@ -20,20 +21,29 @@ async function loadApproval(executor, token, lock = false) {
   const [rows] = await executor.execute(
     `SELECT a.*, pr.title, pr.purpose, pr.amount, pr.currency, pr.required_payment_date AS requestedDate,
             pr.status AS paymentStatus, pr.requester_id AS requesterId,
-            pr.requisition_id AS requisitionId, pr.department_id AS departmentId
+            pr.requisition_id AS requisitionId, pr.department_id AS departmentId,
+            pr.created_at AS createdAt, d.name AS displayDepartment,
+            (SELECT COUNT(*) FROM payment_requests rr
+              WHERE rr.is_emergency = 1 AND rr.requester_id = pr.requester_id AND rr.id <= pr.id)
+              AS displayDepartmentSequence
        FROM emergency_payment_approval_requests a
        JOIN payment_requests pr ON pr.id = a.payment_request_id
+       LEFT JOIN users requester ON requester.id = pr.requester_id
+       LEFT JOIN departments d ON d.id = COALESCE(pr.department_id, requester.department_id)
       WHERE a.token_hash = ? LIMIT 1${lock ? ' FOR UPDATE' : ''}`,
     [hash]
   );
-  return rows[0] || null;
+  return rows[0] ? {
+    ...rows[0],
+    displayReference: requisitionDisplayReference(rows[0])
+  } : null;
 }
 
 function payload(row) {
   return {
     id: Number(row.id),
     status: row.status,
-    reference: row.payment_reference,
+    reference: row.displayReference,
     title: row.title,
     description: row.purpose,
     amount: Number(row.amount),
@@ -150,7 +160,7 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
         instructionReference
       }, { previousStatus: 'Pending Finance Review', newStatus });
       await createNotification(connection, row.requesterId, 'Emergency request approved',
-        `${row.payment_reference} was approved by ${row.recipient_name} and is ready for Petty Cash processing.`,
+        `${row.displayReference} was approved by ${row.recipient_name} and is ready for Petty Cash processing.`,
         `#/petty-cash/Instructions?instruction=${instructionId}`, 'payment', {
           module: 'Payments',
           relatedRecordId: String(row.payment_request_id),
@@ -167,7 +177,7 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
           connection,
           user.id,
           'Emergency payment approved',
-          `${row.payment_reference} — ${row.title} was approved by ${row.recipient_name}. Approved amount: ${row.currency} ${Number(row.amount).toFixed(2)}.`,
+          `${row.displayReference} — ${row.title} was approved by ${row.recipient_name}. Approved amount: ${row.currency} ${Number(row.amount).toFixed(2)}.`,
           '#/finance/Payment%20Requests',
           'payment',
           {
@@ -205,7 +215,7 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
     const delivery = await sendEmail(buildEmergencyPaymentDecisionEmail({
       recipientName: row.sender_name,
       recipientEmail: row.sender_email,
-      reference: row.payment_reference,
+      reference: row.displayReference,
       title: row.title,
       decision,
       comment,
@@ -213,7 +223,7 @@ router.post('/emergency-payment-approvals/:token/decision', optionalAuthenticate
     }));
     if (row.sender_user_id) {
       await createNotification(pool, row.sender_user_id, `Emergency payment request ${decision.toLowerCase()}`,
-        `${row.payment_reference} was ${decision.toLowerCase()} by ${row.recipient_name}. ${comment}`,
+        `${row.displayReference} was ${decision.toLowerCase()} by ${row.recipient_name}. ${comment}`,
         `#/petty-cash/Emergency%20Requests`);
     }
     return res.json({

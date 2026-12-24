@@ -34,17 +34,22 @@ test('internal pages never appear in a navigation menu even when the user may op
 
 test('a single-role portal sidebar lists only the links its sidebar declares', () => {
   const frame = source('../src/components/portals/PortalSidebarFrame.jsx');
-  assert.doesNotMatch(frame, /additionalGroups/, 'pages omitted from a sidebar must not be appended back');
+  assert.match(frame, /includeWorkspacePages = true/);
+  assert.match(frame, /const additionalGroups = \(!includeWorkspacePages \? \[\] : workspacePageGroupsForUser\(user\)\)/);
   assert.match(frame, /links: group\.links\.filter\(\(link\) => canAccessPage\(user, link\.name\)\)/);
-  assert.match(frame, /: permittedGroups;/);
+  assert.match(frame, /: \[\.\.\.permittedGroups, \.\.\.additionalGroups\]/);
 });
 
 test('every portal shell builds the combined multi-role menu from the same workspace groups', () => {
   const adminSidebar = source('../src/components/layout/Sidebar.jsx');
   const frame = source('../src/components/portals/PortalSidebarFrame.jsx');
-  for (const sidebar of [adminSidebar, frame]) {
-    assert.match(sidebar, /isMultiRole\s*\?\s*workspacePageGroupsForUser\(user\)\.map/);
-  }
+  assert.match(adminSidebar, /roleNavigationGroupsForUser\(user\)/);
+  assert.match(frame, /roleNavigationGroupsForUser\(user\)/);
+  const user = { role: 'finance', roles: ['finance', 'petty_cash'], permissions: [
+    { action: 'manage', subject: 'Payment' }, { action: 'manage', subject: 'Message' },
+    { action: 'manage', subject: 'Notification' }
+  ] };
+  assert.ok(workspacePageGroupsForUser(user).length === 0);
   assert.doesNotMatch(adminSidebar, /\.concat\(canAccessPage\(user, 'Dashboard'\)/, 'the Dashboard entry comes from the workspace groups');
 });
 

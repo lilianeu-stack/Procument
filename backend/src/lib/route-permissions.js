@@ -45,6 +45,10 @@ export function permissionsForApiRequest(method, requestPath) {
     if (/\/read(?:\/|$)/.test(path)) return [has('Message', 'own')];
     return [actionForMethod(verb, has('Message', 'own'), permission('create', 'Message', 'own'))];
   }
+  if (isPath(path, '/meetings')) {
+    const participantAction = /^\/meetings\/\d+\/(join|leave|respond|chat)$/.test(path);
+    return [actionForMethod(verb, has('Meeting'), participantAction ? has('Meeting') : manage('Meeting'))];
+  }
   if (isPath(path, '/notifications')) {
     if (/\/read(?:\/|$)/.test(path) || path.includes('read-module') || path.includes('read-all')) {
       return [has('Notification', 'own')];

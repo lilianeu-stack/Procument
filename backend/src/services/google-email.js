@@ -114,10 +114,16 @@ function googleConfig() {
   const mailbox = normalizeEmail(env('GOOGLE_MAILBOX'));
   const publicUrlFile = env('PUBLIC_BASE_URL_FILE');
   const publicBaseUrl = publicUrlFile ? emailConfigStatus().appBaseUrl : '';
-  const redirectUri = publicUrlFile
-    ? (publicBaseUrl ? `${publicBaseUrl.replace(/\/+$/, '')}/api/email/google/callback` : '')
-    : env('GOOGLE_OAUTH_REDIRECT_URI') || LOCAL_GOOGLE_REDIRECT_URI;
-  const httpsRequired = process.env.NODE_ENV === 'production' || Boolean(publicUrlFile);
+  const configuredRedirectUri = env('GOOGLE_OAUTH_REDIRECT_URI');
+  const useConfiguredRedirectUri = configuredRedirectUri &&
+    (process.env.NODE_ENV !== 'production' || configuredRedirectUri.startsWith('https://'));
+  const redirectUri = useConfiguredRedirectUri
+    ? configuredRedirectUri
+    : publicUrlFile
+      ? (publicBaseUrl ? `${publicBaseUrl.replace(/\/+$/, '')}/api/email/google/callback` : '')
+      : configuredRedirectUri || LOCAL_GOOGLE_REDIRECT_URI;
+  const httpsRequired = process.env.NODE_ENV === 'production' ||
+    (Boolean(publicUrlFile) && !useConfiguredRedirectUri);
   let validRedirect = false;
   try {
     const url = new URL(redirectUri);

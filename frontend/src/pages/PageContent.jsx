@@ -19,12 +19,13 @@ import NotificationsPage from '../notifications/NotificationsPage.jsx';
 import ReportToolbar from '../components/ui/ReportToolbar.jsx';
 import {
   ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE,
-  PROFILE_PAGE, RECEIVED_REQUESTS_PAGE, defaultPageForUser, roleLabel, rolesForUser
+  PROFILE_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, defaultPageForUser, roleLabel, rolesForUser
 } from '../utils/access.js';
 import { reportForPage } from '../utils/reportFields.js';
 import { SUPERVISOR_PENDING } from '../utils/status.js';
 import PortalProfile from '../components/portals/PortalProfile.jsx';
 import CombinedDashboard from '../components/portals/CombinedDashboard.jsx';
+import InternalMeetings from '../components/portals/InternalMeetings.jsx';
 
 const EmailInboxPage = lazy(() => import('./EmailInboxPage.jsx'));
 
@@ -133,6 +134,8 @@ export default function PageContent({
       navigate={navigate}
       initial={data.portalExtras?.conversations}
     />;
+  } else if (page === INTERNAL_MEETINGS_PAGE) {
+    content = <InternalMeetings user={data.user} query={query} />;
   } else if (page === 'Notifications') {
     content = <NotificationsPage
       portal="admin"

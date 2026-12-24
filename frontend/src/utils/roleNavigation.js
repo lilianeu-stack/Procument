@@ -1,5 +1,5 @@
 import {
-  Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2,
+  Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, Video,
   ClipboardCheck, ClipboardList, FileBarChart, FileText, History,
   Inbox, KeyRound, LayoutDashboard, Mail, MessageSquare, PackageCheck,
   PackageMinus, PackagePlus, PackageSearch, Siren, ShoppingCart, Truck, UserRound,
@@ -9,7 +9,7 @@ import {
   ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
   FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PROCUREMENT_COMMITTEE_PAGE,
   PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
-  RECEIVED_REQUESTS_PAGE, rolesForUser, STOCKKEEPER_PAGES
+  RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, STOCKKEEPER_PAGES
 } from './access.js';
 
 const links = (...items) => items.map(([name, icon, label]) => ({ name, icon, label }));
@@ -27,6 +27,7 @@ const procurementIcons = {
   RFQs: FileText,
   'Email Inbox': Mail,
   Messages: MessageSquare,
+  [INTERNAL_MEETINGS_PAGE]: Video,
   Notifications: Bell,
   [PROFILE_PAGE]: UserRound,
   'Purchase orders': ShoppingCart,
@@ -44,6 +45,7 @@ const ROLE_NAVIGATION = {
       ['My Procurement Requests', ClipboardList, 'My Requests'],
       ['My Request History', History],
       ['Stock Overview', Boxes],
+      [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       [DOCUMENT_ARCHIVE_PAGE, Archive],
       [PROFILE_PAGE, UserRound]
@@ -56,9 +58,10 @@ const ROLE_NAVIGATION = {
       [HOD_PAGES[2], Wallet],
       [HOD_PAGES[3], ClipboardCheck],
       [HOD_PAGES[4], MessageSquare],
-      [HOD_PAGES[5], Bell],
-      [HOD_PAGES[6], Archive],
-      [HOD_PAGES[7], UserRound]
+      [INTERNAL_MEETINGS_PAGE, Video],
+      [HOD_PAGES[6], Bell],
+      [HOD_PAGES[7], Archive],
+      [HOD_PAGES[8], UserRound]
 
     ) }
   ],
@@ -70,9 +73,7 @@ const ROLE_NAVIGATION = {
       [STOCKKEEPER_PAGES[4], PackageMinus],
       [STOCKKEEPER_PAGES[5], PackageCheck, 'Display Before Delivery'],
       [STOCKKEEPER_PAGES[6], PackageSearch],
-      [STOCKKEEPER_PAGES[7], FileBarChart],
-      [STOCKKEEPER_PAGES[10], Archive],
-      [STOCKKEEPER_PAGES[11], UserRound]
+      [STOCKKEEPER_PAGES[7], FileBarChart]
     ) }
   ],
   finance: [
@@ -81,9 +82,10 @@ const ROLE_NAVIGATION = {
       [FINANCE_PAGES[1], Wallet],
       [PROCUREMENT_COMMITTEE_PAGE, Users],
       [FINANCE_PAGES[3], MessageSquare],
-      [FINANCE_PAGES[4], Bell],
-      [FINANCE_PAGES[5], Archive],
-      [FINANCE_PAGES[6], UserRound],
+      [INTERNAL_MEETINGS_PAGE, Video],
+      [FINANCE_PAGES[5], Bell],
+      [FINANCE_PAGES[6], Archive],
+      [FINANCE_PAGES[7], UserRound],
       [FINANCE_PAGES[2], FileText]
     ) }
   ],
@@ -92,6 +94,7 @@ const ROLE_NAVIGATION = {
       [PETTY_CASH_PAGES[0], LayoutDashboard],
       [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
       [PETTY_CASH_PAGES[2], Siren],
+      [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       [PROFILE_PAGE, UserRound]
     ) }
@@ -103,6 +106,7 @@ const ROLE_NAVIGATION = {
       ['RFQs', FileText],
       ['Email Inbox', Mail],
       ['Messages', MessageSquare],
+      [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       ['Purchase orders', ShoppingCart],
       ['Goods receipts', ArrowDownToLine],
@@ -138,6 +142,7 @@ const ROLE_NAVIGATION = {
       [PROCUREMENT_COMMITTEE_PAGE, Users],
       ['RFQs', FileText],
       ['Messages', MessageSquare],
+      [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       [PROFILE_PAGE, UserRound]
     ) }
@@ -164,7 +169,11 @@ export function roleNavigationGroupsForUser(user) {
       const visibleLinks = group.links
         .filter((link) => canAccessPage(user, link.name))
         .map((link) => ({ ...link, portal }));
-      if (visibleLinks.length) groups.push({ ...group, role, portal, links: visibleLinks });
+      const linksForGroup = role === 'petty_cash' && assignedRoles.size > 1
+        && canAccessPage(user, 'Reports') && !visibleLinks.some((link) => link.name === 'Reports')
+        ? [...visibleLinks, { name: 'Reports', icon: FileBarChart, portal }]
+        : visibleLinks;
+      if (linksForGroup.length) groups.push({ ...group, role, portal, links: linksForGroup });
     }
   }
 

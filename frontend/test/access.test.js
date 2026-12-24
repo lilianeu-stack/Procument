@@ -8,13 +8,13 @@ import {
   FINANCE_PAGES, HOD_PAGES,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
   PETTY_CASH_PAYMENT_CONFIRMATION_PAGES, PURCHASE_ORDERS_PAGE, SETTINGS_PAGE,
-  STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES, SUPERVISOR_INCOMING_PAGE,
+  STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES, SUPERVISOR_INCOMING_PAGE, INTERNAL_MEETINGS_PAGE,
   SUPERVISOR_PAGES, PROFILE_PAGE
 } from '../src/utils/access.js';
 import { parseRoute, readRouteFromLocation } from '../src/utils/routes.js';
 import { ROLE_NAVIGATION, roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
 
-const adminSideRoles = ['admin', 'procurement', 'committee'];
+const adminSideRoles = ['admin', 'procurement'];
 const sharedPages = ['Overview', 'RFQs', 'Goods receipts', 'Suppliers', 'Stock overview', 'Store requests'];
 const adminPortalRoles = ['admin', 'procurement'];
 const hiddenAdminPages = ['Requisitions', 'Approvals', 'Audit logs'];
@@ -471,12 +471,13 @@ test('public Petty Cash confirmation links remain outside the staff portals', ()
   assert.ok(appSource.includes('/petty-cash-payment-confirmation(\\/|\\?)/i.test(link)'));
 });
 
-test('Stock Keepers have a dedicated inventory workspace with all twelve pages', () => {
+test('Stock Keepers have a dedicated inventory workspace with all thirteen pages', () => {
   assert.equal(portalForRole('storekeeper'), 'stockkeeper');
   assert.equal(defaultPageForPortal('stockkeeper'), 'Dashboard');
   assert.deepEqual(STOCKKEEPER_PAGES, [
     'Dashboard', 'Requests from Supervisors', 'Stock Overview', 'Stock In',
-    'Stock Out', 'Display before delivery', 'Bin Card', 'Inventory Reports', 'Messages', 'Notifications',
+    'Stock Out', 'Display before delivery', 'Bin Card', 'Inventory Reports', 'Messages',
+    INTERNAL_MEETINGS_PAGE, 'Notifications',
     'Document Archive', PROFILE_PAGE
   ]);
   for (const page of STOCKKEEPER_PAGES) {
@@ -508,13 +509,16 @@ test('Finance, HOD and Petty Cash users have isolated payment workspaces', () =>
 test('Finance sidebar lists its workspace pages, Messages, Notifications, archive and Profile in order', () => {
   const finance = ROLE_NAVIGATION.finance[0];
   const menuItems = finance.links.map(({ name }) => name);
-  assert.deepEqual(menuItems, ['Finance Dashboard', 'Payment Requests', 'Procurement Committee', 'Messages', 'Notifications', 'Document Archive', 'Profile', 'Reports']);
+  assert.deepEqual(menuItems, [
+    'Finance Dashboard', 'Payment Requests', 'Procurement Committee', 'Messages',
+    INTERNAL_MEETINGS_PAGE, 'Notifications', 'Document Archive', 'Profile', 'Reports'
+  ]);
   assert.equal(finance.section, 'FINANCE WORKSPACE');
   const sidebar = readFileSync(new URL('../src/components/portals/FinanceSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
 });
 
-test('HOD sidebar contains only the eight approved pages under Department Workspace', () => {
+test('HOD sidebar contains only the nine approved pages under Department Workspace', () => {
   const hod = ROLE_NAVIGATION.approver[0];
   assert.deepEqual(HOD_PAGES, [
     'HOD Dashboard',
@@ -522,6 +526,7 @@ test('HOD sidebar contains only the eight approved pages under Department Worksp
     'Payment Requests',
     'PO Approvals',
     'Messages',
+    INTERNAL_MEETINGS_PAGE,
     'Notifications',
     'Document Archive',
     PROFILE_PAGE
@@ -615,7 +620,12 @@ test('Approver is the department approval role and cannot access procurement app
   assert.equal(canAccessPage('approver', PURCHASE_ORDERS_PAGE), false);
   assert.equal(portalForRole('head_of_department'), null);
   assert.equal(portalForRole('committee'), 'admin');
-  for (const page of sharedPages) assert.equal(canAccessPage('committee', page), true);
+  for (const page of ['RFQs', PROCUREMENT_COMMITTEE_PAGE, 'Messages', INTERNAL_MEETINGS_PAGE]) {
+    assert.equal(canAccessPage('committee', page), true);
+  }
+  for (const page of ['Overview', 'Goods receipts', 'Suppliers', 'Stock overview', 'Store requests']) {
+    assert.equal(canAccessPage('committee', page), false);
+  }
   assert.equal(canAccessPage('committee', 'Users'), false);
   assert.equal(canAccessPage('committee', SETTINGS_PAGE), false);
   assert.equal(canAccessPage('committee', RECEIVED_REQUESTS_PAGE), false);

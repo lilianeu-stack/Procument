@@ -395,6 +395,10 @@ router.get('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), as
           approval.recipient_email AS approverEmail,
           approval.status AS approvalStatus,
           approval.decided_at AS approvedAt,
+          d.name AS displayDepartment,
+          (SELECT COUNT(*) FROM payment_requests rr
+            WHERE rr.is_emergency = 1 AND rr.requester_id = pr.requester_id AND rr.id <= pr.id)
+            AS displayDepartmentSequence,
           CASE
             WHEN approval.payment_method = 'MoMo' AND approval.momo_identification_type = 'PHONE_NUMBER'
               THEN CONCAT('MoMo (Phone: ', approval.momo_identification_value, ')')
@@ -423,13 +427,18 @@ router.get('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), as
              JOIN petty_cash_instructions i ON i.id = p.instruction_id
             WHERE i.payment_request_id = pr.id) AS paymentMethodUsed
          FROM payment_requests pr
+         LEFT JOIN users requester ON requester.id = pr.requester_id
+         LEFT JOIN departments d ON d.id = COALESCE(pr.department_id, requester.department_id)
          LEFT JOIN emergency_payment_approval_requests approval
            ON approval.payment_request_id = pr.id
         WHERE pr.is_emergency = 1 AND pr.requester_id = ?
         ORDER BY pr.created_at DESC, pr.id DESC`,
       [req.user.id]
     );
-    return res.json({ requests });
+    return res.json({ requests: requests.map((row) => {
+      const displayReference = requisitionDisplayReference(row);
+      return { ...row, reference: displayReference, displayReference };
+    }) });
   } catch (error) { return next(error); }
 });
 
@@ -493,6 +502,18 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
       [reference, req.user.id, title, description, amountFromCents(amountCents), requestedDate]
     );
     const requestId = Number(created.insertId);
+    const [[displayData]] = await connection.execute(
+      `SELECT pr.created_at AS createdAt, d.name AS displayDepartment,
+          (SELECT COUNT(*) FROM payment_requests rr
+            WHERE rr.is_emergency = 1 AND rr.requester_id = pr.requester_id AND rr.id <= pr.id)
+            AS displayDepartmentSequence
+         FROM payment_requests pr
+         LEFT JOIN users requester ON requester.id = pr.requester_id
+         LEFT JOIN departments d ON d.id = COALESCE(pr.department_id, requester.department_id)
+        WHERE pr.id = ?`,
+      [requestId]
+    );
+    const displayReference = requisitionDisplayReference(displayData);
     await activity(connection, requestId, null, null, req.user,
       'Emergency Petty Cash request submitted', description, 'Draft', 'Pending Finance Review', recipientName);
     await writeAudit(connection, req.user.id, 'emergency_payment_requested', 'payment_request', requestId,
@@ -515,7 +536,7 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
     const delivery = await sendEmail(buildEmergencyPaymentApprovalEmail({
       recipientName,
       recipientEmail,
-      reference,
+      reference: displayReference,
       title,
       amount: amountFromCents(amountCents),
       requestedDate,
@@ -528,7 +549,8 @@ router.post('/petty-cash/emergency-requests', allowRoles(...PETTY_CASH_ROLES), a
     await connection.commit();
     return res.status(201).json({
       requestId,
-      reference,
+      reference: displayReference,
+      displayReference,
       status: 'Pending Finance Review',
       message: delivery.ok ? `Emergency payment request sent for approval to ${recipientName}.`
         : `Emergency payment request saved, but the approval email could not be delivered: ${delivery.reason || delivery.error?.message || 'email provider error'}.`,
@@ -616,6 +638,10 @@ router.get('/finance/emergency-payments', allowRoles(...FINANCE_ROLES), async (_
           approval.status AS approvalStatus, approval.decided_at AS approvedAt,
           approval.decision_comment AS approvalComment,
           approval.recipient_name AS approverName, approval.recipient_email AS approverEmail,
+          emergencyDepartment.name AS displayDepartment,
+          (SELECT COUNT(*) FROM payment_requests rr
+            WHERE rr.is_emergency = 1 AND rr.requester_id = pr.requester_id AND rr.id <= pr.id)
+            AS displayDepartmentSequence,
           CASE
             WHEN approval.payment_method = 'MoMo' AND approval.momo_identification_type = 'PHONE_NUMBER'
               THEN CONCAT('MoMo (Phone: ', approval.momo_identification_value, ')')
@@ -665,12 +691,17 @@ router.get('/finance/emergency-payments', allowRoles(...FINANCE_ROLES), async (_
             WHERE confirmation.payment_request_id = pr.id) AS confirmationStatus
          FROM payment_requests pr
          LEFT JOIN users requester ON requester.id = pr.requester_id
+         LEFT JOIN departments emergencyDepartment
+           ON emergencyDepartment.id = COALESCE(pr.department_id, requester.department_id)
          JOIN emergency_payment_approval_requests approval
            ON approval.payment_request_id = pr.id AND approval.status = 'Approved'
         WHERE pr.is_emergency = 1
         ORDER BY pr.created_at DESC, pr.id DESC`
     );
-    return res.json({ payments });
+    return res.json({ payments: payments.map((row) => {
+      const displayReference = requisitionDisplayReference(row);
+      return { ...row, reference: displayReference, displayReference };
+    }) });
   } catch (error) { return next(error); }
 });
 

@@ -262,11 +262,11 @@ function CommitteeReviewsPanel({ portalApi, user }) {
           onClick={() => { setSelectedReviewId(review.id); setError(''); }}
           className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50">
           <span>
-            <span className="block text-[10px] font-bold uppercase text-black/70">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</span>
+            <span className="block text-[10px] font-bold uppercase text-black">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</span>
             <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
             <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || '—'}</strong> · {review.department || 'Department not specified'}</span>
           </span>
-          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">Awaiting your decision</span>
+          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-black">Awaiting your decision</span>
         </button>)}
       </div> : <EmptyState>No quotations are currently waiting for your decision.</EmptyState>}
     </PageCard>
@@ -284,7 +284,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
               ['Request title', review.title], ['Department', review.department],
               ['RFQ issued', dateTimeLabel(review.issuedAt)], ['Quotation deadline', dateTimeLabel(review.dueDate)],
               ['Procurement contact', review.recipientName]].map(([label, value]) => <div key={label}>
-              <p className="text-[10px] font-bold uppercase text-black/70">{label}</p>
+              <p className="text-[10px] font-bold uppercase text-black">{label}</p>
               <p className="mt-1 text-xs font-semibold">{value || '—'}</p>
             </div>)}
           </section>

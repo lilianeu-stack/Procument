@@ -291,6 +291,26 @@ export async function migrateRbac(database = pool) {
 
       );
     }
+    const [[meetingPermissionSeed]] = await connection.execute(
+      "SELECT name FROM schema_migrations WHERE name = 'rbac-meeting-permissions-v1'"
+    );
+    if (!meetingPermissionSeed) {
+      for (const [roleSlug, actionSlugs] of Object.entries(rolePermissions)) {
+        if (!actionSlugs.includes('read_meetings') && !actionSlugs.includes('manage_meetings')) continue;
+        for (const actionSlug of actionSlugs.filter((slug) =>
+          slug === 'read_meetings' || slug === 'manage_meetings')) {
+          await connection.execute(
+            `INSERT IGNORE INTO role_permissions (role_id, permission_id)
+             SELECT r.id, p.id FROM roles r JOIN permissions p ON p.action_slug = ?
+             WHERE r.slug = ?`,
+            [actionSlug, roleSlug]
+          );
+        }
+      }
+      await connection.execute(
+        "INSERT INTO schema_migrations (name) VALUES ('rbac-meeting-permissions-v1')"
+      );
+    }
     const [[userSeed]] = await connection.execute(
       "SELECT name FROM schema_migrations WHERE name = 'rbac-user-role-backfill-v1'"
     );

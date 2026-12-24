@@ -44,7 +44,7 @@ test('message composers open as popups instead of inline forms', () => {
   assert.match(messages, /import Modal from '\.\.\/ui\/Modal\.jsx'/);
   assert.match(messages, /setShowAnnouncementComposer\(true\)/);
   assert.match(messages, /<Modal title="New department announcement"/);
-  assert.match(messages, /<Modal\s+title=\{`Reply to \$\{activeConversation\.name \|\| 'contact'\}`\}/);
+  assert.match(messages, /title=\{activeConversation[\s\S]*`Reply to \$\{activeConversation\.name \|\| 'contact'\}`/);
   assert.doesNotMatch(messages, /<PageCard title="Department announcement"/);
   assert.doesNotMatch(messages, /className="space-y-3 border-t border-subtle p-4"/);
 });

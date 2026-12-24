@@ -99,7 +99,13 @@ publicRouter.get('/email/google/callback', async (req, res, next) => {
 
 router.get('/email/google/status', allowRoles(...managers), async (_req, res, next) => {
   try {
-    return res.json(await googleConnectionStatus());
+    const status = await googleConnectionStatus();
+    const smtp = emailConfigStatus();
+    return res.json({
+      ...status,
+      smtpMissing: smtp.missing,
+      smtpConfigured: smtp.configured
+    });
   } catch (error) {
     return next(error);
   }

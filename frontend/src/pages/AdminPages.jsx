@@ -256,7 +256,7 @@ function UserForm({ departments, roleOptions, rolesLoading, initial, defaultDepa
             : `Search and select one or more of the ${formRoleOptions.length} available roles. Permissions from every assigned role are combined.`}
         </p>
       </div>
-      <div className="block text-xs font-bold">Department / subdepartment{departmentRole && <span className="text-brand"> *</span>}
+      <div className="block text-xs font-bold">Department / subdepartment{departmentRole && <span className="text-black"> *</span>}
         <DepartmentPicker departments={selectableDepartments} value={form.departmentId} onChange={(departmentId) => setForm({ ...form, departmentId })} />
       </div>
       {departmentRole && <p className="-mt-2 text-[11px] text-black">
@@ -540,7 +540,7 @@ function PermissionGroups({
           const inherited = inheritedSlugs.includes(permission.actionSlug);
           return <label key={permission.actionSlug}
             title={permission.description || undefined}
-            className={`flex min-w-0 items-start gap-2 text-xs ${inherited ? 'text-black/70' : 'text-black'}`}>
+            className={`flex min-w-0 items-start gap-2 text-xs text-black`}>
             <input type="checkbox" checked={inherited || selectedSlugs.includes(permission.actionSlug)}
               disabled={disabled || inherited}
               onChange={() => onToggle(permission.actionSlug)} />

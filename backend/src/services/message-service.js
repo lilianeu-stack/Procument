@@ -10,8 +10,10 @@ import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { markNotificationsRead, messageNotificationCondition } from '../lib/notification-reads.js';
 import { PORTALS, portalForRole } from '../utils/roles.js';
+import { hodDepartmentIds } from '../utils/department-family.js';
 import { loadStockkeeperScope, scopeMatches } from './stockkeeper-scope.js';
 import { requisitionDisplayReference, REQUISITION_DISPLAY_SQL } from '../utils/requisition-display.js';
+import { readSpreadsheetPreview } from '../utils/spreadsheet-preview.js';
 
 const MESSAGE_ROLES = new Set([
   'admin', 'procurement', 'supervisor', 'requestor', 'storekeeper',
@@ -31,9 +33,9 @@ const CONTACT_ROLES = {
   supervisor: ['supervisor', 'storekeeper', 'approver', 'procurement', 'finance', 'admin'],
   requestor: ['supervisor', 'storekeeper', 'approver'],
   storekeeper: ['supervisor', 'storekeeper', 'approver'],
-  approver: ['supervisor', 'storekeeper', 'finance', 'procurement', 'admin'],
-  finance: ['admin', 'procurement', 'approver', 'petty_cash', 'supervisor'],
-  petty_cash: ['admin', 'finance'],
+  approver: ['supervisor', 'procurement'],
+  finance: ['procurement', 'petty_cash'],
+  petty_cash: ['finance', 'procurement'],
   // Procurement Committee members chat only with other committee members.
   committee: ['committee']
 };
@@ -49,7 +51,11 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'image/png',
   'image/jpeg',
-  'image/webp'
+  'image/webp',
+  'video/mp4',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4'
 ]);
 
 function parseId(value) {
@@ -97,22 +103,37 @@ const PROCUREMENT_NETWORK_ROLES = new Set(['admin', 'procurement', 'committee'])
 // a conversation, the other party must be able to reply to it.
 const FINANCE_CHAIN_ROLES = new Set(['finance', 'petty_cash', 'approver']);
 
-function pairAllowed(user, row, scope) {
+async function pairAllowed(user, row, scope, connection, approverDepartmentCache) {
   const viewerRole = user.role;
   const otherRole = row.role;
   const departmentId = parseId(row.departmentId);
   const parentId = parseId(row.parentId);
+  if (viewerRole === 'petty_cash' || otherRole === 'petty_cash') {
+    return ['finance', 'procurement'].includes(viewerRole === 'petty_cash' ? otherRole : viewerRole);
+  }
+  if (viewerRole === 'finance' || otherRole === 'finance') {
+    return ['petty_cash', 'procurement'].includes(viewerRole === 'finance' ? otherRole : viewerRole);
+  }
+  if (viewerRole === 'approver' || otherRole === 'approver') {
+    const approver = viewerRole === 'approver' ? user : row;
+    const reviewer = viewerRole === 'approver' ? row : user;
+    if (!['supervisor', 'procurement'].includes(reviewer.role)) return false;
+    if (reviewer.role === 'procurement') return true;
+    const reviewerDepartmentId = parseId(reviewer.departmentId);
+    if (!reviewerDepartmentId) return false;
+    const approverId = Number(approver.id);
+    let departmentIds = approverDepartmentCache.get(approverId);
+    if (!departmentIds) {
+      departmentIds = await hodDepartmentIds(connection, approverId, approver.departmentId);
+      approverDepartmentCache.set(approverId, departmentIds);
+    }
+    return departmentIds.includes(reviewerDepartmentId);
+  }
   if (viewerRole === 'committee' && otherRole === 'admin') return false;
   if (viewerRole === 'admin' || otherRole === 'admin') return true;
   if (PROCUREMENT_NETWORK_ROLES.has(viewerRole) && PROCUREMENT_NETWORK_ROLES.has(otherRole)) return true;
   if (MANAGER_ROLES.has(viewerRole) && MANAGER_ROLES.has(otherRole)) return true;
-  // Finance communicates with Procurement about purchase requests, quotations,
-  // purchase orders and invoices, and with the HOD and Petty Cash about payment
-  // requests. The pair is symmetric so either side can reply.
   if (FINANCE_CHAIN_ROLES.has(viewerRole) && FINANCE_CHAIN_ROLES.has(otherRole)) return true;
-  if (viewerRole === 'finance' || otherRole === 'finance') {
-    return ['procurement', 'admin'].includes(viewerRole === 'finance' ? otherRole : viewerRole);
-  }
   if (viewerRole === 'approver' && otherRole === 'supervisor') return true;
   if (viewerRole === 'supervisor' && otherRole === 'approver') return true;
   if (MANAGER_ROLES.has(viewerRole)) {
@@ -144,6 +165,7 @@ const USER_COLUMNS = `u.id, u.name, u.email, u.profile_photo AS photo, u.role,
 async function participantRows(connection, user) {
   if (!MESSAGE_ROLES.has(user.role)) return [];
   const scope = user.role === 'storekeeper' ? await loadStockkeeperScope(connection, user.id) : null;
+  const approverDepartmentCache = new Map();
   const byId = new Map();
 
   // Contacts the current role is allowed to start a conversation with.
@@ -157,7 +179,7 @@ async function participantRows(connection, user) {
       [user.id, ...roles]
     );
     for (const row of rows) {
-      if (pairAllowed(user, row, scope)) byId.set(Number(row.id), row);
+      if (await pairAllowed(user, row, scope, connection, approverDepartmentCache)) byId.set(Number(row.id), row);
     }
   }
 
@@ -176,7 +198,7 @@ async function participantRows(connection, user) {
     [user.id, user.id, user.id, user.id]
   );
   for (const row of existing) {
-    if (pairAllowed(user, row, scope)) byId.set(Number(row.id), row);
+    if (await pairAllowed(user, row, scope, connection, approverDepartmentCache)) byId.set(Number(row.id), row);
   }
   return [...byId.values()].sort((left, right) => String(left.name).localeCompare(String(right.name)));
 }
@@ -546,7 +568,7 @@ function parseAttachments(value) {
     const data = String(attachment.data || '').replace(/^data:[^;]+;base64,/, '');
     if (!fileName || !data) throw httpError(400, 'An attachment is missing its file name or contents.');
     if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-      throw httpError(400, `Unsupported attachment type: ${mimeType}. Upload PDF, document, spreadsheet, CSV, text, or image files.`);
+      throw httpError(400, `Unsupported attachment type: ${mimeType}. Upload PDF, document, spreadsheet, CSV, text, image, MP4 video, or audio files.`);
     }
     const buffer = Buffer.from(data, 'base64');
     if (!buffer.length || buffer.length > MAX_ATTACHMENT_BYTES) {
@@ -832,6 +854,15 @@ export async function findAttachment(user, attachmentId) {
     || readers.some((reader) => Number(reader.user_id) === Number(user.id));
   if (!allowed) throw httpError(403, 'You do not have access to this attachment.');
   return attachment;
+}
+
+export async function previewSpreadsheetAttachment(user, attachmentId) {
+  const attachment = await findAttachment(user, attachmentId);
+  if (!attachment) return null;
+  const isXlsx = attachment.mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    || String(attachment.fileName).toLowerCase().endsWith('.xlsx');
+  if (!isXlsx) throw httpError(415, 'Only Excel .xlsx attachments can be previewed as a spreadsheet.');
+  return readSpreadsheetPreview(attachment.fileData);
 }
 
 export function pageNameForRole(role) {

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { io } from 'socket.io-client';
 import LoginPage from './pages/LoginPage.jsx';
 import PageContent from './pages/PageContent.jsx';
 import AdminLayout from './components/portals/AdminLayout.jsx';
@@ -36,6 +37,7 @@ import SupplierPricingPage from './components/portals/SupplierPricingPage.jsx';
 import PurchaseOrderApprovalPage from './components/portals/PurchaseOrderApprovalPage.jsx';
 import EmergencyPaymentApprovalPage from './components/portals/EmergencyPaymentApprovalPage.jsx';
 import PettyCashPaymentConfirmationPage from './components/portals/PettyCashPaymentConfirmationPage.jsx';
+import InternalMeetings from './components/portals/InternalMeetings.jsx';
 import ErrorBoundary from './components/ui/ErrorBoundary.jsx';
 import { initialsFor } from './components/ui/UserAvatar.jsx';
 import { useNotifications } from './notifications/NotificationProvider.jsx';
@@ -49,7 +51,7 @@ import {
   defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
   resolvePageForUser, roleLabelForUser,
   PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
-  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE
+  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
 import { dateQueryForFilter } from './utils/reportFields.js';
@@ -280,10 +282,15 @@ export default function App() {
         setUser(nextUser);
         const current = readRoute();
         if (!nextPortal) return;
-        if (!current.portal || !current.page
-          || (current.page === 'Dashboard' && current.portal !== PORTALS.STOCKKEEPER)) {
-          go(nextPortal, defaultPage);
-        }
+        const requestedPage = canonicalPage(current.page);
+        const requestedPortal = requestedPage && canAccessPage(nextUser, requestedPage)
+          ? portalForPage(nextUser, requestedPage)
+          : null;
+        go(
+          requestedPortal || nextPortal,
+          requestedPortal ? requestedPage : defaultPage,
+          requestedPortal ? current.query : null
+        );
       })
       .catch(() => localStorage.removeItem('pims-token'))
       .finally(() => { if (active) setAuthLoading(false); });
@@ -340,9 +347,8 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }, []);
 
-  // No WebSocket/SSE transport exists in this project, so badges and the
-  // notification dropdown use grouped requests on mount, after mutations, on
-  // focus, and every 20 seconds. This avoids stale counts or dropdown content.
+  // Keep polling as a reconnect/offline fallback; Socket.IO refreshes these
+  // counts immediately when the server records a recipient notification.
   useEffect(() => {
     if (!user) {
       setSidebarCounts({});
@@ -371,6 +377,23 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
+  }, [user, refreshSidebarCounts, refreshNotifications]);
+
+  useEffect(() => {
+    if (!user || !canAccessPermission(user, 'read', 'Notification', 'own')) return undefined;
+    const token = localStorage.getItem('pims-token');
+    if (!token) return undefined;
+    const socketUrl = (import.meta.env?.VITE_SOCKET_URL || '').replace(/\/$/, '') || window.location.origin;
+    const socket = io(socketUrl, {
+      auth: { token },
+      transports: ['websocket', 'polling']
+    });
+    const onNotificationsUpdated = () => {
+      void refreshSidebarCounts();
+      void refreshNotifications();
+    };
+    socket.on('notifications-updated', onNotificationsUpdated);
+    return () => socket.disconnect();
   }, [user, refreshSidebarCounts, refreshNotifications]);
 
   const loadData = useCallback(async () => {
@@ -589,14 +612,20 @@ export default function App() {
   async function login(email, password) {
     const result = await request('/auth/login', { email, password });
     const defaultPage = defaultPageForUser(result.user);
-    const nextPortal = portalForPage(result.user, defaultPage);
+    const current = readRoute();
+    const requestedPage = canonicalPage(current.page);
+    const requestedPortal = requestedPage && canAccessPage(result.user, requestedPage)
+      ? portalForPage(result.user, requestedPage)
+      : null;
+    const nextPortal = requestedPortal || portalForPage(result.user, defaultPage);
+    const nextPage = requestedPortal ? requestedPage : defaultPage;
     if (!nextPortal) {
       throw new Error('Your role does not have an assigned portal. Contact an administrator.');
     }
     localStorage.setItem('pims-token', result.token);
     setData(initialData);
     setUser(result.user);
-    go(nextPortal, defaultPage);
+    go(nextPortal, nextPage, requestedPortal ? current.query : null);
   }
 
   const logout = useCallback(() => {
@@ -774,6 +803,8 @@ export default function App() {
       refreshMessageCounts: refreshSidebarCounts,
       getMyCommitteeReviews: () => api('/committee-reviews/mine'),
       submitMyCommitteeDecision: (id, payload) => post(`/committee-reviews/${id}/decision`, payload),
+      getMessageAttachmentSpreadsheetPreview: (id) => api(`/messages/attachments/${id}/preview`),
+      getMessageAttachmentBlob: (id) => apiBlob(`/messages/attachments/${id}`),
       downloadMessageAttachment,
       getNotifications: async (params = {}) => (await api(`/notifications${toQuery(params)}`)).notifications,
       markNotificationRead: async (id) => {
@@ -879,7 +910,7 @@ export default function App() {
     return result;
   }
 
-  async function openNotification(notification) {
+  async function openNotification(notification, meetingAction = 'view') {
     try {
       const link = notification.link || '';
       // A message notification is not the message itself. Navigation to the
@@ -896,6 +927,15 @@ export default function App() {
       setNotificationsOpen(false);
 
       const parsed = parseRoute(link);
+      if (notification.category === 'meeting' && parsed.query.meeting
+        && canAccessPage(user, INTERNAL_MEETINGS_PAGE)) {
+        const query = { ...parsed.query };
+        if (meetingAction === 'join') query.join = '1';
+        else delete query.join;
+        go(portal, INTERNAL_MEETINGS_PAGE, query);
+        void loadData();
+        return;
+      }
       // A Petty Cash recipient confirmation link is a signed public form, not a
       // staff page. It must open directly so the recipient can decide even
       // without a staff session.
@@ -1167,6 +1207,7 @@ export default function App() {
     && activePage !== 'Purchase orders'
     && activePage !== 'Goods receipts'
     && activePage !== 'Messages'
+    && activePage !== INTERNAL_MEETINGS_PAGE
     && activePage !== 'Stock movements'
     && activePage !== 'Store requests'
     && activePage !== 'Users'
@@ -1242,6 +1283,8 @@ export default function App() {
         portalApi={portalApi}
       />;
     }
+  } else if (activePage === INTERNAL_MEETINGS_PAGE) {
+    portalContent = <InternalMeetings user={displayUser} query={route.query || {}} />;
   } else if (activePage === DOCUMENT_ARCHIVE_PAGE) {
     portalContent = <DocumentArchivePage portal={portal} query={route.query || {}} user={displayUser} />;
   } else if (['finance', 'hod', 'petty-cash'].includes(portal)) {

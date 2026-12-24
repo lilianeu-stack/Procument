@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import sharp from 'sharp';
+import ExcelJS from 'exceljs';
 import app from '../src/app.js';
 import pool, { DEPARTMENT_HIERARCHY, applySchemaMigrations } from '../src/config/db.js';
 import { amountInWords } from '../src/utils/money.js';
@@ -33,9 +34,7 @@ const createdPricingResponseIds = [];
 const createdGmailMessageIds = [];
 const createdNotificationIds = [];
 const createdMessageIds = [];
-
 let createdLegacyRequestorRoleId = null;
-
 
 function tokenFor(user) {
   return jwt.sign({ id: user.id }, process.env.JWT_SECRET);
@@ -2110,6 +2109,240 @@ test('Committee members can message other Committee members and Procurement priv
     body: { recipientId: users.requesterA.id, body: 'This contact is outside the Committee messaging scope.' }
   });
   assert.equal(forbidden.response.status, 403);
+});
+
+test('Finance can message only Petty Cash and Procurement approval contacts', async () => {
+  const stamp = Date.now();
+  const finance = await createUser('QA Finance Approval Contact', `qa.finance.message.${stamp}@example.org`, 'finance', null);
+  const pettyCash = await createUser('QA Petty Cash Approval Contact', `qa.petty-cash.message.${stamp}@example.org`, 'petty_cash', null);
+  const approver = await createUser('QA Approver Excluded from Finance Messages', `qa.approver.message.${stamp}@example.org`, 'approver', departments.a.id);
+
+  const listed = await request('/messages/conversations', { user: finance });
+  assert.equal(listed.response.status, 200, listed.data.message);
+  assert.ok(listed.data.conversations.some((contact) => Number(contact.id) === pettyCash.id));
+  assert.ok(listed.data.conversations.some((contact) => Number(contact.id) === users.procurement.id));
+  assert.ok(listed.data.conversations.every((contact) => ['petty_cash', 'procurement'].includes(contact.role)));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === Number(admin.id)));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === approver.id));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === users.supervisorA.id));
+
+  for (const recipient of [pettyCash, users.procurement]) {
+    const sent = await request('/messages', {
+      method: 'POST',
+      user: finance,
+      body: { recipientId: recipient.id, body: 'Finance approval contact test.' }
+    });
+    assert.equal(sent.response.status, 201, sent.data.message);
+    createdMessageIds.push(sent.data.id);
+  }
+
+  for (const recipient of [admin, approver, users.supervisorA]) {
+    const forbidden = await request('/messages', {
+      method: 'POST',
+      user: finance,
+      body: { recipientId: recipient.id, body: 'This contact is outside Finance approvals.' }
+    });
+    assert.equal(forbidden.response.status, 403);
+  }
+});
+
+test('Petty Cash can message only Finance and Procurement approval contacts', async () => {
+  const stamp = Date.now();
+  const pettyCash = await createUser('QA Petty Cash Approval Contact', `qa.petty-cash.finance-message.${stamp}@example.org`, 'petty_cash', null);
+  const finance = await createUser('QA Finance Contact for Petty Cash', `qa.finance.petty-cash-message.${stamp}@example.org`, 'finance', null);
+  const approver = await createUser('QA Approver Excluded from Petty Cash Messages', `qa.approver.petty-cash-message.${stamp}@example.org`, 'approver', departments.a.id);
+
+  const listed = await request('/messages/conversations', { user: pettyCash });
+  assert.equal(listed.response.status, 200, listed.data.message);
+  assert.ok(listed.data.conversations.some((contact) => Number(contact.id) === finance.id));
+  assert.ok(listed.data.conversations.some((contact) => Number(contact.id) === users.procurement.id));
+  assert.ok(listed.data.conversations.every((contact) => ['finance', 'procurement'].includes(contact.role)));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === Number(admin.id)));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === approver.id));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === users.supervisorA.id));
+
+  for (const recipient of [finance, users.procurement]) {
+    const sent = await request('/messages', {
+      method: 'POST',
+      user: pettyCash,
+      body: { recipientId: recipient.id, body: 'Petty Cash approval contact test.' }
+    });
+    assert.equal(sent.response.status, 201, sent.data.message);
+    createdMessageIds.push(sent.data.id);
+  }
+
+  for (const recipient of [admin, approver, users.supervisorA]) {
+    const forbidden = await request('/messages', {
+      method: 'POST',
+      user: pettyCash,
+      body: { recipientId: recipient.id, body: 'This contact is outside Petty Cash approvals.' }
+    });
+    assert.equal(forbidden.response.status, 403);
+  }
+});
+
+test('Approvers can message only their Reviewer and Procurement', async () => {
+  const stamp = Date.now();
+  const approver = await createUser('QA Approver Messaging Scope', `qa.approver.message-scope.${stamp}@example.org`, 'approver', departments.a.id);
+
+  const listed = await request('/messages/conversations', { user: approver });
+  assert.equal(listed.response.status, 200, listed.data.message);
+  assert.ok(listed.data.conversations.some((contact) => Number(contact.id) === users.supervisorA.id));
+  assert.ok(listed.data.conversations.some((contact) => Number(contact.id) === users.procurement.id));
+  assert.ok(listed.data.conversations.every((contact) => ['supervisor', 'procurement'].includes(contact.role)));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === Number(admin.id)));
+  assert.ok(!listed.data.conversations.some((contact) => Number(contact.id) === users.supervisorB.id));
+
+  for (const recipient of [users.supervisorA, users.procurement]) {
+    const sent = await request('/messages', {
+      method: 'POST',
+      user: approver,
+      body: { recipientId: recipient.id, body: 'Approver contact scope test.' }
+    });
+    assert.equal(sent.response.status, 201, sent.data.message);
+    createdMessageIds.push(sent.data.id);
+  }
+
+  for (const recipient of [admin, users.supervisorB, users.stockkeeper]) {
+    const forbidden = await request('/messages', {
+      method: 'POST',
+      user: approver,
+      body: { recipientId: recipient.id, body: 'This contact is outside the approval scope.' }
+    });
+    assert.equal(forbidden.response.status, 403);
+  }
+});
+
+test('message spreadsheet previews are available only to conversation participants', async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Payments');
+  sheet.addRow(['Reference', 'Amount']);
+  sheet.addRow(['QA-1', 25]);
+  const fileData = Buffer.from(await workbook.xlsx.writeBuffer()).toString('base64');
+
+  const sent = await request('/messages', {
+    method: 'POST',
+    user: users.committeeA,
+    body: {
+      recipientId: users.committeeB.id,
+      body: 'Spreadsheet preview test.',
+      attachments: [{
+        fileName: 'qa-payments.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        data: fileData
+      }]
+    }
+  });
+  assert.equal(sent.response.status, 201, sent.data.message);
+  createdMessageIds.push(sent.data.id);
+
+  const [[attachment]] = await pool.execute(
+    'SELECT id FROM message_attachments WHERE message_id = ? LIMIT 1',
+    [sent.data.id]
+  );
+  assert.ok(attachment, 'The spreadsheet attachment should be saved.');
+
+  const senderPreview = await request(`/messages/attachments/${attachment.id}/preview`, { user: users.committeeA });
+  assert.equal(senderPreview.response.status, 200, senderPreview.data.message);
+  assert.equal(senderPreview.data.sheets[0].name, 'Payments');
+  assert.deepEqual(senderPreview.data.sheets[0].rows.map((row) => row.values), [
+    ['Reference', 'Amount'],
+    ['QA-1', '25']
+  ]);
+
+  const recipientPreview = await request(`/messages/attachments/${attachment.id}/preview`, { user: users.committeeB });
+  assert.equal(recipientPreview.response.status, 200, recipientPreview.data.message);
+  const unauthorizedPreview = await request(`/messages/attachments/${attachment.id}/preview`, { user: users.requesterA });
+  assert.equal(unauthorizedPreview.response.status, 403);
+});
+
+test('messages accept MP4 attachments and return them as playable video files', async () => {
+  const contents = Buffer.from('QA MP4 attachment payload');
+  const sent = await request('/messages', {
+    method: 'POST',
+    user: users.committeeA,
+    body: {
+      recipientId: users.committeeB.id,
+      body: 'MP4 attachment test.',
+      attachments: [{
+        fileName: 'qa-video.mp4',
+        mimeType: 'video/mp4',
+        data: contents.toString('base64')
+      }]
+    }
+  });
+  assert.equal(sent.response.status, 201, sent.data.message);
+  createdMessageIds.push(sent.data.id);
+
+  const [[attachment]] = await pool.execute(
+    'SELECT id FROM message_attachments WHERE message_id = ? LIMIT 1',
+    [sent.data.id]
+  );
+  const response = await fetch(`${baseUrl}/messages/attachments/${attachment.id}`, {
+    headers: { Authorization: `Bearer ${tokenFor(users.committeeA)}` }
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'video/mp4');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), contents);
+});
+
+test('messages accept recorded WebM voice notes and return them as playable audio', async () => {
+  const contents = Buffer.from('QA WebM voice note payload');
+  const sent = await request('/messages', {
+    method: 'POST',
+    user: users.committeeA,
+    body: {
+      recipientId: users.committeeB.id,
+      body: '',
+      attachments: [{
+        fileName: 'voice-note.webm',
+        mimeType: 'audio/webm',
+        data: contents.toString('base64')
+      }]
+    }
+  });
+  assert.equal(sent.response.status, 201, sent.data.message);
+  createdMessageIds.push(sent.data.id);
+
+  const [[attachment]] = await pool.execute(
+    'SELECT id FROM message_attachments WHERE message_id = ? LIMIT 1',
+    [sent.data.id]
+  );
+  const response = await fetch(`${baseUrl}/messages/attachments/${attachment.id}`, {
+    headers: { Authorization: `Bearer ${tokenFor(users.committeeA)}` }
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'audio/webm');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), contents);
+});
+
+test('message deletion route invokes the sender-authorized delete operation', async () => {
+  const sent = await request('/messages', {
+    method: 'POST',
+    user: users.committeeA,
+    body: { recipientId: users.committeeB.id, body: 'Message delete route test.' }
+  });
+  assert.equal(sent.response.status, 201, sent.data.message);
+  createdMessageIds.push(sent.data.id);
+
+  const unauthorized = await request(`/messages/${sent.data.id}`, {
+    method: 'DELETE',
+    user: users.requesterA
+  });
+  assert.equal(unauthorized.response.status, 403);
+
+  const deleted = await request(`/messages/${sent.data.id}`, {
+    method: 'DELETE',
+    user: users.committeeA
+  });
+  assert.equal(deleted.response.status, 200, deleted.data.message);
+  assert.equal(deleted.data.deleted, true);
+
+  const missing = await request(`/messages/${sent.data.id}`, {
+    method: 'DELETE',
+    user: users.committeeA
+  });
+  assert.equal(missing.response.status, 404);
 });
 
 test('sidebar badge counts are real, per-user, role scoped, and clear on read', async () => {

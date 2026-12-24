@@ -108,13 +108,13 @@ export default function ProcurementProcessingPage({ data, query = {}, actions, p
     </div>
 
     {notice && <div className="no-print rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-black">{notice}</div>}
-    {linkError && !responseLink && <p role="alert" className="no-print rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-700">{linkError}</p>}
+    {linkError && !responseLink && <p role="alert" className="no-print rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-black">{linkError}</p>}
     {responseLink && <section className="no-print rounded-lg border border-brand bg-white p-4">
       <div className="mb-3">
         <h2 className="text-[10px] font-extrabold uppercase tracking-widest text-black">
           Shared RFQ supplier submission link{sentRfqReference ? ` · ${sentRfqReference}` : ''}
         </h2>
-        <p className="mt-1 text-xs text-black">Share this single link with invited suppliers. Each supplier enters their name on the quotation form; the link does not verify identities.</p>
+        <p className="mt-1 text-xs text-black">Share this single link with all invited suppliers. Each supplier enters their name on the quotation form; the link does not verify identities.</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <input readOnly value={responseLink} className="field min-w-0 flex-1 text-[11px]"

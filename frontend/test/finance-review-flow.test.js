@@ -29,6 +29,8 @@ test('Finance can open the approved emergency payment review list', () => {
   assert.match(workspace, /View approved emergency payments/);
   assert.match(workspace, /portalApi\.getFinanceEmergencyPayments\(\)/);
   assert.match(workspace, /Approved emergency payment requests/);
+  assert.match(workspace, /item\.displayReference \|\| item\.reference/);
+  assert.match(workspace, /financeEmergencyPaymentDetail\.displayReference \|\| financeEmergencyPaymentDetail\.reference/);
   assert.match(workspace, /item\.requestedPaymentMethod/);
   assert.match(workspace, /setFinanceEmergencyPaymentDetail\(item\)/);
   assert.match(workspace, /Emergency requests approved by their assigned approver/);

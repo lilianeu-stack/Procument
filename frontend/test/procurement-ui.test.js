@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ROLE_NAVIGATION } from '../src/utils/roleNavigation.js';
+import { canAccessPage } from '../src/utils/access.js';
 
 function source(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -438,7 +439,16 @@ test('Committee Messages identifies Committee and Procurement contacts', () => {
   assert.match(page, /userRole=\{data\.user\?\.role\}/);
   assert.match(messages, /const isCommittee = userRole === 'committee'/);
   assert.match(messages, /Active Committee accounts and Procurement staff will appear here/);
-  assert.match(access, /assignedRole === 'committee'.*'Messages'/);
+  const committee = {
+    role: 'committee',
+    roles: ['committee'],
+    permissions: [
+      { action: 'read', subject: 'Message', ownUserOnly: false },
+      { action: 'review', subject: 'Quotation' }
+    ]
+  };
+  assert.equal(canAccessPage(committee, 'Messages'), true);
+  assert.equal(canAccessPage(committee, 'Users'), false);
 });
 
 test('My Department hides the heading above department cards', () => {
@@ -773,7 +783,8 @@ test('forwarded request can send requested items to another user', () => {
   assert.match(api, /'Procurement sent a request to Finance'/);
   assert.match(api, /This request has already been sent to Finance\./);
   // Finance sees everything forwarded to it, whether by the HOD or by Procurement.
-  assert.match(payments, /const conditions = \['r\.finance_forwarded_at IS NOT NULL'\];/);
+  assert.match(payments, /r\.finance_forwarded_at IS NOT NULL/);
+  assert.match(payments, /pr\.is_emergency = 1 AND pr\.finance_reviewer_id = \?/);
 });
 
 test('completed requests disable procurement processing and sending to Finance', () => {

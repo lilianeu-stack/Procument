@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import {
-  archiveDays, archiveDocument, archiveDocumentRecord, archiveDocuments, archiveMonths, archiveSelection,
+  archiveDays, archiveDepartments, archiveDestinations, archiveDocument, archiveDocumentRecord, archiveDocuments, archiveMonths, archiveSelection,
   archiveYears, archivedDocumentAttachment, createArchiveYear, createArchivedDocument, createDocumentShare,
   deleteArchiveYear, documentShareDetail, listDocumentShares, searchLinkableDocuments, shareRecipients
 } from '../services/document-archive.js';
@@ -35,7 +35,15 @@ function safeFileName(value) {
 
 router.get('/documents/archive/years', async (req, res, next) => {
   try {
-    return res.json({ years: await archiveYears(req.user) });
+    const years = await archiveYears(req.user, req.query.departmentId);
+    if (!years) return res.status(400).json({ message: 'Select a valid archive department.' });
+    return res.json({ years });
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/departments', async (req, res, next) => {
+  try {
+    return res.json({ departments: await archiveDepartments(req.user) });
   } catch (error) { return next(error); }
 });
 
@@ -55,7 +63,7 @@ router.delete('/documents/archive/years/:year', async (req, res, next) => {
 
 router.get('/documents/archive/years/:year/months', async (req, res, next) => {
   try {
-    const result = await archiveMonths(req.user, req.params.year);
+    const result = await archiveMonths(req.user, req.params.year, req.query.departmentId);
     if (!result) return res.status(400).json({ message: 'Select a valid four-digit archive year.' });
     return res.json(result);
   } catch (error) { return next(error); }
@@ -63,8 +71,17 @@ router.get('/documents/archive/years/:year/months', async (req, res, next) => {
 
 router.get('/documents/archive/years/:year/months/:month/days', async (req, res, next) => {
   try {
-    const result = await archiveDays(req.user, req.params.year, req.params.month);
+    const result = await archiveDays(req.user, req.params.year, req.params.month, req.query.departmentId);
     if (!result) return res.status(400).json({ message: 'Select a valid archive year and month.' });
+    return res.json(result);
+  } catch (error) { return next(error); }
+});
+
+router.get('/documents/archive/years/:year/months/:month/days/:day/destinations', async (req, res, next) => {
+  try {
+    const result = await archiveDestinations(req.user, req.params.year, req.params.month,
+      req.params.day, req.query.departmentId);
+    if (!result) return res.status(400).json({ message: 'Select a valid archive date and department.' });
     return res.json(result);
   } catch (error) { return next(error); }
 });
@@ -88,7 +105,7 @@ router.get('/documents/archive/years/:year/months/:month/documents', async (req,
 
 router.get('/documents/archive/years/:year/selection', async (req, res, next) => {
   try {
-    const result = await archiveSelection(req.user, req.params.year);
+    const result = await archiveSelection(req.user, req.params.year, null, null, req.query.departmentId);
     if (!result) return res.status(400).json({ message: 'Select a valid four-digit archive year.' });
     return res.json(result);
   } catch (error) { return next(error); }
@@ -96,7 +113,7 @@ router.get('/documents/archive/years/:year/selection', async (req, res, next) =>
 
 router.get('/documents/archive/years/:year/months/:month/selection', async (req, res, next) => {
   try {
-    const result = await archiveSelection(req.user, req.params.year, req.params.month);
+    const result = await archiveSelection(req.user, req.params.year, req.params.month, null, req.query.departmentId);
     if (!result) return res.status(400).json({ message: 'Select a valid archive year and month.' });
     return res.json(result);
   } catch (error) { return next(error); }
@@ -104,8 +121,9 @@ router.get('/documents/archive/years/:year/months/:month/selection', async (req,
 
 router.get('/documents/archive/years/:year/months/:month/days/:day/selection', async (req, res, next) => {
   try {
-    const result = await archiveSelection(req.user, req.params.year, req.params.month, req.params.day);
-    if (!result) return res.status(400).json({ message: 'Select a valid archive year, month and day.' });
+    const result = await archiveSelection(req.user, req.params.year, req.params.month, req.params.day,
+      req.query.departmentId, req.query.destination);
+    if (!result) return res.status(400).json({ message: 'Select a valid archive date and destination.' });
     return res.json(result);
   } catch (error) { return next(error); }
 });
@@ -143,7 +161,7 @@ router.post('/documents/archive/shares', async (req, res, next) => {
 
 router.get('/documents/archive/documents/:source/:recordId', async (req, res, next) => {
   try {
-    const result = await archiveDocument(req.user, req.params.source, req.params.recordId);
+    const result = await archiveDocument(req.user, req.params.source, req.params.recordId, req.query.departmentId);
     if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     return res.json(result);
   } catch (error) { return next(error); }
@@ -151,7 +169,7 @@ router.get('/documents/archive/documents/:source/:recordId', async (req, res, ne
 
 router.get('/documents/archive/documents/:source/:recordId/review', async (req, res, next) => {
   try {
-    const result = await procurementReview(req.user, req.params.source, req.params.recordId);
+    const result = await procurementReview(req.user, req.params.source, req.params.recordId, req.query.departmentId);
     if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     return res.json(result);
   } catch (error) { return next(error); }
@@ -159,7 +177,7 @@ router.get('/documents/archive/documents/:source/:recordId/review', async (req, 
 
 router.get('/documents/archive/documents/:source/:recordId/review/pdf', async (req, res, next) => {
   try {
-    const result = await procurementReview(req.user, req.params.source, req.params.recordId);
+    const result = await procurementReview(req.user, req.params.source, req.params.recordId, req.query.departmentId);
     if (!result) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     const pdf = await renderProcurementReviewPdf(result.review);
     const fileName = `${safeFileName(`Procurement-review-${result.review?.root?.requestReference || result.document?.reference || 'document'}`)}.pdf`;
@@ -189,7 +207,7 @@ router.post('/documents/archive/entries', async (req, res, next) => {
 router.get('/documents/archive/archived-documents/:documentId/attachments/:attachmentId', async (req, res, next) => {
   try {
     const attachment = await archivedDocumentAttachment(
-      req.user, req.params.documentId, req.params.attachmentId, req.query.inline === '1'
+      req.user, req.params.documentId, req.params.attachmentId, req.query.inline === '1', req.query.departmentId
     );
     if (!attachment) return res.status(404).json({ message: 'Archive attachment not found.' });
     const fileData = Buffer.from(attachment.fileData || []);
@@ -207,7 +225,7 @@ router.get('/documents/archive/archived-documents/:documentId/attachments/:attac
 
 router.get('/documents/archive/documents/:source/:recordId/pdf', async (req, res, next) => {
   try {
-    const record = await archiveDocumentRecord(req.user, req.params.source, req.params.recordId);
+    const record = await archiveDocumentRecord(req.user, req.params.source, req.params.recordId, req.query.departmentId);
     if (!record) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     const pdf = await renderRecordPdf(record);
     const fileName = `${safeFileName(record.reference || record.label)}.pdf`;
@@ -221,7 +239,7 @@ router.get('/documents/archive/documents/:source/:recordId/pdf', async (req, res
 
 router.get('/documents/archive/documents/:source/:recordId/xlsx', async (req, res, next) => {
   try {
-    const record = await archiveDocumentRecord(req.user, req.params.source, req.params.recordId);
+    const record = await archiveDocumentRecord(req.user, req.params.source, req.params.recordId, req.query.departmentId);
     if (!record) return res.status(404).json({ message: 'Document not found in your archive scope.' });
     const workbook = await renderRecordXlsx(record);
     const fileName = `${safeFileName(record.reference || record.label)}.xlsx`;

@@ -344,6 +344,8 @@ const EXPORT_DEFINITIONS = {
     label: 'Petty Cash Emergency Requests',
     role: ['petty_cash'],
     scope: 'petty-cash-emergency-requester',
+    requisitionColumn: 'Reference',
+    displayReference: true,
     dateFields: { requested: 'pr.required_payment_date', created: 'pr.created_at' },
     defaultField: 'created',
     textFilters: [
@@ -362,7 +364,13 @@ const EXPORT_DEFINITIONS = {
       }
     },
     sql: `
-      SELECT pr.reference AS Reference, COALESCE(pr.title, '—') AS Title,
+      SELECT pr.reference AS Reference, pr.created_at AS createdAt,
+        (SELECT d.name FROM departments d
+          WHERE d.id = COALESCE(pr.department_id, requester.department_id)) AS displayDepartment,
+        (SELECT COUNT(*) FROM payment_requests rr
+          WHERE rr.is_emergency = 1 AND rr.requester_id = pr.requester_id AND rr.id <= pr.id)
+          AS displayDepartmentSequence,
+        COALESCE(pr.title, '—') AS Title,
         COALESCE(pr.amount, 0) AS Amount, pr.currency AS Currency,
         COALESCE(pr.required_payment_date, '—') AS 'Date requested',
         COALESCE(approval.recipient_name, '—') AS Approver,
@@ -392,6 +400,7 @@ const EXPORT_DEFINITIONS = {
           JOIN petty_cash_instructions i ON i.id = p.instruction_id
           WHERE i.payment_request_id = pr.id), '—') AS 'Payment method used'
       FROM payment_requests pr
+      LEFT JOIN users requester ON requester.id = pr.requester_id
       LEFT JOIN emergency_payment_approval_requests approval
         ON approval.payment_request_id = pr.id
       WHERE pr.is_emergency = 1 {{dateFilter}}
@@ -2533,10 +2542,11 @@ function describeFilters(definition, query, filter) {
   return items.join(' · ') || 'None';
 }
 
-function formatRequisitionReportRows(rows, column) {
+function formatRequisitionReportRows(rows, column, displayReference = false) {
   if (!column) return rows;
   return rows.map((row) => {
-    const reference = row.requisitionId ? requisitionDisplayReference(row) : row[column];
+    const reference = displayReference || row.requisitionId
+      ? requisitionDisplayReference(row) : row[column];
     const {
       displaySubmittedAt, displayCreatedAt, displayDepartment,
       displayDepartmentSequence, ...visibleRow
@@ -2609,7 +2619,7 @@ export async function fetchExportRows(key, query, user) {
     query
   );
   const [queryRows] = await pool.query(sql, params);
-  const rows = formatRequisitionReportRows(queryRows, definition.requisitionColumn);
+  const rows = formatRequisitionReportRows(queryRows, definition.requisitionColumn, definition.displayReference);
 
   return {
     label: definition.label,
