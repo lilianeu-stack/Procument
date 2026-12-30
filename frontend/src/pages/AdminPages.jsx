@@ -1242,7 +1242,7 @@ export function UsersPage({
 
   // Opening a top-level department shows its subdepartments. No user fetch is
   // needed here because each subdepartment already carries its own user counts.
-  function openDepartment(id) {
+  function openDepartment(id, { showSubdepartments = false } = {}) {
     requestSequence.current += 1;
     setSelectedDepartment(id);
     setSelectedSubdepartment(null);
@@ -1255,7 +1255,7 @@ export function UsersPage({
     setStatusFilter('active');
     setPageIndex(1);
     setMenuFor(null);
-    if (id !== 'all' && !subdepartments.some((department) => department.parentId === id)) {
+    if (id !== 'all' && !showSubdepartments && !subdepartments.some((department) => department.parentId === id)) {
       void openSubdepartment(id);
     }
   }
@@ -1574,6 +1574,9 @@ export function UsersPage({
       onSubmit={async (payload, id) => {
         await run(() => id ? onUpdateDepartment(id, payload) : onCreateDepartment(payload),
           id ? 'Department updated.' : payload.parentId ? 'Subdepartment created.' : 'Department created.');
+        if (!id && payload.parentId) {
+          openDepartment(Number(payload.parentId), { showSubdepartments: true });
+        }
       }}
     />}
     {dialog === 'reset' && <ResetPasswordDialog user={selectedUser} onClose={closeDialog} onSubmit={(id, password) => onResetPassword(id, password)} />}
@@ -1617,7 +1620,7 @@ export function UsersPage({
     </ConfirmDialog>}
     {dialog === 'delete-user' && selectedUser && <ConfirmDialog
       title={`Delete account · ${selectedUser.name}`}
-      message={`Delete ${selectedUser.name} (${selectedUser.email})? This action may be irreversible from this screen. The account will be deactivated instead of permanently removed so historical transactions and audit records remain intact.`}
+      message={`Delete ${selectedUser.name} (${selectedUser.email})? The account will be removed from user lists while its historical records are retained.`}
       confirmLabel="Confirm Delete"
       busy={dialogBusy}
       error={dialogError}
@@ -1626,7 +1629,7 @@ export function UsersPage({
         const person = selectedUser;
         return runConfirmed(
           () => onDeleteUser(person.id),
-          'Account deactivated.',
+          'Account deleted from user lists; historical records are retained.',
           () => {
             removeDepartmentUser(person.id, person.active);
             refreshCurrentDepartment();
@@ -1634,7 +1637,7 @@ export function UsersPage({
         );
       }}
     >
-      <p className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black"><AlertTriangle size={14} />The record will disappear from this list immediately after the server confirms the deactivation. Purchase, approval, stock, and audit history is preserved.</p>
+      <p className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black"><AlertTriangle size={14} />The account is soft-deleted from user lists; purchase, approval, stock, and audit history is preserved.</p>
     </ConfirmDialog>}
     {dialog === 'delete-department' && selectedDepartmentForDelete && <ConfirmDialog
       title={`Delete ${selectedDepartmentForDelete.parentId ? 'subdepartment' : 'department'} · ${selectedDepartmentForDelete.name}`}

@@ -2853,6 +2853,12 @@ test('deleting an account soft-deletes it, preserves history, and records an aud
     [admin.id, String(person.id)]
   );
   assert.ok(audit, 'A user deletion must be recorded in the audit log.');
+  const listedUsers = await request('/admin/users', { user: admin });
+  assert.equal(listedUsers.response.status, 200);
+  assert.equal(listedUsers.data.users.some((listedUser) => Number(listedUser.id) === person.id), false);
+  const departmentUsers = await request(`/admin/departments/${departments.a.id}/users`, { user: admin });
+  assert.equal(departmentUsers.response.status, 200);
+  assert.equal(departmentUsers.data.users.some((listedUser) => Number(listedUser.id) === person.id), false);
   const auth = await request('/auth/me', { user: person });
   assert.equal(auth.response.status, 401);
 });

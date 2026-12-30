@@ -702,7 +702,8 @@ export default function App() {
 
   const mutate = useCallback(async (path, body, method = 'POST') => {
     const result = await request(path, body, method);
-    if (path.startsWith('/admin/rbac/') || /^\/admin\/users\/\d+(?:\/status)?$/.test(path)) {
+    const userPath = path.match(/^\/admin\/users\/(\d+)(?:\/status)?$/);
+    if (path.startsWith('/admin/rbac/') || (userPath && Number(userPath[1]) === Number(user?.id))) {
       const identity = await api('/auth/me');
       setUser(identity.user);
       if (result?.message) {
@@ -715,7 +716,7 @@ export default function App() {
     }
     await loadData();
     return result;
-  }, [loadData, notify]);
+  }, [loadData, notify, user?.id]);
 
   // Callbacks used by Requester / Supervisor pages. Every mutation reloads the
   // portal data so summaries, lists and unread counts stay in sync.

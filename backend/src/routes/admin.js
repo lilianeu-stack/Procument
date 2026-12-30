@@ -17,6 +17,11 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BULK_ROWS = 500;
 const SLUG_PATTERN = /^[a-z][a-z0-9_]{1,99}$/;
 const REQUIRED_ADMIN_PERMISSIONS = ['manage_roles', 'manage_permissions'];
+const notSoftDeletedUserSql = (alias) => `NOT EXISTS (
+  SELECT 1 FROM audit_logs deletedUser
+   WHERE deletedUser.entity_type = 'user' AND deletedUser.action = 'user_deleted'
+     AND deletedUser.entity_id = CAST(${alias}.id AS CHAR)
+)`;
 
 router.use(allowRoles('admin'));
 
@@ -796,7 +801,7 @@ router.get('/users', async (req, res, next) => {
            FROM user_permissions up JOIN permissions p ON p.id = up.permission_id
           WHERE up.user_id = u.id) AS permissionSlugs
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
-       WHERE 1 = 1 ${clause}
+       WHERE 1 = 1 AND ${notSoftDeletedUserSql('u')} ${clause}
        ORDER BY u.id`,
       params
     );
@@ -872,7 +877,7 @@ router.get('/departments', async (_req, res, next) => {
         COALESCE(SUM(u.active = TRUE), 0) AS activeUserCount,
         (SELECT GROUP_CONCAT(DISTINCT supervisor.name ORDER BY supervisor.name SEPARATOR ', ')
            FROM users supervisor
-          WHERE supervisor.department_id = d.id AND supervisor.active = TRUE
+          WHERE supervisor.department_id = d.id AND ${notSoftDeletedUserSql('supervisor')} AND supervisor.active = TRUE
             AND (supervisor.role = 'supervisor' OR EXISTS (
               SELECT 1 FROM user_roles supervisorAssignment
               JOIN roles supervisorRole ON supervisorRole.id = supervisorAssignment.role_id
@@ -881,7 +886,7 @@ router.get('/departments', async (_req, res, next) => {
         (SELECT GROUP_CONCAT(DISTINCT supervisor.name ORDER BY supervisor.name SEPARATOR ', ')
            FROM users supervisor
           WHERE supervisor.department_id = d.parent_id AND d.parent_id IS NOT NULL
-            AND supervisor.active = TRUE
+            AND ${notSoftDeletedUserSql('supervisor')} AND supervisor.active = TRUE
             AND (supervisor.role = 'supervisor' OR EXISTS (
               SELECT 1 FROM user_roles supervisorAssignment
               JOIN roles supervisorRole ON supervisorRole.id = supervisorAssignment.role_id
@@ -889,7 +894,7 @@ router.get('/departments', async (_req, res, next) => {
             ))) AS parentSupervisorNames,
         (SELECT GROUP_CONCAT(DISTINCT approver.name ORDER BY approver.name SEPARATOR ', ')
            FROM users approver
-          WHERE approver.department_id = d.id AND approver.active = TRUE
+          WHERE approver.department_id = d.id AND ${notSoftDeletedUserSql('approver')} AND approver.active = TRUE
             AND (approver.role = 'approver' OR EXISTS (
               SELECT 1 FROM user_roles approverAssignment
               JOIN roles approverRole ON approverRole.id = approverAssignment.role_id
@@ -898,7 +903,7 @@ router.get('/departments', async (_req, res, next) => {
         (SELECT GROUP_CONCAT(DISTINCT approver.name ORDER BY approver.name SEPARATOR ', ')
            FROM users approver
           WHERE approver.department_id = d.parent_id AND d.parent_id IS NOT NULL
-            AND approver.active = TRUE
+            AND ${notSoftDeletedUserSql('approver')} AND approver.active = TRUE
             AND (approver.role = 'approver' OR EXISTS (
               SELECT 1 FROM user_roles approverAssignment
               JOIN roles approverRole ON approverRole.id = approverAssignment.role_id
@@ -911,7 +916,7 @@ router.get('/departments', async (_req, res, next) => {
         (SELECT COUNT(*) FROM messages msg WHERE msg.department_id = d.id) AS messageCount
        FROM departments d
        LEFT JOIN departments p ON p.id = d.parent_id
-       LEFT JOIN users u ON u.department_id = d.id
+       LEFT JOIN users u ON u.department_id = d.id AND ${notSoftDeletedUserSql('u')}
        GROUP BY d.id
        ORDER BY COALESCE(d.parent_id, d.id), (d.parent_id IS NULL) DESC, d.name`
     );
@@ -925,8 +930,10 @@ router.get('/departments/:id/users', async (req, res, next) => {
   try {
     const [[department]] = await pool.execute(
       `SELECT d.id, d.name, d.description,
-        (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id) AS userCount,
-        (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.active = TRUE) AS activeUserCount
+        (SELECT COUNT(*) FROM users u
+          WHERE u.department_id = d.id AND ${notSoftDeletedUserSql('u')}) AS userCount,
+        (SELECT COUNT(*) FROM users u
+          WHERE u.department_id = d.id AND ${notSoftDeletedUserSql('u')} AND u.active = TRUE) AS activeUserCount
        FROM departments d WHERE d.id = ? LIMIT 1`,
       [id]
     );
@@ -938,7 +945,7 @@ router.get('/departments/:id/users', async (req, res, next) => {
            FROM user_roles ur JOIN roles r ON r.id = ur.role_id
           WHERE ur.user_id = u.id) AS roleSlugs
        FROM users u JOIN departments d ON d.id = u.department_id
-       WHERE u.department_id = ? ORDER BY u.name, u.id`,
+       WHERE u.department_id = ? AND ${notSoftDeletedUserSql('u')} ORDER BY u.name, u.id`,
       [id]
     );
     return res.json({

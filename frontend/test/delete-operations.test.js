@@ -52,6 +52,9 @@ test('delete actions call the correct backend endpoints and refresh data', () =>
   assert.ok(app.includes('loadData().then(() => result)'));
   assert.ok(app.includes("mutate(`/admin/users/${id}`, {}, 'DELETE')"));
   assert.ok(app.includes("mutate(`/admin/users/${id}/status`, { active }, 'PATCH')"));
+  assert.ok(app.includes('const userPath = path.match('));
+  assert.ok(app.includes('userPath && Number(userPath[1]) === Number(user?.id)'));
+  assert.match(adminRoutes, /notSoftDeletedUserSql/);
   assert.ok(adminPages.includes('removeDepartmentUser(person.id, person.active)'));
   assert.ok(adminPages.includes('(wasActive ? 1 : 0)'));
   assert.ok(adminPages.includes('onDeleteDepartment(department.id)'));

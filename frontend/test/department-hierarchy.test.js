@@ -30,6 +30,8 @@ test('admin users page manages departments as a two-level hierarchy', () => {
   assert.match(adminPages, /department\.approverNames \|\| \(department\.parentApproverNames/);
   assert.match(adminPages, /inherited from \$\{parentOfSelected\?\.name\}/);
   assert.match(adminPages, /defaultDepartmentId=\{isSubdepartmentView \? selectedSubdepartment : isDepartmentView \? selectedDepartment : null\}/);
+  assert.match(adminPages, /function openDepartment\(id, \{ showSubdepartments = false \} = \{\}\)/);
+  assert.match(adminPages, /if \(!id && payload\.parentId\) \{\s*openDepartment\(Number\(payload\.parentId\), \{ showSubdepartments: true \}\);/);
   assert.doesNotMatch(adminPages, /disabled=\{currentSubdepartments\.length > 0\}/);
   assert.doesNotMatch(adminPages, /disabled=\{isDirectDepartmentUserView && !isDirectLeafDepartmentUserView\}/);
   assert.match(adminPages, /const parent = department\.parentName \|\| 'Departments'/);
