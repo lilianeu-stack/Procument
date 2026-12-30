@@ -39,6 +39,7 @@ test('every applicable admin register has a report definition and generic toolba
 
   const pageContent = read('../src/pages/PageContent.jsx');
   assert.match(pageContent, /<ReportToolbar[\s\S]*?report=\{report\}/);
+  assert.match(pageContent, /page !== 'Users'/);
   assert.match(pageContent, /params=\{params\}/);
   assert.match(pageContent, /user=\{reportUser\}/);
 });

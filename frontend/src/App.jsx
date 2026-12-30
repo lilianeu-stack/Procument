@@ -1194,10 +1194,18 @@ export default function App() {
     onCreateUser: (form) => mutate('/admin/users', form),
     onImportCommitteeMembers: (form) => mutate('/admin/users/import-committee-members', form),
     onToggleUser: (id, active) => mutate(`/admin/users/${id}/status`, { active }, 'PATCH'),
-    onCreateDepartment: (form) => mutate('/admin/departments', form),
+    onCreateDepartment: async (form) => {
+      const result = await mutate('/admin/departments', form);
+      await loadData();
+      return result;
+    },
     onDepartmentUsers: (id) => api(`/admin/departments/${id}/users`),
-    onUpdateDepartment: (id, form) => mutate(`/admin/departments/${id}`, form, 'PATCH'),
-    onDeleteDepartment: (id, reassignTo) => request(`/admin/departments/${id}`, { reassignTo }, 'DELETE').then((result) => loadData().then(() => result)),
+    onUpdateDepartment: async (id, form) => {
+      const result = await mutate(`/admin/departments/${id}`, form, 'PATCH');
+      await loadData();
+      return result;
+    },
+    onDeleteDepartment: (id) => request(`/admin/departments/${id}`, {}, 'DELETE').then((result) => loadData().then(() => result)),
     onUpdateUser: (id, form) => mutate(`/admin/users/${id}`, form, 'PATCH'),
     onDeleteUser: (id) => mutate(`/admin/users/${id}`, {}, 'DELETE'),
     onResetPassword: (id, password) => request(`/admin/users/${id}/reset-password`, password ? { password } : {}),
@@ -1209,12 +1217,28 @@ export default function App() {
     onGetUserPermissions: () => api('/admin/rbac/users/permissions'),
     onGetRbacPermissions: () => api('/admin/rbac/permissions'),
     onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
-    onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),
+    onUpdateRbacRole: async (slug, form) => {
+      const result = await mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT');
+      if (form.permissionSlugs && rolesForUser(user).includes(slug)) {
+        const identity = await api('/auth/me');
+        setUser(identity.user);
+      }
+      return result;
+    },
     onDeleteRbacRole: (slug) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, {}, 'DELETE'),
-    onUpdateUserRoles: (id, roleSlugs) => mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT'),
+    onUpdateUserRoles: async (id, roleSlugs) => {
+      const result = await mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT');
+      if (Number(id) === Number(user?.id)) {
+        const identity = await api('/auth/me');
+        setUser(identity.user);
+      }
+      return result;
+    },
     onUpdateUserPermissions: async (id, permissionSlugs) => {
       const result = await mutate(`/admin/rbac/users/${id}/permissions`, { permissionSlugs }, 'PUT');
       if (Number(id) === Number(user?.id)) {
+        const identity = await api('/auth/me');
+        setUser(identity.user);
         setData((current) => ({
           ...current,
           users: current.users.map((person) => Number(person.id) === Number(id)
@@ -1226,7 +1250,14 @@ export default function App() {
       }
       return result;
     },
-    onUpdateRolePermissions: (slug, permissionSlugs) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT'),
+    onUpdateRolePermissions: async (slug, permissionSlugs) => {
+      const result = await mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT');
+      if (rolesForUser(user).includes(slug)) {
+        const identity = await api('/auth/me');
+        setUser(identity.user);
+      }
+      return result;
+    },
     onCreateRbacPermission: (form) => mutate('/admin/rbac/permissions', form),
     onUpdateRbacPermission: (id, form) => mutate(`/admin/rbac/permissions/${id}`, form, 'PATCH'),
     onDeleteRbacPermission: (id) => mutate(`/admin/rbac/permissions/${id}`, {}, 'DELETE'),

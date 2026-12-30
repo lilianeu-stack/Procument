@@ -21,6 +21,7 @@ import { reportForPage } from '../utils/reportFields.js';
 import { canAccessPermission, roleLabel, rolesForUser } from '../utils/access.js';
 import { requisitionDisplayReference } from '../utils/requisitionDisplay.js';
 import { useSavedSignature } from '../utils/savedSignature.js';
+import { dedupeCommitteeReviews } from '../utils/committeeReviews.js';
 
 // Money in narrow table cells: the currency code sits above the number so the
 // amount itself never has to wrap or overflow the column.
@@ -131,7 +132,7 @@ export function RFQForm({ requisitions = [], suppliers = [], initialRequisitionI
       return;
     }
     if (!senderSignature) {
-      setError('Upload a Procurement signature to include with the supplier emails.');
+      setError('Upload a Procurement signature to include with the supplier quotation form.');
       return;
     }
     submitting.current = true;
@@ -214,7 +215,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
   const [drafts, setDrafts] = useState({});
   const [selectedReviewId, setSelectedReviewId] = useState(null);
   const [titleSearch, setTitleSearch] = useState('');
-  const [reviewFilter, setReviewFilter] = useState('pending');
+  const [reviewFilter, setReviewFilter] = useState('all');
 
   const load = useCallback(async () => {
     if (!portalApi?.getMyCommitteeReviews) return;
@@ -257,12 +258,23 @@ function CommitteeReviewsPanel({ portalApi, user }) {
 
   if (!portalApi?.getMyCommitteeReviews) return null;
   const searchTerm = titleSearch.trim().toLowerCase();
-  const pendingReviews = reviews.filter((review) => !review.decisionSubmitted);
-  const submittedReviews = reviews.filter((review) => review.decisionSubmitted);
+  const assignedReviews = dedupeCommitteeReviews(reviews);
+  const pendingReviews = assignedReviews.filter((review) => !review.decisionSubmitted);
+  const submittedReviews = assignedReviews.filter((review) => review.decisionSubmitted);
+  const decisionForReview = (review) => review.overallDecision?.decision
+    || review.decisions?.[0]?.decision
+    || review.submittedDecision?.decision
+    || '';
+  const acceptedReviews = assignedReviews.filter((review) =>
+    review.decisionSubmitted && decisionForReview(review) === 'Accepted'
+  );
   const matchesTitle = (review) => !searchTerm || (review.title || '').toLowerCase().includes(searchTerm);
   const filteredPendingReviews = pendingReviews.filter(matchesTitle);
   const filteredSubmittedReviews = submittedReviews.filter(matchesTitle);
-  const filteredReviews = reviewFilter === 'pending' ? filteredPendingReviews : filteredSubmittedReviews;
+  const filteredReviews = reviewFilter === 'accepted'
+    ? acceptedReviews.filter(matchesTitle)
+    : reviewFilter === 'all' ? assignedReviews.filter(matchesTitle)
+      : reviewFilter === 'pending' ? filteredPendingReviews : filteredSubmittedReviews;
   const selectedReview = reviews.find((review) => Number(review.id) === Number(selectedReviewId));
   const reviewSummary = (review) => <span>
     <span className="block text-[10px] font-bold uppercase text-black">RFQ {review.reference} · {review.requisitionDisplayReference || '—'}</span>
@@ -271,10 +283,12 @@ function CommitteeReviewsPanel({ portalApi, user }) {
   </span>;
 
   return <>
-    <PageCard title="Committee Quotations" description="Search by title and filter pending reviews or submitted decisions.">
+    <PageCard title="Committee Quotations" description="View all RFQs sent to you, or filter your reviews by decision.">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <select value={reviewFilter} onChange={(event) => setReviewFilter(event.target.value)}
           aria-label="Filter committee quotations" className="field max-w-xs bg-white">
+          <option value="accepted">Accepted by me ({acceptedReviews.length})</option>
+          <option value="all">All assigned RFQs ({assignedReviews.length})</option>
           <option value="pending">Pending ({pendingReviews.length})</option>
           <option value="submitted">Submitted ({submittedReviews.length})</option>
         </select>
@@ -292,7 +306,11 @@ function CommitteeReviewsPanel({ portalApi, user }) {
             ? <div key={review.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
               {reviewSummary(review)}
               <div className="flex items-center gap-2">
-                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-black">Submitted</span>
+                <span className={`rounded-full border px-2.5 py-1 text-[10px] font-bold ${decisionForReview(review) === 'Rejected'
+                  ? 'border-red-200 bg-red-50 text-red-700'
+                  : 'border-emerald-200 bg-emerald-50 text-black'}`}>
+                  {decisionForReview(review) === 'Accepted' ? 'Accepted by you' : decisionForReview(review) === 'Rejected' ? 'Denied by you' : 'Submitted'}
+                </span>
                 <ViewButton onClick={() => { setSelectedReviewId(review.id); setError(''); }} />
               </div>
             </div>
@@ -306,7 +324,11 @@ function CommitteeReviewsPanel({ portalApi, user }) {
             </div>)}
         </div> : <EmptyState>{reviewFilter === 'pending'
           ? pendingReviews.length ? 'No pending reviews match this title.' : 'No quotations are currently waiting for your decision.'
-          : submittedReviews.length ? 'No submitted reviews match this title.' : 'No decisions have been submitted yet.'}</EmptyState>}
+          : reviewFilter === 'submitted'
+            ? submittedReviews.length ? 'No submitted reviews match this title.' : 'No decisions have been submitted yet.'
+            : reviewFilter === 'accepted'
+              ? acceptedReviews.length ? 'No accepted RFQs match this title.' : 'You have not accepted an RFQ yet.'
+              : assignedReviews.length ? 'No RFQ reviews match this title.' : 'No RFQs have been sent to you yet.'}</EmptyState>}
     </PageCard>
     {selectedReview && (() => {
       const review = selectedReview;
@@ -386,13 +408,17 @@ function CommitteeReviewsPanel({ portalApi, user }) {
               <p className="mt-1 text-xs"><strong>Quoted amount:</strong> {currency(recommendation.amount)}</p>}
             {recommendation.reason && <p className="mt-2 whitespace-pre-wrap text-xs text-black">{recommendation.reason}</p>}
           </section>
-          {review.decisionSubmitted ? <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+          {review.decisionSubmitted ? <section className={`rounded-xl border p-4 ${decisionForReview(review) === 'Rejected'
+            ? 'border-red-200 bg-red-50'
+            : 'border-emerald-200 bg-emerald-50'}`}>
             <h3 className="text-sm font-extrabold">Your submitted decision</h3>
             <p className="mt-2 text-xs"><strong>Status:</strong> Submitted</p>
-            <p className="mt-1 text-xs"><strong>Decision:</strong> {
-              review.overallDecision?.decision === 'Accepted' ? 'Accept'
-                : review.overallDecision?.decision === 'Rejected' ? 'Deny' : '—'
-            }</p>
+            <p className={`mt-1 text-xs font-bold ${decisionForReview(review) === 'Rejected'
+              ? 'text-red-700'
+              : decisionForReview(review) === 'Accepted' ? 'text-emerald-700' : 'text-black'}`}>
+              <strong>Decision:</strong> {decisionForReview(review) === 'Accepted' ? 'Accept'
+                : decisionForReview(review) === 'Rejected' ? 'Deny' : '—'}
+            </p>
             <p className="mt-1 whitespace-pre-wrap text-xs"><strong>Reason:</strong> {review.overallDecision?.reason || '—'}</p>
             {review.overallDecision?.responderName && <p className="mt-1 text-xs">
               <strong>Submitted by:</strong> {review.overallDecision.responderName}
@@ -400,8 +426,18 @@ function CommitteeReviewsPanel({ portalApi, user }) {
           </section> : <section className="border-t border-slate-200 pt-4">
             <h3 className="text-xs font-extrabold">Your decision on the recommendation</h3>
             <div className="mt-3 flex flex-wrap gap-4 text-xs font-bold">
-              <label className="inline-flex items-center gap-2"><input type="radio" name={`rfq-review-${review.id}`} checked={decision === 'Accept'} onChange={() => setDraft(review.id, { decision: 'Accept' })} />Accept</label>
-              <label className="inline-flex items-center gap-2"><input type="radio" name={`rfq-review-${review.id}`} checked={decision === 'Deny'} onChange={() => setDraft(review.id, { decision: 'Deny' })} />Deny</label>
+              <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 ${decision === 'Accept'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                : 'border-slate-200 bg-white text-black'}`}>
+                <input type="radio" className="accent-emerald-600" name={`rfq-review-${review.id}`} checked={decision === 'Accept'} onChange={() => setDraft(review.id, { decision: 'Accept' })} />
+                Accept
+              </label>
+              <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 ${decision === 'Deny'
+                ? 'border-red-300 bg-red-50 text-red-700'
+                : 'border-slate-200 bg-white text-black'}`}>
+                <input type="radio" className="accent-red-600" name={`rfq-review-${review.id}`} checked={decision === 'Deny'} onChange={() => setDraft(review.id, { decision: 'Deny' })} />
+                Deny
+              </label>
             </div>
             <label className="mt-3 block text-xs font-bold">Reason
               <textarea rows={3} className="field h-auto py-2" value={reason}
@@ -761,7 +797,7 @@ export default function RfqsPage({
       </tr>)}</tbody></table></div> : <EmptyState>{rfqs.length ? 'No RFQs match this response filter.' : 'No RFQs have been created.'}</EmptyState>}
     </PageCard>
 
-    {detailRfq && <Modal title={`RFQ details and supplier responses · ${detailRfq.reference}`} size="xl" onClose={() => setDetailRfq(null)}>
+    {detailRfq && <Modal title={`RFQ details and supplier responses · ${detailRfq.reference}`} size="2xl" onClose={() => setDetailRfq(null)}>
       <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-3">
         <span className="text-[10px] font-bold uppercase tracking-wider text-black">{detailRfq.reference} · RFQ record</span>
         <div className="flex flex-wrap items-center gap-2">
@@ -816,7 +852,7 @@ export default function RfqsPage({
                     </div>
                     <DocumentInfo>
                       <DocumentField label="Supplier contact" value={quote.supplierContact || '—'} />
-                      <DocumentField label="Supplier email" value={quote.supplierEmail || 'No email on file'} />
+                      <DocumentField label="Supplier email" value={<span className="break-all">{quote.supplierEmail || 'No email on file'}</span>} />
                       <DocumentField label="Supplier phone" value={quote.supplierPhone || '—'} />
                       <DocumentField label="Amount" value={currency(quote.amount)} />
                       <DocumentField label="Delivery days" value={quote.deliveryDays ?? '—'} />
@@ -881,7 +917,9 @@ export default function RfqsPage({
                           {review.decisions.map((decision) => <li key={`${review.id}-${decision.supplierId}`} className="border border-subtle bg-white p-3 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-bold">{decision.supplier}</span>
-                              <span className="text-[10px] font-bold">
+                              <span className={`text-[10px] font-bold ${decision.decision === 'Rejected'
+                                ? 'text-red-700'
+                                : decision.decision === 'Accepted' ? 'text-emerald-700' : 'text-black'}`}>
                                 {decision.decision === 'Rejected' ? 'Deny' : decision.decision}
                               </span>
                             </div>

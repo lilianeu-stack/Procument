@@ -17,13 +17,15 @@ test('Procurement users can navigate to read-only Stock Overview, not Stock Mana
   };
   assert.equal(canAccessPage(procurement, 'Stock overview'), true);
   assert.equal(canAccessPage(procurement, 'Stock Management'), false);
+  // An explicit role or direct "manage Stock Management" grant makes the
+  // central Stock Management workspace available to that account.
   assert.equal(canAccessPage({
     ...procurement,
     permissions: [
       ...procurement.permissions,
       { action: 'manage', subject: 'Stock Management', ownUserOnly: false }
     ]
-  }, 'Stock Management'), false);
+  }, 'Stock Management'), true);
   assert.ok(roleNavigationGroupsForUser(procurement)
     .flatMap((group) => group.links)
     .some((link) => link.name === 'Stock overview' && link.label === 'Stock Overview'));

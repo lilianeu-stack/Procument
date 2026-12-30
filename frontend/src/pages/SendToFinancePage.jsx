@@ -268,7 +268,7 @@ export default function SendToFinancePage({
         : 'Review the required procurement documents and upload EBM, CIT, and Evaluation Report before sending to Finance.'}
     >
       <ErrorMessage>{error}</ErrorMessage>
-      {notice && <p className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{notice}</p>}
+      {notice && <p className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-black">{notice}</p>}
       {loading && <p className="text-xs font-semibold">Loading documents...</p>}
       {readOnly && financePackage?.paymentRequest?.status && <p className="mb-4 text-xs font-semibold">
         Payment status: {financePackage.paymentRequest.status}
@@ -282,10 +282,10 @@ export default function SendToFinancePage({
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Required documents (must be found)</p>
-              <p className="mt-1 text-xs text-black/70">Click View to open the generated form.</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-black">Required documents (must be found)</p>
+              <p className="mt-1 text-xs text-black">Click View to open the generated form.</p>
             </div>
-            <span className={`rounded-full px-3 py-1 text-[10px] font-bold ${financePackage.canSend ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
+            <span className={`rounded-full px-3 py-1 text-[10px] font-bold ${financePackage.canSend ? 'bg-emerald-50 text-black' : 'bg-red-50 text-black'}`}>
               {financePackage.canSend ? 'All required documents found' : 'Some required documents missing'}
             </span>
           </div>
@@ -293,11 +293,11 @@ export default function SendToFinancePage({
             {requiredDocuments.map(([label, item]) => (
               <div key={label} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-100 px-3 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className={item?.found ? 'text-emerald-700' : 'text-red-600'}>
+                  <span className={item?.found ? 'text-black' : 'text-black'}>
                     {item?.found ? <Check size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
                   </span>
                   <span className="font-bold text-black">{label}</span>
-                  <span className="text-black/60">{item?.found ? item.reference || 'Found' : 'Missing'}</span>
+                  <span className="text-black">{item?.found ? item.reference || 'Found' : 'Missing'}</span>
                 </div>
                 {item?.found && item.viewUrl && <ViewButton
                   onClick={() => viewDocument(item.viewUrl, label)}
@@ -314,8 +314,8 @@ export default function SendToFinancePage({
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Uploads (EBM, CIT, Evaluation Report)</p>
-          <p className="mt-1 text-xs text-black/70">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-black">Uploads (EBM, CIT, Evaluation Report)</p>
+          <p className="mt-1 text-xs text-black">
             {readOnly ? 'Documents submitted by Procurement.' : 'View uploaded files or choose new ones to upload.'}
           </p>
           <div className="mt-4 space-y-3">
@@ -328,7 +328,7 @@ export default function SendToFinancePage({
                 {existing.length ? <div className="mt-2 space-y-2">
                   {existing.map((file) => <div key={file.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
-                    <span className="break-all text-[11px] text-black/70">{file.fileName}</span>
+                    <span className="break-all text-[11px] text-black">{file.fileName}</span>
                     <div className="flex flex-wrap items-center gap-2">
                       <ViewButton
                         onClick={() => viewDocument(file.viewUrl, file.fileName || label, file.fileName || label)}
@@ -341,14 +341,14 @@ export default function SendToFinancePage({
                       </button>}
                     </div>
                   </div>)}
-                </div> : <p className="mt-1 text-[11px] text-black/50">Not uploaded yet</p>}
+                </div> : <p className="mt-1 text-[11px] text-black">Not uploaded yet</p>}
                 {!readOnly && <input
                   type="file"
                   accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx"
                   onChange={(event) => setFiles((current) => ({ ...current, [key]: event.target.files?.[0] || null }))}
                   className="mt-2 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-normal"
                 />}
-                {!readOnly && files[key] && <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-normal text-black/60">
+                {!readOnly && files[key] && <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-normal text-black">
                   <span>Selected: {files[key].name}</span>
                   <div className="flex flex-wrap items-center gap-2">
                     <ViewButton onClick={() => viewSelectedFile(files[key], label)}>Review selected</ViewButton>
@@ -380,7 +380,7 @@ export default function SendToFinancePage({
         && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
           <div>
             <h3 className="text-sm font-extrabold">Finance decision</h3>
-            <p className="mt-1 text-xs text-black/70">A reason is required for both approval and rejection.</p>
+            <p className="mt-1 text-xs text-black">A reason is required for both approval and rejection.</p>
           </div>
           <label className="block text-xs font-bold">Reason
             <textarea required maxLength={3000} rows={3} value={decisionReason}

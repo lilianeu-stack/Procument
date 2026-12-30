@@ -473,7 +473,7 @@ export function OrderForm({
             <input type="file" multiple accept={ATTACHMENT_ACCEPT} onChange={addAttachments}
               className="field mt-1 w-full bg-white" />
           </label>
-          <p className="text-[10px] text-black/70">Up to {MAX_ATTACHMENTS} files, {formatFileSize(MAX_ATTACHMENT_BYTES)} each and 7 MB total.</p>
+          <p className="text-[10px] text-black">Up to {MAX_ATTACHMENTS} files, {formatFileSize(MAX_ATTACHMENT_BYTES)} each and 7 MB total.</p>
           {selectedAttachments.length > 0
             ? <ul className="space-y-2" aria-label="Selected supplier attachments">
               {selectedAttachments.map((file, index) => <li key={`${file.name}-${file.lastModified}-${index}`}

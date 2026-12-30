@@ -56,6 +56,7 @@ function supervisorActionLabel(request) {
 function requesterStatusClass(status) {
   const label = statusLabel(status).toLowerCase();
   if (label.includes('reject')) return 'border-red-300 bg-red-50 text-black';
+  if (label.includes('accept')) return 'border-emerald-300 bg-emerald-50 text-black';
   if (label.includes('complet') || label === 'paid') return 'border-emerald-300 bg-emerald-50 text-black';
   if (label.includes('cancel')) return 'border-brand bg-white text-black';
   return 'border-amber-300 bg-amber-50 text-black';
@@ -361,6 +362,8 @@ export default function RequesterRequests({
                       <td className={CELL_CLASS}>
                         <span className="inline-flex max-w-full flex-col items-start gap-0.5">
                           <span className={`inline-flex max-w-full items-start gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[10px] font-bold leading-4 ${requesterStatusClass(request.status)}`}>
+                            {statusLabel(request.status).toLowerCase().includes('accept') &&
+                              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />}
                             <span className="min-w-0 break-words">{statusLabel(request.status)}</span>
                           </span>
                           {(Number(request.revision) > 0 || isHodApproved(request)) && <span className="text-[10px] font-normal text-black">

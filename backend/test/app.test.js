@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import sharp from 'sharp';
@@ -393,7 +394,12 @@ after(async () => {
   }
   if (createdDepartmentIds.length) {
     await pool.execute(`DELETE FROM audit_logs WHERE entity_type = 'department' AND entity_id IN (${createdDepartmentIds.map(() => '?').join(',')})`, createdDepartmentIds.map(String));
-    await pool.execute(`DELETE FROM departments WHERE id IN (${createdDepartmentIds.map(() => '?').join(',')})`, createdDepartmentIds);
+    const departmentPlaceholders = createdDepartmentIds.map(() => '?').join(',');
+    await pool.execute(
+      `DELETE FROM departments WHERE id IN (${departmentPlaceholders}) AND parent_id IN (${departmentPlaceholders})`,
+      [...createdDepartmentIds, ...createdDepartmentIds]
+    );
+    await pool.execute(`DELETE FROM departments WHERE id IN (${departmentPlaceholders})`, createdDepartmentIds);
   }
   if (server?.listening) {
     const closed = new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -947,6 +953,13 @@ test('global requisition listings require the Procurement-specific permission', 
   assert.equal((await request('/requisitions', { user: users.legacy })).response.status, 403);
 });
 
+test('Procurement dashboard includes the total user count for its summary cards', async () => {
+  const dashboard = await request('/dashboard', { user: users.procurement });
+  assert.equal(dashboard.response.status, 200, dashboard.data.message);
+  const [[userCount]] = await pool.query('SELECT COUNT(*) AS total FROM users');
+  assert.equal(Number(dashboard.data.users.total), Number(userCount.total));
+});
+
 test('creating a multi-role account combines its assigned role permissions without a portal choice', async () => {
   const stamp = Date.now();
   const [[pettyCashRole]] = await pool.execute("SELECT id FROM roles WHERE slug = 'petty_cash'");
@@ -1129,6 +1142,55 @@ test('supervisor portal is scoped to the assigned department', async () => {
 
   const mismatched = await request(`/portal/department/${departments.a.id}`, { user: users.supervisorB });
   assert.equal(mismatched.response.status, 403);
+});
+
+test('supervisor accepted metric includes completed and procurement-review requests', async () => {
+  const baseline = await request('/portal/supervisor/summary', { user: users.supervisorA });
+  assert.equal(baseline.response.status, 200, baseline.data.message);
+
+  const acceptedStatuses = [
+    'Under Procurement Review', 'Procurement Approved', 'Finance Approved',
+    'Completed', 'Payment Completed'
+  ];
+  for (const [index, status] of acceptedStatuses.entries()) {
+    const requisition = await createRequisitionInDepartment(
+      departments.a.id, users.requesterA.id, `ACCEPTED${index}${Date.now()}`
+    );
+    await pool.execute('UPDATE requisitions SET status = ? WHERE id = ?', [status, requisition.id]);
+  }
+
+  const updated = await request('/portal/supervisor/summary', { user: users.supervisorA });
+  assert.equal(updated.response.status, 200, updated.data.message);
+  assert.equal(updated.data.stats.approved, baseline.data.stats.approved + acceptedStatuses.length);
+});
+
+test('HOD summary counts routed requests, accepted requests and destination totals', async () => {
+  const baseline = await request('/portal/hod/summary', { user: users.legacy });
+  assert.equal(baseline.response.status, 200, baseline.data.message);
+  assert.equal(typeof baseline.data.stats.poApprovals, 'number');
+
+  const routes = [
+    { destination: 'Finance', status: 'HOD Approved - Sent to Finance' },
+    { destination: 'Procurement', status: 'Completed' }
+  ];
+  for (const [index, route] of routes.entries()) {
+    const requisition = await createRequisitionInDepartment(
+      departments.a.id, users.requesterA.id, `HODMETRIC${index}${Date.now()}`
+    );
+    await pool.execute(
+      `UPDATE requisitions
+          SET status = ?, hod_destination = ?, hod_id = ?, forwarded_to_hod_at = NOW()
+        WHERE id = ?`,
+      [route.status, route.destination, users.legacy.id, requisition.id]
+    );
+  }
+
+  const updated = await request('/portal/hod/summary', { user: users.legacy });
+  assert.equal(updated.response.status, 200, updated.data.message);
+  assert.equal(updated.data.stats.total, baseline.data.stats.total + routes.length);
+  assert.equal(updated.data.stats.acceptedCompleted, baseline.data.stats.acceptedCompleted + routes.length);
+  assert.equal(updated.data.stats.sentToFinance, baseline.data.stats.sentToFinance + 1);
+  assert.equal(updated.data.stats.sentToProcurement, baseline.data.stats.sentToProcurement + 1);
 });
 
 test('requester cannot enter supervisor or administrator areas', async () => {
@@ -1442,6 +1504,15 @@ test('notification creation is scoped to the authenticated Requester', async () 
   assert.ok(recipient.data.notifications.some((notice) => notice.id === created.data.notification.id));
   const otherRequester = await request('/notifications', { user: users.requesterB });
   assert.ok(!otherRequester.data.notifications.some((notice) => notice.id === created.data.notification.id));
+
+  const forbiddenDismiss = await request(`/notifications/${created.data.notification.id}`, {
+    method: 'DELETE', user: users.requesterB
+  });
+  assert.equal(forbiddenDismiss.response.status, 404);
+  const dismissed = await request(`/notifications/${created.data.notification.id}`, {
+    method: 'DELETE', user: users.requesterA
+  });
+  assert.equal(dismissed.response.status, 200, dismissed.data.message);
 });
 
 test('requisition location and item remarks persist through portal and Procurement views', async () => {
@@ -2820,16 +2891,15 @@ test('self-delete and last active administrator delete are blocked', async () =>
   }
 });
 
-test('department deletion checks every dependency and reassigns historical records', async () => {
+test('department deletion permanently removes linked users and department history', async () => {
   const stamp = Date.now();
   const source = await createDepartment(`QA Delete Source ${stamp}`);
   const destination = await createDepartment(`QA Delete Destination ${stamp}`);
-  const supervisorDestination = await createDepartment(`QA Delete Supervisor Destination ${stamp}`);
   const requester = await createUser('QA Delete Requester', `qa.delete.requester.${stamp}@example.org`, 'requestor', source.id);
   const supervisor = await createUser('QA Delete Supervisor', `qa.delete.supervisor.${stamp}@example.org`, 'supervisor', source.id);
-  await createUser('QA Delete Destination Supervisor', `qa.delete.dest.supervisor.${stamp}@example.org`, 'supervisor', supervisorDestination.id);
 
   const requisition = await createRequisitionInDepartment(source.id, requester.id, `DEPT${stamp}`);
+  const crossDepartmentRequisition = await createRequisitionInDepartment(destination.id, requester.id, `DEPTX${stamp}`);
   const item = await createInventoryItem(`QA Delete Item ${stamp}`, 2, 1, source.id);
   const storeRequest = await createApprovedStoreRequest(item.id, requester, 1, `DEPT${stamp}`);
   const movement = await createMovementInDepartment(item.id, source.id, `DEPT${stamp}`);
@@ -2845,57 +2915,33 @@ test('department deletion checks every dependency and reassigns historical recor
   assert.equal(Number(listedSource.stockMovementCount), 1);
   assert.equal(Number(listedSource.messageCount), 1);
 
-  const blocked = await request(`/admin/departments/${source.id}`, { method: 'DELETE', user: admin, body: {} });
-  assert.equal(blocked.response.status, 400);
-  assert.match(blocked.data.message, /referenced by/i);
-  assert.match(blocked.data.message, /message\(s\)/i);
-
-  const sameDepartment = await request(`/admin/departments/${source.id}`, {
-    method: 'DELETE', user: admin, body: { reassignTo: source.id }
-  });
-  assert.equal(sameDepartment.response.status, 400);
-
-  const missingDestination = await request(`/admin/departments/${source.id}`, {
-    method: 'DELETE', user: admin, body: { reassignTo: 999999999 }
-  });
-  assert.equal(missingDestination.response.status, 400);
-  assert.match(missingDestination.data.message, /does not exist/i);
-
-  const conflictingSupervisor = await request(`/admin/departments/${source.id}`, {
-    method: 'DELETE', user: admin, body: { reassignTo: supervisorDestination.id }
-  });
-  assert.equal(conflictingSupervisor.response.status, 400);
-  assert.match(conflictingSupervisor.data.message, /active Supervisor/i);
-
-  const deleted = await request(`/admin/departments/${source.id}`, {
-    method: 'DELETE', user: admin, body: { reassignTo: destination.id }
-  });
+  const deleted = await request(`/admin/departments/${source.id}`, { method: 'DELETE', user: admin, body: {} });
   assert.equal(deleted.response.status, 200, deleted.data.message);
   assert.equal(deleted.data.deleted, true);
-  assert.equal(deleted.data.reassigned, destination.id);
 
   const [[remainingDepartment]] = await pool.execute('SELECT id FROM departments WHERE id = ?', [source.id]);
   assert.equal(remainingDepartment, undefined);
   for (const [table, id] of [
     ['users', requester.id], ['users', supervisor.id],
-    ['requisitions', requisition.id], ['store_requests', storeRequest.id],
-    ['items', item.id], ['inventory_movements', movement.id], ['messages', messageId]
+    ['requisitions', requisition.id], ['requisitions', crossDepartmentRequisition.id],
+    ['store_requests', storeRequest.id], ['items', item.id],
+    ['inventory_movements', movement.id], ['messages', messageId]
   ]) {
-    const [[row]] = await pool.execute(`SELECT department_id FROM ${table} WHERE id = ?`, [id]);
-    assert.ok(row, `${table} row ${id} must not be deleted.`);
-    assert.equal(Number(row.department_id), destination.id, `${table} row ${id} must be reassigned.`);
+    const [[row]] = await pool.execute(`SELECT id FROM ${table} WHERE id = ?`, [id]);
+    assert.equal(row, undefined, `${table} row ${id} must be deleted.`);
   }
   const [[audit]] = await pool.execute(
     "SELECT id, details FROM audit_logs WHERE user_id = ? AND action = 'department_deleted' AND entity_type = 'department' AND entity_id = ? LIMIT 1",
     [admin.id, String(source.id)]
   );
   assert.ok(audit, 'A department deletion must be recorded in the audit log.');
-  assert.equal(JSON.parse(audit.details).reassignedTo, destination.id);
+  assert.equal(JSON.parse(audit.details).deletedRecordCounts.users, 2);
+  const [[remainingDestination]] = await pool.execute('SELECT id FROM departments WHERE id = ?', [destination.id]);
+  assert.ok(remainingDestination, 'Other departments must remain intact.');
 
   const empty = await createDepartment(`QA Delete Empty ${stamp}`);
   const emptyDelete = await request(`/admin/departments/${empty.id}`, { method: 'DELETE', user: admin, body: {} });
   assert.equal(emptyDelete.response.status, 200, emptyDelete.data.message);
-  assert.equal(emptyDelete.data.reassigned, null);
 });
 
 test('department list exposes the approved hierarchy with parent and child counts', async () => {
@@ -2920,6 +2966,42 @@ test('department list exposes the approved hierarchy with parent and child count
   }
 });
 
+test('department list includes parent supervisors for subdepartments without a direct supervisor', async () => {
+  const stamp = Date.now();
+  const parent = await createDepartment(`QA Supervisor Parent ${stamp}`);
+  const [childResult] = await pool.execute(
+    'INSERT INTO departments (name, description, parent_id) VALUES (?, ?, ?)',
+    [`QA Supervisor Subdepartment ${stamp}`, 'QA supervisor listing test', parent.id]
+  );
+  const childId = Number(childResult.insertId);
+  createdDepartmentIds.push(childId);
+  const supervisor = await createUser(
+    'QA Parent Supervisor',
+    `qa.parent.supervisor.${stamp}@example.org`,
+    'supervisor',
+    parent.id
+  );
+  const approver = await createMultiRoleUser(
+    'QA Parent Approver',
+    `qa.parent.approver.${stamp}@example.org`,
+    ['requestor', 'approver'],
+    parent.id
+  );
+
+  const listed = await request('/admin/departments', { user: admin });
+  assert.equal(listed.response.status, 200);
+  const listedParent = listed.data.departments.find((department) => Number(department.id) === parent.id);
+  const child = listed.data.departments.find((department) => Number(department.id) === childId);
+  assert.ok(listedParent);
+  assert.ok(child);
+  assert.equal(listedParent.supervisorNames, supervisor.name);
+  assert.equal(child.supervisorNames, null);
+  assert.equal(child.parentSupervisorNames, supervisor.name);
+  assert.equal(listedParent.approverNames, approver.name);
+  assert.equal(child.approverNames, null);
+  assert.equal(child.parentApproverNames, approver.name);
+});
+
 test('admin departments can be created and updated with a parent department', async () => {
   const stamp = Date.now();
   const parentName = `QA Hierarchy Parent ${stamp}`;
@@ -2937,6 +3019,22 @@ test('admin departments can be created and updated with a parent department', as
   assert.equal(child.response.status, 201, child.data.message);
   assert.equal(Number(child.data.parentId), Number(parent.data.id));
   createdDepartmentIds.push(Number(child.data.id));
+
+  const duplicateSibling = await request('/admin/departments', {
+    method: 'POST', user: admin, body: { name: childName, parentId: parent.data.id }
+  });
+  assert.equal(duplicateSibling.response.status, 400, 'Duplicate names in the same department must be rejected.');
+
+  const otherParent = await request('/admin/departments', {
+    method: 'POST', user: admin, body: { name: `QA Other Parent ${stamp}` }
+  });
+  assert.equal(otherParent.response.status, 201, otherParent.data.message);
+  createdDepartmentIds.push(Number(otherParent.data.id));
+  const sameNameElsewhere = await request('/admin/departments', {
+    method: 'POST', user: admin, body: { name: childName, parentId: otherParent.data.id }
+  });
+  assert.equal(sameNameElsewhere.response.status, 201, sameNameElsewhere.data.message);
+  createdDepartmentIds.push(Number(sameNameElsewhere.data.id));
 
   const nested = await request('/admin/departments', {
     method: 'POST', user: admin,
@@ -2966,6 +3064,14 @@ test('admin departments can be created and updated with a parent department', as
     method: 'DELETE', user: admin, body: {}
   });
   assert.equal(childDelete.response.status, 200, childDelete.data.message);
+  const otherChildDelete = await request(`/admin/departments/${sameNameElsewhere.data.id}`, {
+    method: 'DELETE', user: admin, body: {}
+  });
+  assert.equal(otherChildDelete.response.status, 200, otherChildDelete.data.message);
+  const otherParentDelete = await request(`/admin/departments/${otherParent.data.id}`, {
+    method: 'DELETE', user: admin, body: {}
+  });
+  assert.equal(otherParentDelete.response.status, 200, otherParentDelete.data.message);
   const parentDelete = await request(`/admin/departments/${parent.data.id}`, {
     method: 'DELETE', user: admin, body: {}
   });
@@ -3160,11 +3266,15 @@ function linksIn(message) {
   return [...normalizedMessage(message).matchAll(/https?:\/\/[^\s"<>']+/g)]
     .map((match) => match[0])
     .map((link) => link.replace(/[),.;]+$/, ''))
-    .filter((link) => /\/supplier\/rfq\/shared\//i.test(link));
+    .filter((link) => /\/supplier\/rfq\/(?:shared\/|v1\.)/i.test(link));
 }
 
 function sharedTokenFrom(link) {
   return /\/supplier\/rfq\/shared\/([^/?#\s"']+)/i.exec(link)?.[1] || '';
+}
+
+function supplierTokenFrom(link) {
+  return /\/supplier\/rfq\/([^/?#\s"']+)/i.exec(link)?.[1] || '';
 }
 
 function purchaseOrderLinksIn(message) {
@@ -3526,7 +3636,7 @@ test('official purchase order PDF embeds large WebP signatures with the supplied
 });
 
 test('supplier RFQ email delivery, secure links, statuses and retry use the real SMTP path', async () => {
-  const envNames = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_REQUIRE_TLS', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMTP_FROM_NAME', 'APP_BASE_URL', 'EMAIL_WEBHOOK_SECRET'];
+  const envNames = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_REQUIRE_TLS', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMTP_FROM_NAME', 'APP_BASE_URL', 'PUBLIC_BASE_URL_FILE', 'EMAIL_WEBHOOK_SECRET'];
   const savedEnv = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
   const expectedPublicBase = process.env.PUBLIC_BASE_URL_FILE
     ? readFileSync(process.env.PUBLIC_BASE_URL_FILE, 'utf8').trim()
@@ -3635,32 +3745,39 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(deliveryResponse.data.deliveries.length, 3);
     assert.equal(deliveryResponse.data.summary['Accepted by Email Provider'], 3);
     assert.equal(deliveryResponse.data.summary.Delivered, 0, 'SMTP acceptance must never be reported as Delivered');
-    const sharedTokens = [];
+    const privateTokens = [];
     relay.messages.forEach((message, index) => {
       const supplier = [supplierA, supplierB, supplierC][index];
       const links = linksIn(message);
       // Multipart HTML + plain text legitimately repeat the same URL.
       assert.equal(new Set(links).size, 1,
-        `each email must contain only one distinct shared RFQ link: ${[...new Set(links)].map((link) => {
+        `each email must contain only one distinct named RFQ link: ${[...new Set(links)].map((link) => {
           const index = normalizedMessage(message).indexOf(link);
           const context = normalizedMessage(message).slice(Math.max(0, index - 100), index);
           return `${context.includes('href=') ? 'HTML' : 'text'} ${link.split('?')[0]}?token=[redacted]`;
         }).join(', ')}`);
-      assert.ok(links[0].startsWith(`${expectedPublicBase.replace(/\/+$/, '')}/supplier/rfq/shared/`));
-      sharedTokens.push(sharedTokenFrom(links[0]));
-      assert.ok(sharedTokens[index], 'RFQ link must contain a token');
+      assert.ok(links[0].startsWith(`${expectedPublicBase.replace(/\/+$/, '')}/supplier/rfq/v1.`));
+      privateTokens.push(supplierTokenFrom(links[0]));
+      assert.ok(privateTokens[index], 'RFQ link must contain a supplier token');
       assert.match(normalizedMessage(message), /HHR\/\d{2}\/\d{2}\/\d{4}/);
       assert.ok(!normalizedMessage(message).includes(rfq.data.reference), 'supplier email uses the requisition reference, not the internal RFQ reference');
       assert.ok(normalizedMessage(message).includes('QA item EMAIL3'));
-      assert.match(normalizedMessage(message), /enter your supplier name in the quotation form/i);
+      assert.doesNotMatch(normalizedMessage(message), /enter your supplier name in the quotation form/i);
+      assert.doesNotMatch(normalizedMessage(message), /rfq-sender-signature|Content-ID: <rfq-sender-signature>/i);
       assert.ok(!/Unit price|Estimated unit price|GRAND TOTAL/i.test(normalizedMessage(message)));
       const others = [supplierA, supplierB, supplierC].filter((entry) => entry.id !== supplier.id);
       for (const other of others) assert.ok(!normalizedMessage(message).includes(other.email));
     });
-    assert.equal(new Set(sharedTokens).size, 1, 'all invited Suppliers must receive the same RFQ link');
-    assert.equal(rfq.data.emailDelivery.responseLink, linksIn(relay.messages[0])[0]);
+    assert.equal(new Set(privateTokens).size, 3, 'each registered supplier must receive their own named RFQ link');
+    assert.equal(rfq.data.emailDelivery.responseLink, sharedLink.data.responseLink);
+    for (let index = 0; index < privateTokens.length; index += 1) {
+      const opened = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(privateTokens[index])}`);
+      assert.equal(opened.status, 200);
+      const document = await opened.json();
+      assert.equal(document.rfq.supplier.name, [supplierA, supplierB, supplierC][index].name);
+    }
 
-    const sharedToken = sharedTokens[0];
+    const sharedToken = sharedTokenFrom(sharedLink.data.responseLink);
     const sharedPage = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(sharedToken)}`);
     assert.equal(sharedPage.status, 200);
     const sharedPageData = await sharedPage.json();
@@ -3722,6 +3839,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       assert.equal(selection.status, 200, selected.message);
       tokens.push(selected.supplierToken);
       assert.ok(tokens[index]);
+      assert.equal(tokens[index], privateTokens[index], 'shared-link selection resolves to the supplier email link');
 
       const opened = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[index])}`);
       assert.equal(opened.status, 200);
@@ -3749,6 +3867,14 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       assert.equal(quote.status, 200, await quote.text());
     }
     assert.equal(new Set(tokens).size, 3, 'supplier selection must issue a supplier-specific form token');
+    const resubmitSelection = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(sharedToken)}/select-supplier`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supplierName: supplierA.name })
+    });
+    assert.equal(resubmitSelection.status, 200);
+    const resubmitData = await resubmitSelection.json();
+    assert.equal(resubmitData.alreadySubmitted, true, 'a submitted supplier must be reported as already submitted');
+    assert.equal(resubmitData.supplierToken, privateTokens[0], 'a submitted supplier must resolve back to their locked form');
     await pool.execute(
       'UPDATE rfq_link_tokens SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 SECOND) WHERE token_hash = ?',
       [hashRfqToken(tokens[1])]
@@ -3765,16 +3891,18 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     );
     assert.equal(replacement.response.status, 200, replacement.data.message);
     assert.equal(relay.messages.length, messagesBeforeResend + 1);
-    const replacementToken = sharedTokenFrom(linksIn(relay.messages[relay.messages.length - 1])[0]);
+    const replacementToken = supplierTokenFrom(linksIn(relay.messages[relay.messages.length - 1])[0]);
     assert.ok(replacementToken);
-    assert.equal(replacementToken, sharedToken, 'resending to a supplier must reuse the shared link');
-    const replacementLink = await fetch(`${baseUrl}/supplier/rfq/shared/${encodeURIComponent(replacementToken)}`);
+    assert.equal(replacementToken, privateTokens[0], 'resending to a supplier must reuse their named link');
+    const replacementLink = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(replacementToken)}`);
     assert.equal(replacementLink.status, 200);
+    const replacementDocument = await replacementLink.json();
+    assert.equal(replacementDocument.rfq.supplier.name, supplierA.name);
 
     const quotes = await request(`/rfqs/${rfq.data.id}/quotations`, { user: users.procurement });
     assert.equal(quotes.data.quotations.length, 4);
     const openedStatus = await request(`/rfqs/${rfq.data.id}/email-deliveries`, { user: users.procurement });
-    assert.equal(openedStatus.data.summary.Opened, 3);
+    assert.equal(openedStatus.data.summary.Opened, 4, 'each private link opening marks its supplier delivery as opened');
 
     const noFailedRetry = await request(`/rfqs/${rfq.data.id}/emails/retry-failed`, { method: 'POST', user: users.procurement });
     assert.equal(noFailedRetry.data.result.accepted, 0, 'retry must not resend to Suppliers already accepted');
@@ -3850,6 +3978,30 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(webhook.status, 202);
     const afterWebhook = await request(`/rfqs/${failedRfq.data.id}/email-deliveries`, { user: users.procurement });
     assert.ok(afterWebhook.data.deliveries.some((row) => row.status === 'Delivered' && row.deliveredAt));
+
+    const publicLinkFailureRequisition = await forwardedRequest('EMAILPUBLIC');
+    const publicLinkFailureSupplier = await makeSupplier(
+      `QA Public URL Failure Supplier ${stamp}`,
+      `qa.public.url.failure.${stamp}@example.test`
+    );
+    process.env.PUBLIC_BASE_URL_FILE = path.resolve(`missing-public-url-${stamp}`);
+    const publicLinkFailure = await request('/rfqs', {
+      method: 'POST', user: users.procurement,
+      body: {
+        requisitionId: publicLinkFailureRequisition.id,
+        supplierIds: [publicLinkFailureSupplier.id],
+        dueDate: futureBusinessDate()
+      }
+    });
+    assert.equal(publicLinkFailure.response.status, 201, publicLinkFailure.data.message);
+    createdRfqIds.push(publicLinkFailure.data.id);
+    assert.equal(publicLinkFailure.data.emailDelivery.failed, 1);
+    assert.equal(publicLinkFailure.data.emailDelivery.publicLinkUnavailable, true);
+    const publicLinkDeliveries = await request(
+      `/rfqs/${publicLinkFailure.data.id}/email-deliveries`, { user: users.procurement }
+    );
+    assert.equal(publicLinkDeliveries.data.deliveries[0].status, 'Failed');
+    assert.equal(publicLinkDeliveries.data.deliveries[0].errorDetails.reason, 'public_frontend_unavailable');
   } finally {
     if (relay) await relay.close();
     if (retryRelay) await retryRelay.close();
@@ -3939,12 +4091,24 @@ test('purchase order send-for-approval uses secure links, real SMTP, recipient-o
   }
 
   try {
-    const eligible = await request('/purchase-orders/approvers', { user: users.procurement });
+    await pool.execute(
+      'INSERT INTO hod_department_assignments (user_id, department_id) VALUES (?, ?)',
+      [users.legacy.id, approveOrder.department.id]
+    );
+    const eligible = await request(
+      `/purchase-orders/approvers?purchaseOrderId=${approveOrder.purchaseOrder.id}`,
+      { user: users.procurement }
+    );
     assert.equal(eligible.response.status, 200, eligible.data.message);
     const eligibleIds = new Set(eligible.data.users.map((user) => user.id));
     assert.ok(!eligibleIds.has(admin.id), 'Administrators are not chosen as purchase order approvers');
     assert.ok(!eligibleIds.has(inactiveApprover.id), 'an inactive user must not be selectable');
     assert.ok(eligibleIds.has(users.legacy.id), 'the Head of Department (Approver) must be selectable for purchase orders');
+    assert.equal(
+      eligible.data.users.find((user) => user.id === users.legacy.id)?.department,
+      `${departments.a.name}, ${approveOrder.department.name}`,
+      'the recipient dropdown data must include every department the approver heads'
+    );
 
     assert.ok(!eligibleIds.has(users.procurement.id), 'Procurement must not be selectable as its own approver');
     assert.ok(!eligibleIds.has(approveOrder.requester.id), 'a Requester must not be selectable');
@@ -6129,6 +6293,50 @@ test('RFQ register statistics, filters, details, draft lifecycle and supplier li
   assert.equal(statsAfter.data.stats.total, statsBefore.data.stats.total + 2);
   assert.equal(statsAfter.data.stats.receivedQuotations, statsBefore.data.stats.receivedQuotations + 1);
   assert.equal(statsAfter.data.stats.closed, statsBefore.data.stats.closed + 1);
+
+});
+
+test('RFQ statistics include all months and count requests by their creation date', async () => {
+  const suffix = Date.now().toString();
+  const [requisition] = await pool.execute(
+    `INSERT INTO requisitions
+       (reference, requester_id, department_id, title, justification, budget_code, priority,
+        status, submitted_at, forwarded_at, supervisor_id, forwarded_by_supervisor, required_by)
+     VALUES (?, ?, ?, ?, ?, ?, 'High', 'Completed', UTC_TIMESTAMP(), UTC_TIMESTAMP(), ?, ?, ?)`,
+    [
+      `QA-MONTH-${suffix.slice(-8)}`, users.requesterA.id, departments.a.id,
+      'QA monthly RFQ test', 'RFQ completion chart test', `QA-${suffix.slice(-8)}`,
+      users.supervisorA.id, users.supervisorA.id, futureBusinessDate()
+    ]
+  );
+  const requisitionId = Number(requisition.insertId);
+  createdRequisitionIds.push(requisitionId);
+
+  const [[calendar]] = await pool.query('SELECT YEAR(CURDATE()) AS year, MONTH(CURDATE()) AS month');
+  const before = await request('/rfqs/stats', { user: users.procurement });
+  assert.equal(before.response.status, 200, before.data.message);
+  assert.equal(before.data.stats.year, Number(calendar.year));
+  assert.equal(before.data.stats.createdByMonth.length, 12);
+  assert.deepEqual(
+    before.data.stats.createdByMonth.map((month) => Number(month.month)),
+    Array.from({ length: 12 }, (_value, index) => index + 1)
+  );
+  const monthBefore = before.data.stats.createdByMonth.find((month) =>
+    Number(month.month) === Number(calendar.month)
+  );
+
+  const [completedRfq] = await pool.execute(
+    `INSERT INTO rfqs (reference, requisition_id, status, created_by)
+     VALUES (?, ?, 'Sent', ?)`,
+    [`QA-DONE-${suffix.slice(-8)}`, requisitionId, users.procurement.id]
+  );
+  createdRfqIds.push(Number(completedRfq.insertId));
+  const after = await request('/rfqs/stats', { user: users.procurement });
+  assert.equal(after.response.status, 200, after.data.message);
+  const monthAfter = after.data.stats.createdByMonth.find((month) =>
+    Number(month.month) === Number(calendar.month)
+  );
+  assert.equal(monthAfter.total, monthBefore.total + 1);
 });
 
 test('the backend syncs the procurement mailbox without manual action', () => {

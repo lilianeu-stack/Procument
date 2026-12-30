@@ -29,3 +29,31 @@ test('the quotation form accepts a company name and sends it with the quotation'
   assert.match(supplier, /company: rfq\.supplierCompany \|\| null/);
   assert.match(rfqs, /quote\.company/);
 });
+
+test('supplier and company inputs appear only for suppliers not yet in the system', () => {
+  const form = read('../src/components/portals/SupplierRfqPage.jsx');
+  assert.match(form, /const needsSupplierIdentity = shared && !supplierToken;/);
+
+  const identityBranch = /\{!responded && needsSupplierIdentity \? <>([\s\S]*?)<\/> : <>/.exec(form)?.[1] || '';
+  assert.match(identityBranch, /Supplier name/);
+  assert.match(identityBranch, /placeholder="Enter your supplier name"/);
+  assert.match(identityBranch, /Company name/);
+  assert.match(identityBranch, /placeholder="Enter your company name"/);
+
+  const registeredBranch = /\{!responded && needsSupplierIdentity \? <>[\s\S]*?<\/> : <>([\s\S]*?)<\/>\}/.exec(form)?.[1] || '';
+  assert.doesNotMatch(registeredBranch, /<input/);
+  assert.match(registeredBranch, /Supplier name: \{rfq\.supplier\?\.name \|\| form\.supplierName \|\| '—'\}/);
+  assert.match(registeredBranch, /Company name: \{rfq\.supplier\?\.company \|\| form\.company \|\| '—'\}/);
+});
+
+test('a submitted quotation is locked with an already-submitted notice and no editable inputs', () => {
+  const form = read('../src/components/portals/SupplierRfqPage.jsx');
+  const supplier = read('../../backend/src/routes/supplier.js');
+  assert.match(form, /!loading && responded && <div role="status"[^>]*>/);
+  assert.match(form, /Already submitted/);
+  assert.match(form, /read-only\. You cannot enter another supplier name, company name, price, or comment/);
+  assert.match(form, /if \(selected\.alreadySubmitted\) \{\s*await load\(activeToken\);\s*return;\s*\}/);
+  assert.match(form, /responded \? <strong>\{currency\(price\)\}<\/strong>/);
+  assert.match(form, /\{responded \? <>[\s\S]*?Only one response is accepted for each form/);
+  assert.match(supplier, /return res\.json\(\{ supplierToken, alreadySubmitted: Boolean\(submitted\) \}\)/);
+});

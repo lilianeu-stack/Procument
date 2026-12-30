@@ -9,6 +9,19 @@ const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 test('Procurement navigation places payment documents below purchase orders', () => {
   const purchaseOrdersIndex = PROCUREMENT_PAGES.indexOf('Purchase orders');
   assert.equal(PROCUREMENT_PAGES[purchaseOrdersIndex + 1], 'Documents for payment');
+  const requestedOrder = [
+    'Overview',
+    'Requests Received from Departments',
+    'RFQs',
+    'Purchase orders',
+    'Documents for payment',
+    'Internal Video & Audio Conferencing',
+    'Email Inbox',
+    'Suppliers',
+    'Notifications',
+    'Messages'
+  ];
+  assert.deepEqual(PROCUREMENT_PAGES.filter((page) => requestedOrder.includes(page)), requestedOrder);
   assert.ok(PROCUREMENT_PAGES.includes('Goods receipts'));
 
   const user = {
@@ -23,14 +36,16 @@ test('Procurement navigation places payment documents below purchase orders', ()
   const inventoryLinks = groups.find((group) => group.section === 'INVENTORY').links.map((link) => link.name);
   assert.ok(procurementLinks.indexOf('Documents for payment') === procurementLinks.indexOf('Purchase orders') + 1);
   assert.ok(!procurementLinks.includes('Goods receipts'));
+  assert.ok(!procurementLinks.includes('Procurement Processing'));
   assert.ok(inventoryLinks.includes('Goods receipts'));
   assert.equal(canAccessPage(user, 'Documents for payment'), true);
 
   const sidebar = source('../src/components/layout/Sidebar.jsx');
-  assert.match(sidebar, /name: PURCHASE_ORDERS_PAGE, icon: ShoppingCart \},\s*\{ name: 'Documents for payment', icon: FileText \}/);
+  assert.match(sidebar, /const useRoleNavigation = isMultiRole \|\| assignedRoles\.includes\('auditor'\)/);
+  assert.match(sidebar, /name: PURCHASE_ORDERS_PAGE, icon: ShoppingCart \},\s*\{ name: 'Documents for payment', icon: FileText \},\s*\{ name: INTERNAL_MEETINGS_PAGE, icon: Video \},\s*\{ name: 'Email Inbox', icon: Mail \},\s*\{ name: 'Suppliers', icon: Truck \},\s*\{ name: 'Notifications', icon: Bell \},\s*\{ name: 'Messages', icon: MessageSquare/);
   assert.match(sidebar, /section: 'INVENTORY', links: \[[\s\S]*?\{ name: 'Goods receipts', icon: ArrowDownToLine \}/);
   const adminNavigation = source('../src/utils/roleNavigation.js');
-  assert.match(adminNavigation, /\['Purchase orders', ShoppingCart\],\s*\['Documents for payment', FileText\],\s*\['Suppliers'/);
+  assert.match(adminNavigation, /\['Purchase orders', ShoppingCart\],\s*\['Documents for payment', FileText\],\s*\[INTERNAL_MEETINGS_PAGE, Video\],\s*\['Email Inbox', Mail\],\s*\['Suppliers', Truck\],\s*\['Notifications', Bell\],\s*\['Messages', MessageSquare\]/);
   assert.match(adminNavigation, /section: 'INVENTORY', links: links\([\s\S]*?\['Goods receipts', ArrowDownToLine\]/);
 });
 

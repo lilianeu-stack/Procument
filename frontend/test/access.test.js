@@ -2,14 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  ACCESS_CONTROL_PAGE, canAccessPage, canonicalPage, COMMITTEE_REVIEW_PAGES,
-  defaultPageForPortal, defaultPageForRole, defaultPageForUser, portalForRole, PORTALS,
+  ACCESS_CONTROL_PAGE, canAccessPage, canAccessPermission, canonicalPage, COMMITTEE_REVIEW_PAGES,
+  defaultPageForPortal, defaultPageForRole, defaultPageForUser, permissionDerivedPortalsForUser,
+  portalForRole, PORTALS,
   portalForPage, portalsForUser, resolvePageForUser, workspacePageGroupsForUser,
   FINANCE_PAGES, HOD_PAGES,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, RECEIVED_REQUESTS_PAGE, REQUESTER_PAGES, RESPONSE_PAGES,
   PETTY_CASH_PAYMENT_CONFIRMATION_PAGES, PURCHASE_ORDERS_PAGE, SETTINGS_PAGE,
-  STOCKKEEPER_PAGES, SUPPLIER_PRICING_PAGES, SUPERVISOR_INCOMING_PAGE, INTERNAL_MEETINGS_PAGE,
-  SUPERVISOR_PAGES, PROFILE_PAGE
+  STOCKKEEPER_PAGES, STOCK_MANAGEMENT_PAGE, SUPPLIER_PRICING_PAGES,
+  SUPERVISOR_INCOMING_PAGE, INTERNAL_MEETINGS_PAGE, SUPERVISOR_PAGES, PROFILE_PAGE
 } from '../src/utils/access.js';
 import { parseRoute, readRouteFromLocation } from '../src/utils/routes.js';
 import { ROLE_NAVIGATION, roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
@@ -44,6 +45,22 @@ test('assigned permissions filter pages and determine a safe default route', () 
   assert.equal(defaultPageForUser({ ...committee, permissions: [] }), PROFILE_PAGE);
 });
 
+test('Manage Users grants expose only the user manager in the Administrator shell', () => {
+  const financeUser = {
+    role: 'finance',
+    roles: ['finance'],
+    permissions: [{ action: 'manage', subject: 'Users' }]
+  };
+  assert.equal(canAccessPage(financeUser, 'Users'), true);
+  assert.equal(canAccessPage(financeUser, 'Access Control'), false);
+  assert.equal(portalsForUser(financeUser).includes(PORTALS.ADMIN), true);
+  assert.equal(portalForPage(financeUser, 'Users'), PORTALS.ADMIN);
+  assert.equal(canAccessPage({
+    ...financeUser,
+    permissions: []
+  }, 'Users'), false);
+});
+
 test('Committee users with Payment approval permission get a Finance review workspace', () => {
   const committeeApprover = {
     role: 'committee',
@@ -58,7 +75,9 @@ test('Committee users with Payment approval permission get a Finance review work
   assert.equal(portalForPage(committeeApprover, 'Payment Requests'), PORTALS.FINANCE);
   const financeLinks = roleNavigationGroupsForUser(committeeApprover)
     .find((group) => group.portal === PORTALS.FINANCE);
-  assert.deepEqual(financeLinks.links.map((link) => link.name), ['Finance Dashboard', 'Payment Requests']);
+  // Committee members have no Payment read grant, so only the Finance dashboard
+  // is available alongside their approval permission.
+  assert.deepEqual(financeLinks.links.map((link) => link.name), ['Finance Dashboard']);
   assert.equal(canAccessPage({
     ...committeeApprover,
     permissions: committeeApprover.permissions.filter((permission) => permission.subject !== 'Payment')
@@ -127,6 +146,19 @@ test('Read Inventory does not leak another portal’s inventory pages', () => {
   ]) {
     assert.equal(canAccessPage(reviewer, page), false, `${page} must not leak from Read Inventory`);
   }
+});
+
+test('Reviewers can access and navigate to Good Received Notes only with the review grant', () => {
+  const reviewer = {
+    role: 'supervisor',
+    roles: ['supervisor'],
+    permissions: [{ action: 'review', subject: 'GoodsReceipt' }]
+  };
+  assert.equal(canAccessPage(reviewer, 'Good Received Notes'), true);
+  assert.equal(canAccessPage({ ...reviewer, permissions: [] }, 'Good Received Notes'), false);
+  const navigation = roleNavigationGroupsForUser(reviewer)
+    .find((group) => group.role === 'supervisor');
+  assert.ok(navigation.links.some((link) => link.name === 'Good Received Notes'));
 });
 
 test('Administrator keeps its shared pages while other portals stay isolated', () => {
@@ -350,10 +382,19 @@ test('Procurement Committee is available to administrators, procurement, committ
 });
 
 test('portal roles can only open pages in their own portal', () => {
-  for (const page of SUPERVISOR_PAGES.filter((page) => page !== PROFILE_PAGE)) {
+  // Stock Management and Internal Video & Audio Conferencing require dedicated
+  // permissions and are not granted by a role name alone.
+  const legacyPages = SUPERVISOR_PAGES.filter((page) =>
+    page !== PROFILE_PAGE && page !== STOCK_MANAGEMENT_PAGE && page !== INTERNAL_MEETINGS_PAGE
+  );
+  for (const page of legacyPages) {
     assert.equal(canAccessPage('requestor', page), true, `legacy requestor should see ${page}`);
   }
-  for (const page of SUPERVISOR_PAGES) assert.equal(canAccessPage('supervisor', page), true, `supervisor should see ${page}`);
+  for (const page of SUPERVISOR_PAGES.filter((page) =>
+    page !== STOCK_MANAGEMENT_PAGE && page !== INTERNAL_MEETINGS_PAGE
+  )) assert.equal(canAccessPage('supervisor', page), true, `supervisor should see ${page}`);
+  assert.equal(canAccessPage('supervisor', STOCK_MANAGEMENT_PAGE), false);
+  assert.equal(canAccessPage('supervisor', INTERNAL_MEETINGS_PAGE), false);
 
   assert.equal(canAccessPage('requestor', 'Overview'), false);
   assert.equal(canAccessPage('requestor', 'Users'), false);
@@ -471,18 +512,22 @@ test('public Petty Cash confirmation links remain outside the staff portals', ()
   assert.ok(appSource.includes('/petty-cash-payment-confirmation(\\/|\\?)/i.test(link)'));
 });
 
-test('Stock Keepers have a dedicated inventory workspace with all thirteen pages', () => {
+test('Stock Keepers have a dedicated inventory workspace with their approved pages', () => {
   assert.equal(portalForRole('storekeeper'), 'stockkeeper');
   assert.equal(defaultPageForPortal('stockkeeper'), 'Dashboard');
   assert.deepEqual(STOCKKEEPER_PAGES, [
-    'Dashboard', 'Requests from Supervisors', 'Stock Overview', 'Stock In',
-    'Stock Out', 'Display before delivery', 'Bin Card', 'Inventory Reports', 'Messages',
-    INTERNAL_MEETINGS_PAGE, 'Notifications',
+    'Dashboard', 'Requests from Supervisors', 'Stock Overview', STOCK_MANAGEMENT_PAGE,
+    'Stock In', 'Pending GRNs', 'Stock Out', 'Display before delivery', 'Bin Card',
+    'Inventory Reports', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications',
     'Document Archive', PROFILE_PAGE
   ]);
-  for (const page of STOCKKEEPER_PAGES) {
+  for (const page of STOCKKEEPER_PAGES.filter((page) =>
+    page !== STOCK_MANAGEMENT_PAGE && page !== INTERNAL_MEETINGS_PAGE
+  )) {
     assert.equal(canAccessPage('storekeeper', page), true, `Stock Keeper should see ${page}`);
   }
+  assert.equal(canAccessPage('storekeeper', STOCK_MANAGEMENT_PAGE), false);
+  assert.equal(canAccessPage('storekeeper', INTERNAL_MEETINGS_PAGE), false);
   for (const page of ['Overview', 'Users', 'Approvals', 'Stock movements', 'Requesters', SETTINGS_PAGE]) {
     assert.equal(canAccessPage('storekeeper', page), false, `Stock Keeper must not access ${page}`);
   }
@@ -510,18 +555,37 @@ test('Finance sidebar lists its workspace pages, Messages, Notifications, archiv
   const finance = ROLE_NAVIGATION.finance[0];
   const menuItems = finance.links.map(({ name }) => name);
   assert.deepEqual(menuItems, [
-    'Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Procurement Committee', 'Messages',
-    INTERNAL_MEETINGS_PAGE, 'Notifications', 'Document Archive', 'Profile', 'Reports'
+    'Finance Dashboard', STOCK_MANAGEMENT_PAGE, 'Payment Requests', 'Documents for payment',
+    'Procurement Committee', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications',
+    'Document Archive', 'Profile', 'Reports'
   ]);
   assert.equal(finance.section, 'FINANCE WORKSPACE');
   const sidebar = readFileSync(new URL('../src/components/portals/FinanceSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
 });
 
-test('HOD sidebar contains only the nine approved pages under Department Workspace', () => {
+test('HOD sidebar contains only the approved pages under Department Workspace', () => {
   const hod = ROLE_NAVIGATION.approver[0];
   assert.deepEqual(HOD_PAGES, [
     'HOD Dashboard',
+    STOCK_MANAGEMENT_PAGE,
+    'Requests from Supervisors',
+    'Payment Requests',
+    'PO Approvals',
+    'Messages',
+    INTERNAL_MEETINGS_PAGE,
+    'Notifications',
+    'Document Archive',
+    PROFILE_PAGE,
+    'Stock Overview',
+    'My Stock Requests'
+  ]);
+  assert.equal(hod.section, 'DEPARTMENT WORKSPACE');
+  assert.deepEqual(hod.links.map(({ name }) => name), [
+    'HOD Dashboard',
+    'Stock Overview',
+    'My Stock Requests',
+    STOCK_MANAGEMENT_PAGE,
     'Requests from Supervisors',
     'Payment Requests',
     'PO Approvals',
@@ -531,9 +595,7 @@ test('HOD sidebar contains only the nine approved pages under Department Workspa
     'Document Archive',
     PROFILE_PAGE
   ]);
-  assert.equal(hod.section, 'DEPARTMENT WORKSPACE');
-  assert.deepEqual(hod.links.map(({ name }) => name), HOD_PAGES);
-  assert.doesNotMatch(hod.links.map(({ name }) => name).join(' '), /Procurement Processing|Purchase Orders|Reports|Stock Overview/);
+  assert.doesNotMatch(hod.links.map(({ name }) => name).join(' '), /Procurement Processing|Purchase Orders|Reports/);
 
   const sidebar = readFileSync(new URL('../src/components/portals/HODSidebar.jsx', import.meta.url), 'utf8');
   assert.match(sidebar, /includeWorkspacePages=\{false\}/);
@@ -620,9 +682,11 @@ test('Approver is the department approval role and cannot access procurement app
   assert.equal(canAccessPage('approver', PURCHASE_ORDERS_PAGE), false);
   assert.equal(portalForRole('head_of_department'), null);
   assert.equal(portalForRole('committee'), 'admin');
-  for (const page of ['RFQs', PROCUREMENT_COMMITTEE_PAGE, 'Messages', INTERNAL_MEETINGS_PAGE]) {
+  for (const page of ['RFQs', PROCUREMENT_COMMITTEE_PAGE, 'Messages']) {
     assert.equal(canAccessPage('committee', page), true);
   }
+  // Conferencing needs its dedicated permission even for built-in roles.
+  assert.equal(canAccessPage('committee', INTERNAL_MEETINGS_PAGE), false);
   for (const page of ['Overview', 'Goods receipts', 'Suppliers', 'Stock overview', 'Store requests']) {
     assert.equal(canAccessPage('committee', page), false);
   }
@@ -666,4 +730,99 @@ test('each portal sidebar has one Profile link and Administrator has no Settings
   assert.ok(SUPERVISOR_PAGES.includes(PROFILE_PAGE));
   assert.ok(!REQUESTER_PAGES.includes(PROFILE_PAGE));
   assert.ok(STOCKKEEPER_PAGES.includes(PROFILE_PAGE));
+});
+
+const permission = (action, subject, ownUserOnly = false, addedByAdmin = false) => ({
+  action, subject, ownUserOnly, addedByAdmin
+});
+
+test('a permission assigned to a role immediately shows its pages and removing it hides them', () => {
+  const baseline = [
+    permission('read', 'Inventory'), permission('read', 'DepartmentUser'),
+    permission('read', 'Message'), permission('read', 'Notification', true)
+  ];
+  const user = { id: 7, role: 'storekeeper', roles: ['storekeeper'], permissions: [...baseline] };
+  const navPages = () => roleNavigationGroupsForUser(user).flatMap((group) =>
+    group.links.map(({ name }) => name)
+  );
+
+  assert.equal(canAccessPage(user, PURCHASE_ORDERS_PAGE), false);
+  assert.equal(navPages().includes(PURCHASE_ORDERS_PAGE), false);
+
+  // An administrator assigns Manage Purchase Orders to this role.
+  user.permissions.push(permission('manage', 'PurchaseOrder', false, true));
+  assert.equal(canAccessPage(user, PURCHASE_ORDERS_PAGE), true);
+  assert.ok(navPages().includes(PURCHASE_ORDERS_PAGE));
+  assert.ok(portalsForUser(user).includes(PORTALS.ADMIN));
+
+  // Removing that permission takes the page away again.
+  user.permissions = [...baseline];
+  assert.equal(canAccessPage(user, PURCHASE_ORDERS_PAGE), false);
+  assert.equal(navPages().includes(PURCHASE_ORDERS_PAGE), false);
+  assert.equal(portalsForUser(user).includes(PORTALS.ADMIN), false);
+});
+
+test('baseline role permissions never leak another portal, while added grants open their own pages', () => {
+  const supervisor = {
+    id: 8, role: 'supervisor', roles: ['supervisor'],
+    permissions: [
+      permission('read', 'Requisition', true), permission('review', 'Requisition'),
+      permission('read', 'DepartmentUser'), permission('read', 'Inventory'),
+      permission('read', 'Message'), permission('read', 'Notification', true)
+    ]
+  };
+  assert.deepEqual(portalsForUser(supervisor), [PORTALS.SUPERVISOR]);
+  assert.deepEqual(permissionDerivedPortalsForUser(supervisor), []);
+  assert.equal(canAccessPage(supervisor, 'Bin Card'), false);
+  assert.equal(canAccessPage(supervisor, 'Dashboard'), false);
+
+  // Read Inventory was already part of the Supervisor baseline; adding the
+  // Payment approval permission unlocks the Finance review pages instead.
+  supervisor.permissions.push(permission('approve', 'Payment', false, true));
+  assert.ok(portalsForUser(supervisor).includes(PORTALS.FINANCE));
+  assert.equal(canAccessPage(supervisor, 'Finance Dashboard'), true);
+  assert.equal(canAccessPage(supervisor, 'Bin Card'), false);
+});
+
+test('custom role permissions derive only the workspaces granted to that custom role', () => {
+  const customGrants = [permission('read', 'Payment', false, true)];
+  const user = {
+    id: 9, role: 'supervisor', roles: ['supervisor', 'finance_reviewer'],
+    permissions: [
+      permission('review', 'Requisition'), permission('read', 'DepartmentUser'),
+      ...customGrants
+    ],
+    rolePermissions: {
+      supervisor: [permission('review', 'Requisition'), permission('read', 'DepartmentUser')],
+      finance_reviewer: customGrants
+    }
+  };
+  assert.ok(permissionDerivedPortalsForUser(user).includes(PORTALS.FINANCE));
+  assert.ok(portalsForUser(user).includes(PORTALS.FINANCE));
+  assert.equal(canAccessPage(user, 'Finance Dashboard'), true);
+  assert.equal(canAccessPage(user, PURCHASE_ORDERS_PAGE), false);
+  assert.ok(roleNavigationGroupsForUser(user).flatMap((group) =>
+    group.links.map(({ name }) => name)
+  ).includes('Finance Dashboard'));
+});
+
+test('Audit logs stay auditor-only even when another role holds the read permission', () => {
+  const admin = {
+    id: 10, role: 'admin', roles: ['admin'],
+    permissions: [
+      permission('manage', 'Roles'), permission('manage', 'Permissions'),
+      permission('read', 'AuditLog')
+    ]
+  };
+  assert.equal(canAccessPermission(admin, 'read', 'AuditLog'), true);
+  assert.equal(canAccessPage(admin, 'Audit logs'), false);
+  assert.equal(roleNavigationGroupsForUser(admin).flatMap((group) =>
+    group.links.map(({ name }) => name)
+  ).includes('Audit logs'), false);
+
+  const auditor = {
+    id: 11, role: 'auditor', roles: ['auditor'],
+    permissions: [permission('read', 'AuditLog')]
+  };
+  assert.equal(canAccessPage(auditor, 'Audit logs'), true);
 });

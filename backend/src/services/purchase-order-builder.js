@@ -1,7 +1,7 @@
-import { randomBytes } from 'node:crypto';
 import { notifyRoles, writeAudit } from '../lib/events.js';
 import { getSettings } from './settings.js';
 import { calculatePurchaseTotals, roundMoney } from '../utils/money.js';
+import { formatPoReference, nextPoReference } from '../utils/po-reference.js';
 
 function httpError(status, message) {
   const error = new Error(message);
@@ -13,8 +13,8 @@ function text(value, max = 500) {
   return String(value ?? '').trim().slice(0, max);
 }
 
-export function referenceFor(prefix) {
-  return `${prefix}-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+export function referenceFor(prefix, date = new Date(), sequence = 1) {
+  return formatPoReference(prefix, date, sequence);
 }
 
 export function configuredVatRate(settings) {
@@ -103,7 +103,9 @@ export async function buildPurchaseOrder(connection, {
     rfq.supplier_contact_name, rfq.supplier_phone, rfq.supplier_email
   ].filter(Boolean).join(' / '), 150) || null;
   const supplierAddress = text(rfq.supplier_address, 255) || null;
-  const poReference = referenceFor(settings.purchase_order_prefix || 'PO');
+  const poReference = await nextPoReference(connection, {
+    prefix: settings.purchase_order_prefix || 'PO'
+  });
 
   const [result] = await connection.execute(
     `INSERT INTO purchase_orders

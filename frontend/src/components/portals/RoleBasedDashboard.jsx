@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight, Bell, Boxes, CheckCircle2, ClipboardCheck, ClipboardList,
-  Clock3, Inbox, MessageSquare, Plus, UsersRound, XCircle
+  Clock3, Inbox, MessageSquare, Plus, XCircle
 } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import {
@@ -68,14 +68,9 @@ export default function RoleBasedDashboard({
   const messagesPage = isSupervisor ? 'Department Messages' : 'Messages';
 
   const cards = isSupervisor ? [
-    { label: 'Department users', value: stats.requesters ?? department.requesterCount ?? '—', note: 'Active in your Department', icon: UsersRound, tone: 'emerald', page: 'Department Users' },
-    { label: 'Submitted', value: stats.submitted ?? '—', note: 'Requests submitted', icon: ClipboardList, tone: 'blue', page: requestsPage },
-    { label: 'Pending review', value: stats.pending ?? '—', note: 'Awaiting your routing action', icon: ClipboardCheck, tone: 'amber', page: 'Approvals' },
-    { label: 'HOD approved', value: stats.approved ?? '—', note: 'Approved by the Head of Department', icon: CheckCircle2, tone: 'indigo', page: requestsPage },
-    { label: 'HOD rejected', value: stats.rejected ?? '—', note: 'Rejected by the Head of Department', icon: XCircle, tone: 'red', page: requestsPage },
-    { label: 'Routed', value: stats.forwarded ?? '—', note: 'With Stock Keeper or Head of Department', icon: ArrowRight, tone: 'indigo', page: requestsPage },
-    { label: 'Stock items', value: stats.stockItems ?? '—', note: `${stats.lowStock ?? 0} low · ${stats.outOfStock ?? 0} out`, icon: Boxes, tone: 'blue', page: 'Stock Overview' },
-    { label: 'Unread', value: unreadMessages + unreadNotifications, note: `${unreadMessages} messages · ${unreadNotifications} notices`, icon: Bell, tone: 'amber', page: 'Notifications' }
+    { label: 'Total requests', value: stats.total ?? '—', note: 'All requests in your Department', icon: ClipboardList, tone: 'indigo', page: requestsPage },
+    { label: 'Pending requests', value: stats.pending ?? '—', note: 'Awaiting your routing action', icon: ClipboardCheck, tone: 'amber', page: 'Approvals' },
+    { label: 'Accepted', value: stats.approved ?? '—', note: 'Requests accepted', icon: CheckCircle2, tone: 'emerald', page: requestsPage }
   ] : [
     { label: 'My requests', value: stats.total ?? '—', note: 'All requests you created', icon: ClipboardList, tone: 'indigo', page: requestsPage },
     { label: 'Pending review', value: stats.pending ?? '—', note: 'With your Supervisor', icon: Clock3, tone: 'amber', page: requestsPage, query: { status: 'Pending Supervisor Review' } },
@@ -93,7 +88,7 @@ export default function RoleBasedDashboard({
 
   // Supervisor overview is intentionally cards-only: no hero, tables, notice
   // list or footer beneath the metrics.
-  if (isSupervisor) return <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+  if (isSupervisor) return <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
     {visibleCards.map((card) => <WorkspaceStatCard
       key={card.label}
       {...card}

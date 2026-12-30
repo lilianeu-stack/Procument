@@ -236,14 +236,19 @@ export default function CommitteeReviewPage({ token }) {
             {responded ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
               <p className="mb-2 text-black">Submitted by <strong className="text-black">{submittedDecision?.responderName || review.recipientName}</strong>{submittedDecision?.decidedAt ? ` · ${dateTimeLabel(submittedDecision.decidedAt)}` : ''}</p>
               <span className="font-bold">Your decision: </span>
-              <span className={submittedDecision?.decision === 'Rejected' ? 'font-bold text-black' : 'font-bold text-black'}>
+              <span className={`font-bold ${submittedDecision?.decision === 'Rejected'
+                ? 'text-red-700'
+                : submittedDecision?.decision === 'Accepted' ? 'text-emerald-700' : 'text-black'}`}>
                 {submittedDecision?.decision === 'Rejected' ? 'Deny' : submittedDecision?.decision === 'Accepted' ? 'Accept' : '—'}
               </span>
               {submittedDecision?.reason && <p className="mt-2 whitespace-pre-wrap text-black">Reason: {submittedDecision.reason}</p>}
             </div> : <>
               <div className="flex flex-wrap gap-4">
-                {[['Accepted', 'Accept'], ['Rejected', 'Deny']].map(([value, label]) => <label key={value} className="flex cursor-pointer items-center gap-2 text-xs font-bold">
-                  <input type="radio" name="committee-decision" checked={decision === value}
+                {[['Accepted', 'Accept'], ['Rejected', 'Deny']].map(([value, label]) => <label key={value}
+                  className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold ${decision === value
+                    ? value === 'Accepted' ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-red-300 bg-red-50 text-red-700'
+                    : 'border-slate-200 bg-white text-black'}`}>
+                  <input type="radio" className={value === 'Accepted' ? 'accent-emerald-600' : 'accent-red-600'} name="committee-decision" checked={decision === value}
                     onChange={() => setDecision(value)} />
                   {label}
                 </label>)}

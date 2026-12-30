@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import {
   ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
-  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PAYMENT_DOCUMENTS_PAGE,
+  FINANCE_PAGES, HOD_PAGES, NAVIGATION_HIDDEN_PAGES, PETTY_CASH_PAGES, PORTAL_DISTINCTIVE_PAGES,
+  permissionDerivedPortalsForUser, portalForRole, PORTALS, PAYMENT_DOCUMENTS_PAGE,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
   RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser,
   STOCK_MANAGEMENT_PAGE
@@ -91,15 +92,15 @@ const ROLE_NAVIGATION = {
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
       [STOCK_MANAGEMENT_PAGE, Boxes],
-      [FINANCE_PAGES[1], Wallet],
+      ['Payment Requests', Wallet],
       [PAYMENT_DOCUMENTS_PAGE, FileText],
       [PROCUREMENT_COMMITTEE_PAGE, Users],
-      [FINANCE_PAGES[4], MessageSquare],
+      ['Messages', MessageSquare],
       [INTERNAL_MEETINGS_PAGE, Video],
-      [FINANCE_PAGES[6], Bell],
-      [FINANCE_PAGES[7], Archive],
-      [FINANCE_PAGES[8], UserRound],
-      [FINANCE_PAGES[3], FileText]
+      ['Notifications', Bell],
+      [DOCUMENT_ARCHIVE_PAGE, Archive],
+      [PROFILE_PAGE, UserRound],
+      ['Reports', FileText]
     ) }
   ],
   petty_cash: [
@@ -179,6 +180,45 @@ const ROLE_NAVIGATION = {
   ]
 };
 
+const NAVIGATION_PAGE_ICONS = Object.fromEntries(
+  Object.values(ROLE_NAVIGATION).flat().flatMap((group) =>
+    group.links.map((link) => [link.name, link.icon])
+  )
+);
+Object.assign(NAVIGATION_PAGE_ICONS, {
+  'Stock movements': Activity,
+  'Store requests': ArrowDownToLine,
+  'Department Overview': Building2,
+  'My Department': Building2,
+  'Department Users': Users,
+  'Procurement Requests': ClipboardList,
+  Approvals: ClipboardCheck,
+  'Create Purchase Request': ClipboardList,
+  'Department Messages': MessageSquare,
+  'Stock Overview': Boxes,
+  'My Stock Requests': ClipboardList,
+  'Pending GRNs': ClipboardCheck,
+  [STOCK_MANAGEMENT_PAGE]: Boxes,
+  'Good Received Notes': ClipboardCheck,
+  'All Documents': Archive,
+  Reports: FileBarChart,
+  'Payment Records': FileText,
+  Ledger: FileText,
+  'Audit logs': Activity,
+  'Email Inbox': Mail,
+  Suppliers: Truck,
+  'Goods receipts': ArrowDownToLine
+});
+
+const PERMISSION_PORTAL_SECTIONS = {
+  [PORTALS.ADMIN]: 'ADMINISTRATION',
+  [PORTALS.SUPERVISOR]: 'SUPERVISOR WORKSPACE',
+  [PORTALS.STOCKKEEPER]: 'STOCK WORKSPACE',
+  [PORTALS.FINANCE]: 'FINANCE WORKSPACE',
+  [PORTALS.HOD]: 'DEPARTMENT WORKSPACE',
+  [PORTALS.PETTY_CASH]: 'PETTY CASH WORKSPACE'
+};
+
 export function roleNavigationGroupsForUser(user) {
   const assignedRoles = new Set(rolesForUser(user).map((role) =>
     role === 'requestor' ? 'supervisor' : role
@@ -213,6 +253,44 @@ export function roleNavigationGroupsForUser(user) {
     if (financeLinks.length) groups.push({
       section: 'FINANCE WORKSPACE', role: 'finance', portal: PORTALS.FINANCE, links: financeLinks
     });
+  }
+
+  if (canAccessPage(user, 'Users')
+      && !groups.some((group) => group.links.some((link) => link.name === 'Users'))) {
+    groups.push({
+      section: 'ADMINISTRATION',
+      role: 'user-management',
+      portal: PORTALS.ADMIN,
+      links: [{ name: 'Users', icon: Users, portal: PORTALS.ADMIN }]
+    });
+  }
+
+  // Permissions added to a role (or granted directly, including through custom
+  // roles) unlock portal pages even when the built-in role's own navigation
+  // does not list them. Show those permission-backed links without duplicating
+  // anything already in the built-in role navigation.
+  const shownPages = new Set(groups.flatMap((group) => group.links.map((link) => link.name)));
+  for (const portal of permissionDerivedPortalsForUser(user)) {
+    const section = PERMISSION_PORTAL_SECTIONS[portal] || 'WORKSPACE';
+    const visibleLinks = (PORTAL_DISTINCTIVE_PAGES[portal] || [])
+      .filter((name) => !NAVIGATION_HIDDEN_PAGES.has(name)
+        && name !== PROFILE_PAGE && !shownPages.has(name)
+        && canAccessPage(user, name))
+      .map((name) => ({
+        name,
+        icon: NAVIGATION_PAGE_ICONS[name] || LayoutDashboard,
+        portal
+      }));
+    if (!visibleLinks.length) continue;
+    const existingGroup = groups.find((group) =>
+      group.portal === portal && group.section === section
+    );
+    if (existingGroup) {
+      existingGroup.links.push(...visibleLinks);
+    } else {
+      groups.push({ section, role: 'permission-derived', portal, links: visibleLinks });
+    }
+    visibleLinks.forEach((link) => shownPages.add(link.name));
   }
 
   return groups;

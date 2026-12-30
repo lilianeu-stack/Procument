@@ -62,7 +62,7 @@ test('every Finance decision requires a comment and presents the requested actio
 });
 
 test('Finance acceptance uses Accept wording without changing internal status values', () => {
-  assert.equal(statusLabel('Finance Approved'), 'Finance Accepted');
+  assert.equal(statusLabel('Finance Approved'), 'Accepted');
   assert.match(workspace, /detail\.financeDecision === 'Approved' \? 'Accepted'/);
   assert.match(workspace, /Finance accepted this request/);
   assert.doesNotMatch(workspace, /Finance approved this request/);

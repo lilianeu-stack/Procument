@@ -3,7 +3,9 @@ import { CheckCircle2, FileText, RefreshCw, Send } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import PublicPrintToolbar from '../ui/PublicPrintToolbar.jsx';
 import { currency, dateTimeLabel } from '../../utils/format.js';
-import { toDateTimeInputValue, toUtcDateTimeInputValue } from '../../utils/dates.js';
+import {
+  calendarDaysUntilDateTimeInput, toDateTimeInputValue, toUtcDateTimeInputValue
+} from '../../utils/dates.js';
 import { api } from '../../services/api.js';
 
 const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '', supplierName: '' };
@@ -11,6 +13,12 @@ const blankForm = { notes: '', prices: {}, company: '', deliveryDate: '', suppli
 // Earliest delivery the picker allows: now, in the configured display zone.
 function nowInputValue() {
   return toDateTimeInputValue(new Date());
+}
+
+function deliveryDurationLabel(days) {
+  if (days === null || days === undefined || days === '') return 'Not specified';
+  const count = Number(days);
+  return Number.isFinite(count) ? `${count} ${count === 1 ? 'day' : 'days'}` : 'Not specified';
 }
 
 export default function SupplierRfqPage({ token, shared = false }) {
@@ -78,6 +86,10 @@ export default function SupplierRfqPage({ token, shared = false }) {
         });
         activeToken = selected.supplierToken;
         setSupplierToken(activeToken);
+        if (selected.alreadySubmitted) {
+          await load(activeToken);
+          return;
+        }
       }
       const result = await api(`/supplier/rfq/${encodeURIComponent(activeToken)}/quotation`, {
         method: 'POST',
@@ -99,7 +111,12 @@ export default function SupplierRfqPage({ token, shared = false }) {
     const price = Number(form.prices[item.requisitionItemId]) || 0;
     return sum + (Number(item.quantity) || 0) * price;
   }, 0);
+  const deliveryDuration = calendarDaysUntilDateTimeInput(form.deliveryDate);
   const responded = Boolean(rfq?.quotation);
+  // Only suppliers opening a shared link who are not yet in the system enter
+  // their supplier and company names. Suppliers already in the system already
+  // have those details recorded, so they see them as text instead of inputs.
+  const needsSupplierIdentity = shared && !supplierToken;
 
   return <div className="min-h-screen bg-canvas">
     <header className="no-print border-b bg-white">
@@ -117,6 +134,13 @@ export default function SupplierRfqPage({ token, shared = false }) {
         <p className="mt-2 text-xs">If this invitation should be active, contact Procurement and request a replacement link.</p>
       </section>}
       {!loading && notice && <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-black"><CheckCircle2 size={16} />{notice}</div>}
+      {!loading && responded && <div role="status" className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-black shadow-sm">
+        <CheckCircle2 size={20} className="mt-0.5 shrink-0" />
+        <div>
+          <h2 className="font-extrabold">Already submitted{rfq?.quotation?.submittedAt ? ` · ${dateTimeLabel(rfq.quotation.submittedAt)}` : ''}</h2>
+          <p className="mt-1 text-xs leading-5">This quotation has already been submitted and is read-only. You cannot enter another supplier name, company name, price, or comment. Only one response is accepted for each RFQ.</p>
+        </div>
+      </div>}
 
       {!loading && rfq && <form onSubmit={submit} className="space-y-5">
         <PublicPrintToolbar
@@ -129,22 +153,27 @@ export default function SupplierRfqPage({ token, shared = false }) {
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-start gap-4">
             <div className="rounded-lg bg-slate-50 px-4 py-3 text-left text-xs">
-              {shared && !supplierToken ? <label className="block min-w-64 text-xs font-bold">
-                Supplier name
-                <input required maxLength={180} value={form.supplierName}
-                  onChange={(event) => setForm({ ...form, supplierName: event.target.value })}
-                  className="field mt-1" placeholder="Enter your supplier name" />
-              </label> : <>
+              {!responded && needsSupplierIdentity ? <>
+                <label className="block min-w-64 text-xs font-bold">
+                  Supplier name
+                  <input required maxLength={180} value={form.supplierName}
+                    onChange={(event) => setForm({ ...form, supplierName: event.target.value })}
+                    className="field mt-1" placeholder="Enter your supplier name" />
+                </label>
+                <label className="block min-w-64 text-xs font-bold">
+                  Company name
+                  <input maxLength={180} value={form.company}
+                    onChange={(event) => setForm({ ...form, company: event.target.value })}
+                    className="field mt-1" placeholder="Enter your company name" />
+                </label>
+              </> : <>
                 <div className="text-sm font-bold text-black">
-                  Invited supplier: {rfq.supplier?.name || form.supplierName}
+                  Supplier name: {rfq.supplier?.name || form.supplierName || '—'}
+                </div>
+                <div className="mt-2 text-xs text-black">
+                  Company name: {rfq.supplier?.company || form.company || '—'}
                 </div>
               </>}
-              <label className="block min-w-64 text-xs font-bold">
-                Company name
-                <input maxLength={180} value={form.company}
-                  onChange={(event) => setForm({ ...form, company: event.target.value })}
-                  className="field mt-1" placeholder="Enter your company name" />
-              </label>
               <div className="mt-3 font-bold text-black">RFQ date</div>
               <div className="mt-1 text-black">{dateTimeLabel(rfq.createdAt)}</div>
               <div className="mt-2 font-bold text-black">Submission deadline</div>
@@ -212,7 +241,8 @@ export default function SupplierRfqPage({ token, shared = false }) {
             <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50 p-4">
               <strong className="text-xs font-extrabold uppercase tracking-wide text-black">Your quotation terms</strong>
               {rfq.quotation.company && <p className="mt-2 text-xs text-black">Company: {rfq.quotation.company}</p>}
-              <p className="mt-2 text-xs text-black">Delivery date and time: {rfq.quotation.deliveryDate ? dateTimeLabel(rfq.quotation.deliveryDate) : `${rfq.quotation.deliveryDays} days`}</p>
+              <p className="mt-2 text-xs text-black">Delivery date and time: {rfq.quotation.deliveryDate ? dateTimeLabel(rfq.quotation.deliveryDate) : deliveryDurationLabel(rfq.quotation.deliveryDays)}</p>
+              <p className="mt-2 text-xs text-black">Delivery duration: {deliveryDurationLabel(rfq.quotation.deliveryDays ?? deliveryDuration)}</p>
               {rfq.quotation.notes && <>
                 <strong className="mt-3 block text-xs font-extrabold uppercase tracking-wide text-black">Supplier remarks</strong>
                 <p className="mt-2 whitespace-pre-wrap text-xs leading-6 text-black">{rfq.quotation.notes}</p>
@@ -226,6 +256,11 @@ export default function SupplierRfqPage({ token, shared = false }) {
                   className="field mt-1" />
               </label>
             </div>
+            <p role="status" className="mt-2 text-xs text-black">
+              {deliveryDuration === null
+                ? 'Choose a delivery date and time to calculate the duration.'
+                : <>Delivery duration: <strong>{deliveryDuration} {deliveryDuration === 1 ? 'day' : 'days'}</strong></>}
+            </p>
             <label className="mt-4 block text-xs font-bold">Supplier remarks<textarea rows="3" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="field mt-1 h-auto py-2" placeholder="Add any comment that should reach Procurement…" /></label>
             <p className="mt-3 text-xs text-black">Your response, item prices, and comments are visible to Procurement only. Other invited suppliers cannot see them.</p>
             <div className="mt-5 flex flex-wrap items-center justify-end gap-3">

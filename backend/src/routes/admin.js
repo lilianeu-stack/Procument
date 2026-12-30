@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
 import pool from '../config/db.js';
 import { writeAudit } from '../lib/events.js';
+import { collectDepartmentDeletionPlan, deleteDepartmentDeletionPlan } from '../lib/delete-linked-rows.js';
 import { allowPermission, allowRoles } from '../middleware/auth.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { ASSIGNABLE_ROLES, USER_ROLES } from '../utils/roles.js';
@@ -575,22 +576,6 @@ async function departmentDependencies(connection, departmentId) {
   };
 }
 
-function departmentDependencyMessage(usage) {
-  const labels = {
-    children: 'subdepartment(s)',
-    users: 'user(s)',
-    requisitions: 'requisition(s)',
-    storeRequests: 'store request(s)',
-    items: 'inventory item(s)',
-    inventoryMovements: 'stock movement(s)',
-    messages: 'message(s)'
-  };
-  const linked = Object.entries(labels)
-    .filter(([key]) => Number(usage[key]) > 0)
-    .map(([key, label]) => `${Number(usage[key])} ${label}`);
-  return `This department is referenced by ${linked.join(', ')}. Reassign all of them to another department before deleting; none of them will be deleted.`;
-}
-
 async function activeAdminCount(connection) {
   const [[result]] = await connection.execute(
     `SELECT COUNT(DISTINCT u.id) AS total FROM users u
@@ -885,6 +870,40 @@ router.get('/departments', async (_req, res, next) => {
         (SELECT COUNT(*) FROM departments child WHERE child.parent_id = d.id) AS childCount,
         COUNT(u.id) AS userCount,
         COALESCE(SUM(u.active = TRUE), 0) AS activeUserCount,
+        (SELECT GROUP_CONCAT(DISTINCT supervisor.name ORDER BY supervisor.name SEPARATOR ', ')
+           FROM users supervisor
+          WHERE supervisor.department_id = d.id AND supervisor.active = TRUE
+            AND (supervisor.role = 'supervisor' OR EXISTS (
+              SELECT 1 FROM user_roles supervisorAssignment
+              JOIN roles supervisorRole ON supervisorRole.id = supervisorAssignment.role_id
+              WHERE supervisorAssignment.user_id = supervisor.id AND supervisorRole.slug = 'supervisor'
+            ))) AS supervisorNames,
+        (SELECT GROUP_CONCAT(DISTINCT supervisor.name ORDER BY supervisor.name SEPARATOR ', ')
+           FROM users supervisor
+          WHERE supervisor.department_id = d.parent_id AND d.parent_id IS NOT NULL
+            AND supervisor.active = TRUE
+            AND (supervisor.role = 'supervisor' OR EXISTS (
+              SELECT 1 FROM user_roles supervisorAssignment
+              JOIN roles supervisorRole ON supervisorRole.id = supervisorAssignment.role_id
+              WHERE supervisorAssignment.user_id = supervisor.id AND supervisorRole.slug = 'supervisor'
+            ))) AS parentSupervisorNames,
+        (SELECT GROUP_CONCAT(DISTINCT approver.name ORDER BY approver.name SEPARATOR ', ')
+           FROM users approver
+          WHERE approver.department_id = d.id AND approver.active = TRUE
+            AND (approver.role = 'approver' OR EXISTS (
+              SELECT 1 FROM user_roles approverAssignment
+              JOIN roles approverRole ON approverRole.id = approverAssignment.role_id
+              WHERE approverAssignment.user_id = approver.id AND approverRole.slug = 'approver'
+            ))) AS approverNames,
+        (SELECT GROUP_CONCAT(DISTINCT approver.name ORDER BY approver.name SEPARATOR ', ')
+           FROM users approver
+          WHERE approver.department_id = d.parent_id AND d.parent_id IS NOT NULL
+            AND approver.active = TRUE
+            AND (approver.role = 'approver' OR EXISTS (
+              SELECT 1 FROM user_roles approverAssignment
+              JOIN roles approverRole ON approverRole.id = approverAssignment.role_id
+              WHERE approverAssignment.user_id = approver.id AND approverRole.slug = 'approver'
+            ))) AS parentApproverNames,
         (SELECT COUNT(*) FROM requisitions r WHERE r.department_id = d.id) AS requisitionCount,
         (SELECT COUNT(*) FROM store_requests s WHERE s.department_id = d.id) AS storeRequestCount,
         (SELECT COUNT(*) FROM items i WHERE i.department_id = d.id) AS itemCount,
@@ -943,13 +962,16 @@ router.post('/departments', async (req, res, next) => {
     return badRequest(res, 'Invalid parent department.');
   }
   try {
-    const [existing] = await pool.execute('SELECT id FROM departments WHERE name = ? LIMIT 1', [name]);
-    if (existing.length) return badRequest(res, 'A department with that name already exists.');
     if (parentId) {
       const [[parent]] = await pool.execute('SELECT id, parent_id AS parentId FROM departments WHERE id = ? LIMIT 1', [parentId]);
       if (!parent) return badRequest(res, 'The parent department does not exist.');
       if (parent.parentId !== null) return badRequest(res, 'Subdepartments can only be created inside a top-level department.');
     }
+    const [existing] = await pool.execute(
+      'SELECT id FROM departments WHERE name = ? AND parent_id <=> ? LIMIT 1',
+      [name, parentId]
+    );
+    if (existing.length) return badRequest(res, 'A department with that name already exists in this department.');
     const [result] = await pool.execute(
       'INSERT INTO departments (name, description, parent_id) VALUES (?, ?, ?)', [name, description, parentId]
     );
@@ -985,10 +1007,14 @@ router.patch('/departments/:id', async (req, res, next) => {
       return res.status(404).json({ message: 'Department not found.' });
     }
     const nextName = name === undefined ? existing[0].name : name;
-    const [duplicate] = await connection.execute('SELECT id FROM departments WHERE name = ? AND id <> ? LIMIT 1', [nextName, id]);
+    const nextParentId = parentId === undefined ? existing[0].parentId : parentId;
+    const [duplicate] = await connection.execute(
+      'SELECT id FROM departments WHERE name = ? AND parent_id <=> ? AND id <> ? LIMIT 1',
+      [nextName, nextParentId, id]
+    );
     if (duplicate.length) {
       await connection.rollback();
-      return badRequest(res, 'A department with that name already exists.');
+      return badRequest(res, 'A department with that name already exists in this department.');
     }
     if (parentId !== undefined && parentId !== existing[0].parentId) {
       if (parentId === id) {
@@ -1014,7 +1040,6 @@ router.patch('/departments/:id', async (req, res, next) => {
         }
       }
     }
-    const nextParentId = parentId === undefined ? existing[0].parentId : parentId;
     await connection.execute('UPDATE departments SET name = ?, description = ?, parent_id = ? WHERE id = ?', [
       nextName, description === undefined ? existing[0].description : description, nextParentId, id
     ]);
@@ -1032,8 +1057,6 @@ router.patch('/departments/:id', async (req, res, next) => {
 router.delete('/departments/:id', async (req, res, next) => {
   const id = parseId(req.params.id);
   if (!id) return badRequest(res, 'Invalid department identifier.');
-  const reassignTo = req.body.reassignTo === undefined || req.body.reassignTo === null || req.body.reassignTo === ''
-    ? null : parseId(req.body.reassignTo);
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -1047,40 +1070,34 @@ router.delete('/departments/:id', async (req, res, next) => {
       await connection.rollback();
       return badRequest(res, 'Move or delete the subdepartments before deleting this department.');
     }
-    const assigned = Object.entries(usage)
-      .filter(([key]) => key !== 'children')
-      .reduce((total, [, count]) => total + count, 0);
-    if (assigned > 0) {
-      if (!reassignTo || reassignTo === id) {
-        await connection.rollback();
-        return badRequest(res, departmentDependencyMessage(usage));
-      }
-      if (!(await departmentExists(connection, reassignTo))) {
-        await connection.rollback();
-        return badRequest(res, 'The reassignment department does not exist.');
-      }
-      // Reassigning an active Supervisor into a Department that already has one
-      // would break the one-active-Supervisor rule, so block with an actionable reason.
-      const [[supervisors]] = await connection.execute(
-        `SELECT
-          (SELECT COUNT(*) FROM users WHERE department_id = ? AND role = 'supervisor' AND active = TRUE) AS sourceActive,
-          (SELECT COUNT(*) FROM users WHERE department_id = ? AND role = 'supervisor' AND active = TRUE) AS destinationActive`,
-        [id, reassignTo]
-      );
-      if (Number(supervisors.sourceActive) > 0 && Number(supervisors.destinationActive) > 0) {
-        await connection.rollback();
-        return badRequest(res, 'The destination department already has an active Supervisor. Reassign or deactivate that Supervisor before deleting this department.');
-      }
-      for (const table of ['users', 'requisitions', 'store_requests', 'items', 'inventory_movements', 'messages']) {
-        await connection.execute(`UPDATE ${table} SET department_id = ? WHERE department_id = ?`, [reassignTo, id]);
-      }
+    const plan = await collectDepartmentDeletionPlan(connection, id);
+    if (!plan) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Department not found.' });
     }
-    await connection.execute('DELETE FROM departments WHERE id = ?', [id]);
+    const linkedUsers = Array.from(plan.nodes.values())
+      .filter((node) => node.tableName === 'users')
+      .map((node) => node.row);
+    if (linkedUsers.some((user) => Number(user.id) === Number(req.user.id))) {
+      await connection.rollback();
+      return badRequest(res, 'You cannot delete a department that contains your account.');
+    }
+    let linkedActiveAdmins = 0;
+    for (const user of linkedUsers) {
+      if (user.active && await userHasRole(connection, Number(user.id), 'admin')) linkedActiveAdmins += 1;
+    }
+    const activeAdmins = await activeAdminCount(connection);
+    if (linkedActiveAdmins > 0 && linkedActiveAdmins >= activeAdmins) {
+      await connection.rollback();
+      return badRequest(res, 'The last active administrator cannot be deleted with this department.');
+    }
+
+    await deleteDepartmentDeletionPlan(connection, plan);
     await writeAudit(connection, req.user.id, 'department_deleted', 'department', String(id), {
-      name: existing[0].name, reassignedTo: assigned ? reassignTo : null, dependencies: usage
+      name: existing[0].name, dependencies: usage, deletedRecordCounts: plan.counts
     });
     await connection.commit();
-    return res.json({ deleted: true, reassigned: assigned > 0 ? reassignTo : null, dependencies: usage });
+    return res.json({ deleted: true, deletedRecordCounts: plan.counts });
   } catch (error) {
     await connection.rollback();
     return next(error);
@@ -1470,12 +1487,14 @@ async function validateBulkUsers(rows, connection) {
     const role = text(source.role ?? source.Role, 40).toLowerCase();
     const departmentName = text(source.department ?? source.Department, 100);
     const phone = text(source.phone ?? source['Phone Number'] ?? source['phone number'] ?? source.phoneNumber, 50);
-    const department = departments.find((item) => item.name.toLowerCase() === departmentName.toLowerCase());
+    const matchingDepartments = departments.filter((item) => item.name.toLowerCase() === departmentName.toLowerCase());
+    const department = matchingDepartments.length === 1 ? matchingDepartments[0] : null;
     const errors = [];
     if (!name) errors.push('Missing name');
     if (!EMAIL_PATTERN.test(email)) errors.push('Invalid email');
     if (!NEW_USER_ROLES.has(role)) errors.push('Invalid or unavailable role');
-    if (departmentName && !department) errors.push('Invalid department');
+    if (departmentName && matchingDepartments.length === 0) errors.push('Invalid department');
+    if (matchingDepartments.length > 1) errors.push('Department name is ambiguous; use the user form to select its department.');
     if (DEPARTMENT_ASSIGNED_ROLES.includes(role) && !department) {
       errors.push('This role must be assigned to a Department or subdepartment');
     }

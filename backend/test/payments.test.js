@@ -12,6 +12,11 @@ const PASSWORD = 'QaPaymentsTest!2026';
 let server;
 let baseUrl;
 let departmentId;
+let departmentName;
+let emptyDepartmentId;
+let emptyDepartmentName;
+let subdepartmentId;
+let subdepartmentName;
 const requisitionIds = [];
 const userIds = [];
 const paymentRequestIds = [];
@@ -90,6 +95,22 @@ before(async () => {
     [`QA Payments ${Date.now()}`, 'Payment workflow test']
   );
   departmentId = Number(department.insertId);
+  const [[createdDepartment]] = await pool.execute('SELECT name FROM departments WHERE id = ?', [departmentId]);
+  departmentName = createdDepartment.name;
+  const [subdepartment] = await pool.execute(
+    'INSERT INTO departments (name, description, parent_id) VALUES (?, ?, ?)',
+    [`QA Payments Subdepartment ${Date.now()}`, 'Subdepartment excluded from Finance chart', departmentId]
+  );
+  subdepartmentId = Number(subdepartment.insertId);
+  const [[createdSubdepartment]] = await pool.execute('SELECT name FROM departments WHERE id = ?', [subdepartmentId]);
+  subdepartmentName = createdSubdepartment.name;
+  const [emptyDepartment] = await pool.execute(
+    'INSERT INTO departments (name, description) VALUES (?, ?)',
+    [`QA Empty Payments ${Date.now()}`, 'Department with no Finance requests']
+  );
+  emptyDepartmentId = Number(emptyDepartment.insertId);
+  const [[createdEmptyDepartment]] = await pool.execute('SELECT name FROM departments WHERE id = ?', [emptyDepartmentId]);
+  emptyDepartmentName = createdEmptyDepartment.name;
   const port = await freePort();
   server = app.listen(port, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
@@ -157,7 +178,9 @@ after(async () => {
     await pool.execute(`DELETE FROM notifications WHERE user_id IN (${marks})`, userIds);
     await pool.execute(`DELETE FROM users WHERE id IN (${marks})`, userIds);
   }
+  if (subdepartmentId) await pool.execute('DELETE FROM departments WHERE id = ?', [subdepartmentId]);
   if (departmentId) await pool.execute('DELETE FROM departments WHERE id = ?', [departmentId]);
+  if (emptyDepartmentId) await pool.execute('DELETE FROM departments WHERE id = ?', [emptyDepartmentId]);
   await pool.end();
 });
 
@@ -234,6 +257,19 @@ test('HOD, Finance and assigned Petty Cash officers complete an auditable partia
   const financeSummary = await request('/payments/finance/summary', { user: finance });
   assert.equal(financeSummary.status, 200, JSON.stringify(financeSummary.data));
   assert.ok(Number.isInteger(financeSummary.data.stats.total));
+  assert.ok(financeSummary.data.requestsByDepartment.some((entry) =>
+    entry.department === departmentName && entry.total >= 1
+  ));
+  assert.ok(financeSummary.data.requestsByDepartment.some((entry) =>
+    entry.department === emptyDepartmentName && entry.total === 0
+  ));
+  assert.ok(!financeSummary.data.requestsByDepartment.some((entry) =>
+    entry.department === subdepartmentName
+  ));
+  assert.ok(financeSummary.data.requestsByDepartment.every((entry) =>
+    !['administration', 'it', 'procurement', 'procurement committee', 'stores']
+      .includes(entry.department.trim().toLowerCase())
+  ));
   const forbidden = await request(`/payments/finance/requests/${paymentRequestId}`, { user: pettyCash });
   assert.equal(forbidden.status, 403);
 
@@ -986,6 +1022,14 @@ test('in-hand Petty Cash payments stay pending until the recipient approves from
   assert.equal(detail.data.instruction.confirmations[0].status, 'Approved');
   assert.equal(detail.data.instruction.confirmations[0].decisionComment, 'I received the cash from Jane.');
   assert.equal(detail.data.instruction.confirmations[0].handoverDetails, 'Handed to Jane at the main office reception');
+  const pettyCashSummary = await request('/payments/petty-cash/summary', { user: pettyCash });
+  assert.equal(pettyCashSummary.status, 200, JSON.stringify(pettyCashSummary.data));
+  assert.equal(pettyCashSummary.data.stats.total, 1);
+  assert.equal(pettyCashSummary.data.stats.pending, 0);
+  assert.equal(pettyCashSummary.data.stats.completed, 1);
+  assert.ok(pettyCashSummary.data.paymentComparisonByDepartment.some((entry) =>
+    entry.department === departmentName && entry.financePayments === 1 && entry.emergencyPayments === 0
+  ));
 });
 
 test('Finance bank-transfer completion closes the requisition and awarded RFQ', async () => {

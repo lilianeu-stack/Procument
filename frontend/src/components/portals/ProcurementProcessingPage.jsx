@@ -65,7 +65,9 @@ export default function ProcurementProcessingPage({
     setCreateOpen(false);
     setLinkError('');
     let link = result?.emailDelivery?.responseLink || '';
-    if (!link && result?.id) {
+    if (!link && result?.emailDelivery?.publicLinkUnavailable) {
+      setLinkError('The RFQ was created, but the public supplier link is unavailable. Retry failed invitations after the response tunnel reconnects.');
+    } else if (!link && result?.id) {
       try {
         const shared = await actions.createRfqSharedLink(result.id);
         link = shared.responseLink || '';
@@ -99,17 +101,17 @@ export default function ProcurementProcessingPage({
   }
 
   return <div className="space-y-5">
-    <div className="no-print flex flex-wrap items-center justify-between gap-3">
+    <div className="no-print flex flex-wrap items-center gap-3">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-[10px] font-extrabold uppercase tracking-[.14em] text-black">Procurement workflow</span>
         {!responseLink && existingRfq && <button type="button" onClick={() => generateSharedLink(existingRfq)}
           disabled={linkBusy} className={secondaryButtonClass()}>
           {linkBusy ? 'Generating link…' : 'Get shared RFQ link'}
         </button>}
-        {request && <button type="button" onClick={() => setCreateOpen(true)} className={primaryButtonClass()}>
-          <Plus size={14} />Create RFQ
-        </button>}
       </div>
+      {request && <button type="button" onClick={() => setCreateOpen(true)} className={`${primaryButtonClass()} ml-auto`}>
+        <Plus size={14} />Create RFQ
+      </button>}
     </div>
 
     {notice && <div className="no-print rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-black">{notice}</div>}

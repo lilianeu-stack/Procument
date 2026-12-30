@@ -1735,11 +1735,15 @@ function linksIn(message) {
   return [...normalizedMessage(message).matchAll(/https?:\/\/[^\s"<>']+/g)]
     .map((match) => match[0])
     .map((link) => link.replace(/[),.;]+$/, ''))
-    .filter((link) => /\/supplier\/rfq\/shared\//i.test(link));
+    .filter((link) => /\/supplier\/rfq\/(?:shared\/|v1\.)/i.test(link));
 }
 
 function sharedTokenFrom(link) {
   return /\/supplier\/rfq\/shared\/([^/?#\s"']+)/i.exec(link)?.[1] || '';
+}
+
+function supplierTokenFrom(link) {
+  return /\/supplier\/rfq\/([^/?#\s"']+)/i.exec(link)?.[1] || '';
 }
 
 function tokenFrom(link) {
@@ -1945,24 +1949,29 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
     assert.equal(deliveryResponse.data.deliveries.length, 3);
     assert.equal(deliveryResponse.data.summary['Accepted by Email Provider'], 3);
     assert.equal(deliveryResponse.data.summary.Delivered, 0, 'SMTP acceptance must never be reported as Delivered');
-    const sharedTokens = [];
+    const privateTokens = [];
     relay.messages.forEach((message, index) => {
       const supplier = [supplierA, supplierB, supplierC][index];
       const links = linksIn(message);
       // Multipart HTML + plain text legitimately repeat the same URL.
-      assert.equal(new Set(links).size, 1, 'each email must contain only one distinct shared RFQ link');
-      sharedTokens.push(sharedTokenFrom(links[0]));
-      assert.ok(sharedTokens[index], 'RFQ link must contain a token');
+      assert.equal(new Set(links).size, 1, 'each email must contain only one distinct named RFQ link');
+      privateTokens.push(supplierTokenFrom(links[0]));
+      assert.ok(privateTokens[index], 'RFQ link must contain a supplier token');
       assert.doesNotMatch(normalizedMessage(message), new RegExp(rfq.data.reference));
       assert.match(normalizedMessage(message), /HHR\/[^\s)]+/);
       assert.match(normalizedMessage(message), /Request for Quotation/);
       assert.match(normalizedMessage(message), /Quotation deadline:/);
       assert.match(normalizedMessage(message), /View RFQ & Submit Quotation/);
+      assert.doesNotMatch(normalizedMessage(message), /rfq-sender-signature|Content-ID: <rfq-sender-signature>/i);
       const others = [supplierA, supplierB, supplierC].filter((entry) => entry.id !== supplier.id);
       for (const other of others) assert.ok(!normalizedMessage(message).includes(other.email));
     });
-    assert.equal(new Set(sharedTokens).size, 1, 'all invited Suppliers must receive the same RFQ link');
-    const sharedToken = sharedTokens[0];
+    assert.equal(new Set(privateTokens).size, 3, 'each registered supplier must receive their own named RFQ link');
+    const sharedLink = await request(`/rfqs/${rfq.data.id}/shared-link`, {
+      method: 'POST', user: users.procurement
+    });
+    assert.equal(sharedLink.response.status, 200, sharedLink.data.message);
+    const sharedToken = sharedTokenFrom(sharedLink.data.responseLink);
 
     const tokens = [];
     for (let index = 0; index < 3; index += 1) {
@@ -1974,6 +1983,7 @@ test('supplier RFQ email delivery, secure links, statuses and retry use the real
       const selected = await selection.json();
       assert.equal(selection.status, 200, selected.message);
       tokens.push(selected.supplierToken);
+      assert.equal(tokens[index], privateTokens[index]);
 
       const opened = await fetch(`${baseUrl}/supplier/rfq/${encodeURIComponent(tokens[index])}`);
       assert.equal(opened.status, 200);

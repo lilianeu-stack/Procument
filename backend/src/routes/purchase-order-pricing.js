@@ -9,6 +9,7 @@ import { getSettings } from '../services/settings.js';
 import { emailConfigStatus, normalizeEmail, validEmail } from '../utils/email-config.js';
 import { businessDate } from '../utils/dates.js';
 import { roundMoney } from '../utils/money.js';
+import { formatPoReference } from '../utils/po-reference.js';
 import { REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference } from '../utils/requisition-display.js';
 import { eligibleStockkeepers } from '../services/stockkeeper-scope.js';
 import {
@@ -541,7 +542,7 @@ export async function sendApprovedPurchaseOrderToSupplier(purchaseOrderId, actor
   }
 
   const pdf = await renderRecordPdf(record);
-  const filename = `${String(record.reference || `PO-${purchaseOrderId}`).replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
+  const filename = `${String(record.reference || formatPoReference('PO', new Date(), purchaseOrderId)).replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
   const email = buildPurchaseOrderEmail({
     supplierName: record.row.supplier,
     recipientEmail: supplierEmail,

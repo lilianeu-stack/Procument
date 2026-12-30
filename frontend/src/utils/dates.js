@@ -145,6 +145,15 @@ export function toUtcDateTimeInputValue(value) {
   }
 }
 
+export function calendarDaysUntilDateTimeInput(value, today = new Date()) {
+  const utcValue = toUtcDateTimeInputValue(value);
+  if (!utcValue || Number.isNaN(today.getTime())) return null;
+  const todayStart = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const targetStart = Date.parse(`${utcValue.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(targetStart)) return null;
+  return Math.max(1, Math.round((targetStart - todayStart) / 86_400_000));
+}
+
 // The native date control renders the browser locale, which can disagree with
 // the configured business format. Filter fields use a formatted text value and
 // a hidden native picker, so this helper keeps both presentations in sync.

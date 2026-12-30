@@ -18,7 +18,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
   useEffect(() => {
     let active = true;
     setLoadingUsers(true);
-    loadApprovers()
+    loadApprovers(order.id)
       .then((response) => {
         if (!active) return;
         const list = response.users || response.approvers || [];
@@ -27,7 +27,7 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
       .catch((exception) => { if (active) setError(exception.message || 'Could not load eligible approvers.'); })
       .finally(() => { if (active) setLoadingUsers(false); });
     return () => { active = false; };
-  }, [loadApprovers]);
+  }, [loadApprovers, order.id]);
 
   const recipient = useMemo(
     () => users.find((user) => String(user.id) === String(recipientId)) || null,
@@ -103,17 +103,21 @@ export default function SendForApprovalModal({ order, loadApprovers, onSend, onC
                 onChange={(event) => { setRecipientId(event.target.value); setError(''); }}>
                 <option value="">Choose the Head of Department…</option>
                 {users.map((user) => <option key={user.id} value={user.id}>
-                  {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · ${user.department}` : ''}
+                  {user.name} · {user.roleLabel || roleLabel(user.role)}{user.department ? ` · Head of: ${user.department}` : ''}
                 </option>)}
               </select>
             </label>
+            {!users.length && <p className="mt-2 text-xs text-black">
+              No active Approvers are assigned to this purchase order’s department.
+            </p>}
 
             {recipient && <div className="mt-3 rounded-lg border border-brand bg-white p-4 text-xs">
               <div className="flex items-center gap-2 font-bold text-black"><ShieldCheck size={14} />Authorized Purchase Order reviewer</div>
-              <dl className="mt-3 grid gap-2 sm:grid-cols-3">
+              <dl className="mt-3 grid gap-2 sm:grid-cols-2">
                 <div><dt className="text-[10px] text-black">Full name</dt><dd className="font-bold">{recipient.name}</dd></div>
                 <div><dt className="text-[10px] text-black">Role</dt><dd className="font-bold">{recipient.roleLabel || roleLabel(recipient.role)}</dd></div>
-                <div><dt className="text-[10px] text-black">Registered email</dt><dd className="font-bold break-all">{recipient.email}</dd></div>
+                <div className="sm:col-span-2"><dt className="text-[10px] text-black">Department(s) headed</dt><dd className="font-bold">{recipient.department || 'No department assigned'}</dd></div>
+                <div className="sm:col-span-2"><dt className="text-[10px] text-black">Registered email</dt><dd className="font-bold break-all">{recipient.email}</dd></div>
               </dl>
             </div>}
           </>}

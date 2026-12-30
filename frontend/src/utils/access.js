@@ -391,6 +391,38 @@ const PAGE_PERMISSIONS = {
   Dashboard: [['read', 'Inventory']]
 };
 
+// Every staff portal owns a page list. A user can open a page when that page
+// belongs to one of the user's portals AND their effective permissions satisfy
+// PAGE_PERMISSIONS. Pages owned by exactly one portal are the signal used to
+// derive portals for custom roles and direct permission grants: shared pages
+// (Messages, Notifications, Document Archive, Profile, Stock Management) never
+// grant a portal on their own, so reading a message or notification cannot leak
+// another portal.
+const PORTAL_PAGE_LISTS = {
+  [PORTALS.ADMIN]: new Set([...PROCUREMENT_PAGES, ...ADMIN_WORKSPACE_PAGES, STOCK_MANAGEMENT_PAGE]),
+  [PORTALS.SUPERVISOR]: new Set(SUPERVISOR_PAGES),
+  [PORTALS.STOCKKEEPER]: new Set(STOCKKEEPER_PAGES),
+  [PORTALS.FINANCE]: new Set([...FINANCE_PAGES, PROCUREMENT_COMMITTEE_PAGE]),
+  [PORTALS.HOD]: new Set(HOD_PAGES),
+  [PORTALS.PETTY_CASH]: new Set(PETTY_CASH_PAGES)
+};
+
+export const PORTAL_DISTINCTIVE_PAGES = Object.fromEntries(
+  Object.entries(PORTAL_PAGE_LISTS).map(([portal, pages]) => [
+    portal,
+    [...pages].filter((page) => Object.entries(PORTAL_PAGE_LISTS).every(([other, otherPages]) =>
+      other === portal || !otherPages.has(page)
+    ))
+  ])
+);
+
+// Roles with a fixed shell. Any other role slug in `user.roles` is a custom
+// role whose workspace is derived from the permissions assigned to that role.
+const BUILT_IN_ROLES = new Set([
+  'admin', 'procurement', 'committee', 'auditor', 'supervisor', 'requestor',
+  'storekeeper', 'finance', 'approver', 'petty_cash'
+]);
+
 export const ROLE_DASHBOARD_PAGES = [
   'Overview',
   'Supervisor Dashboard',
@@ -430,9 +462,66 @@ export function hasPaymentApprovalPermission(user) {
   );
 }
 
+function portalsForPermissions(permissions) {
+  if (!Array.isArray(permissions) || !permissions.length) return [];
+  const grants = { permissions };
+  return Object.entries(PORTAL_DISTINCTIVE_PAGES)
+    .filter(([, pages]) => pages.some((page) =>
+      hasPagePermission(grants, PAGE_PERMISSIONS[page] || [])
+    ))
+    .map(([portal]) => portal);
+}
+
+function permissionKeysForPortal(portal) {
+  return new Set((PORTAL_DISTINCTIVE_PAGES[portal] || []).flatMap((page) =>
+    (PAGE_PERMISSIONS[page] || []).map(([action, subject]) => `${action}:${subject}`)
+  ));
+}
+
+// Custom roles have no hardcoded sidebar or portal. Their permissions, and any
+// permission an administrator added on top of a built-in role's defaults,
+// decide which additional portal workspaces they open. A permission that is
+// already used by one of the user's built-in portals (such as Read Inventory)
+// stays inside those portals rather than leaking another portal's pages.
+export function permissionDerivedPortalsForUser(user) {
+  if (!user || typeof user !== 'object') return [];
+  const basePortals = rolesForUser(user).map(portalForRole).filter(Boolean);
+  const baseKeys = new Set(basePortals.flatMap((portal) => [...permissionKeysForPortal(portal)]));
+  const customRoles = rolesForUser(user).filter((role) => !BUILT_IN_ROLES.has(role));
+  const permissionBySlug = new Map((user.permissions || []).map((permission) =>
+    [permission.actionSlug, permission]
+  ));
+  const grantSets = [];
+  for (const role of customRoles) {
+    const roleGrants = user.rolePermissions?.[role];
+    grantSets.push(Array.isArray(roleGrants)
+      ? roleGrants
+      : [...permissionBySlug.values()]);
+  }
+  grantSets.push((user.permissions || []).filter((permission) => permission.addedByAdmin));
+  const directSlugs = new Set(user.directPermissionSlugs || []);
+  if (directSlugs.size) {
+    grantSets.push((user.permissions || []).filter((permission) =>
+      directSlugs.has(permission.actionSlug)
+      && !['manage_users', 'approve_payments'].includes(permission.actionSlug)
+    ));
+  }
+  const portals = [];
+  for (const grants of grantSets) {
+    for (const portal of portalsForPermissions(grants)) {
+      const addsNewPermission = [...permissionKeysForPortal(portal)]
+        .some((key) => !baseKeys.has(key));
+      if (addsNewPermission) portals.push(portal);
+    }
+  }
+  return [...new Set(portals)];
+}
+
 export function portalsForUser(user) {
   const portals = rolesForUser(user).map(portalForRole).filter(Boolean);
   if (hasPaymentApprovalPermission(user)) portals.push(PORTALS.FINANCE);
+  if (canAccessPermission(user, 'manage', 'Users')) portals.push(PORTALS.ADMIN);
+  portals.push(...permissionDerivedPortalsForUser(user));
   return [...new Set(portals)];
 }
 
@@ -518,38 +607,30 @@ export function canAccessPage(roleOrUser, page) {
     if (SUPPLIER_PRICING_PAGE_NAMES.has(target)
       || target === 'Response' || target === 'Review' || target === 'Quote'
       || target === 'Approval') return false;
-    // A page belongs to the workspace of the roles assigned to this user. The
-    // effective permissions then decide whether the page's feature is usable.
-    // The explicit Payment approval permission also grants Committee users the
-    // Finance dashboard and payment-request queue.
-    const roleGranted = assignedRoles.some((assignedRole) => {
-      const portal = portalForRole(assignedRole);
-      if (assignedRole === 'admin') {
-        return !ADMIN_HIDDEN_PAGES.has(target)
-          && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target)
-            || target === STOCK_MANAGEMENT_PAGE);
-      }
-      if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
-      if (assignedRole === 'committee') {
-        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', INTERNAL_MEETINGS_PAGE, STOCK_MANAGEMENT_PAGE, 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
-        const paymentApprovalPages = hasPaymentApprovalPermission(user)
-          && ['Finance Dashboard', 'Payment Requests'].includes(target);
-        return committeePages.includes(target) || paymentApprovalPages;
-      }
-      if (assignedRole === 'auditor') return ADMIN_WORKSPACE_PAGES.has(target);
-      if (portal === PORTALS.SUPERVISOR) return SUPERVISOR_PAGES.includes(target);
-      if (portal === PORTALS.REQUESTER) return REQUESTER_PAGES.includes(target);
-      if (portal === PORTALS.STOCKKEEPER) return STOCKKEEPER_PAGES.includes(target);
-      if (portal === PORTALS.FINANCE) {
-        return FINANCE_PAGES.includes(target) || target === PROCUREMENT_COMMITTEE_PAGE;
-      }
-      if (portal === PORTALS.HOD) return HOD_PAGES.includes(target);
-      if (portal === PORTALS.PETTY_CASH) return PETTY_CASH_PAGES.includes(target);
-      return false;
+    if (target === 'Users') return canAccessPermission(user, 'manage', 'Users');
+    // Audit logs are an Auditor-only workspace page, even when an Administrator
+    // happens to hold the underlying read permission.
+    if (target === 'Audit logs') {
+      return assignedRoles.includes('auditor')
+        && hasPagePermission(user, PAGE_PERMISSIONS['Audit logs'] || []);
+    }
+    // Every page a user sees must be inside one of their portals AND backed by
+    // an effective permission assigned to the user through a role or directly.
+    // This makes newly assigned role permissions visible immediately and hides
+    // pages whose last supporting permission was removed.
+    const pageInAssignedPortal = portalsForUser(user).some((portal) => {
+      const portalPages = PORTAL_PAGE_LISTS[portal];
+      if (!portalPages || !portalPages.has(target)) return false;
+      if (portal === PORTALS.ADMIN && (
+        ADMIN_HIDDEN_PAGES.has(target)
+        || (OTHER_PORTAL_PAGES.has(target)
+          && !PROCUREMENT_PAGES.includes(target)
+          && target !== STOCK_MANAGEMENT_PAGE)
+      )) return false;
+      return true;
     });
-    if (!roleGranted) return false;
-    const permissionRequirements = PAGE_PERMISSIONS[target];
-    return !permissionRequirements || hasPagePermission(user, permissionRequirements);
+    if (!pageInAssignedPortal) return false;
+    return hasPagePermission(user, PAGE_PERMISSIONS[target] || []);
   }
   // The response form is public and token-gated; it has no staff role.
   if (role === PORTALS.RESPONSE) return RESPONSE_PAGES.includes(target);

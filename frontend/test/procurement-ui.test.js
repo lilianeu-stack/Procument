@@ -8,6 +8,48 @@ function source(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
 }
 
+test('HOD dashboard shows three requested totals and a Finance versus Procurement column chart', () => {
+  const workspace = source('../src/components/portals/PaymentWorkspace.jsx');
+  const hodCardsStart = workspace.indexOf("['Total Requests Received'", workspace.indexOf(': hod'));
+  const pettyCashCardsStart = workspace.indexOf("['Total Requests from Finance'", hodCardsStart);
+  const hodCards = workspace.slice(hodCardsStart, pettyCashCardsStart);
+  assert.match(hodCards, /Total Requests Received', stats\.total/);
+  assert.match(hodCards, /Total Requests Pending', stats\.pending/);
+  assert.match(hodCards, /Total Requests Accepted \(Completed\)/);
+  assert.equal((hodCards.match(/\['Total /g) || []).length, 3);
+  assert.match(workspace, /title="Requests sent by destination" columns=/);
+  assert.match(workspace, /Sent to Finance/);
+  assert.match(workspace, /Sent to Procurement/);
+});
+
+test('Finance dashboard includes a department request column chart', () => {
+  const workspace = source('../src/components/portals/PaymentWorkspace.jsx');
+  assert.match(workspace, /finance && <ColumnChart title="Requests made by departments"/);
+  assert.match(workspace, /summary\?\.requestsByDepartment \|\| \[\]/);
+  assert.match(workspace, /label: request\.department/);
+  assert.match(workspace, /value: Number\(request\.total\) \|\| 0/);
+  assert.match(workspace, /Total Requests Received', stats\.total/);
+  assert.match(workspace, /Total Requests Pending', stats\.pending/);
+  assert.match(workspace, /Total Requests Accepted \(Completed\)', Number\(stats\.approved/);
+  assert.match(workspace, /finance \|\| hod \? 'xl:grid-cols-3'/);
+});
+
+test('Petty Cash dashboard shows three request totals and completed payments by department', () => {
+  const workspace = source('../src/components/portals/PaymentWorkspace.jsx');
+  const pettyCashCardsStart = workspace.indexOf("['Total Requests from Finance'");
+  const pettyCashCardsEnd = workspace.indexOf('];', pettyCashCardsStart);
+  const pettyCashCards = workspace.slice(pettyCashCardsStart, pettyCashCardsEnd);
+  assert.match(pettyCashCards, /Total Requests from Finance', stats\.total/);
+  assert.match(pettyCashCards, /Pending Requests', stats\.pending/);
+  assert.match(pettyCashCards, /Completed Requests', stats\.completed/);
+  assert.equal((pettyCashCards.match(/\['/g) || []).length, 3);
+  assert.match(workspace, /title="Completed payments by department"/);
+  assert.match(workspace, /summary\?\.paymentComparisonByDepartment \|\| \[\]/);
+  assert.match(workspace, /label: 'Finance payment'/);
+  assert.match(workspace, /label: 'Emergency payment'/);
+  assert.match(workspace, /\(finance \|\| hod\) && <div className="flex flex-wrap gap-2">/);
+});
+
 test('App imports the combined dashboard it renders for multi-role users', () => {
   const app = source('../src/App.jsx');
 
@@ -19,6 +61,7 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   const workflow = source('../src/components/portals/ProcurementProcessingPage.jsx');
   const rfqEmail = source('../../backend/src/services/rfq-email.js');
   assert.match(workflow, /Create RFQ/);
+  assert.match(workflow, /className=\{`\$\{primaryButtonClass\(\)\} ml-auto`\}/);
   assert.match(workflow, /<RFQForm/);
   assert.match(workflow, /department=\{request\.department \|\| ''\}/);
   assert.doesNotMatch(workflow, /<RfqsPage/);
@@ -31,6 +74,7 @@ test('procurement workflow keeps only the request summary and Create RFQ action'
   assert.match(workflow, /Shared RFQ supplier submission link/);
   assert.match(workflow, /Share this single link with all invited suppliers/);
   assert.match(workflow, /createRfqSharedLink/);
+  assert.match(workflow, /publicLinkUnavailable/);
   assert.match(workflow, /Copy link/);
   assert.match(workflow, /emailDelivery\?\.responseLink/);
   assert.match(rfqEmail, /summary\.responseLink = responseLink/);
@@ -372,6 +416,9 @@ test('Send to Committee previews recipient content and stores one decision per l
   assert.match(form, /Reason for recommendation/);
   assert.match(form, /Supplier response total/);
   assert.match(form, /name="committee-decision"/);
+  assert.match(form, /value === 'Accepted' \? 'border-emerald-300 bg-emerald-50 text-emerald-800'/);
+  assert.match(form, /'border-red-300 bg-red-50 text-red-700'/);
+  assert.match(form, /submittedDecision\?\.decision === 'Rejected'[\s\S]*text-red-700/);
   assert.match(form, /Reason for this decision/);
   assert.match(form, /Your submitted decision/);
   assert.match(form, /Submitted by/);
@@ -385,6 +432,11 @@ test('Send to Committee previews recipient content and stores one decision per l
 
 test('RFQ document contains the request and all supplier response details in one document', () => {
   const rfqs = source('../src/pages/RfqsPage.jsx');
+  const modal = source('../src/components/ui/Modal.jsx');
+  assert.match(rfqs, /RFQ details and supplier responses · \$\{detailRfq\.reference\}.*size="2xl"/);
+  assert.match(rfqs, /label="Supplier email" value=\{<span className="break-all">/);
+  assert.match(rfqs, /decision\.decision === 'Rejected'[\s\S]*text-red-700[\s\S]*decision\.decision === 'Accepted' \? 'text-emerald-700'/);
+  assert.match(modal, /'2xl': 'max-w-7xl'/);
   assert.match(rfqs, /<DocumentTitle subtitle=\{loadedResponseDetails\.rfq\.title\}>REQUEST FOR QUOTATION<\/DocumentTitle>/);
   assert.match(rfqs, /Supplier response · \{quote\.supplier\}/);
   assert.doesNotMatch(rfqs, /<DocumentTitle subtitle=\{detailRfq\.title\}>RFQ QUOTATION<\/DocumentTitle>/);
@@ -403,19 +455,30 @@ test('RFQ document contains the request and all supplier response details in one
 test('Committee RFQ workspace shows pending decisions and opens full quotation details', () => {
   const rfqs = source('../src/pages/RfqsPage.jsx');
   const committeeReviews = source('../../backend/src/routes/committee-review.js');
+  assert.match(rfqs, /import \{ dedupeCommitteeReviews \} from '\.\.\/utils\/committeeReviews\.js'/);
+  assert.match(rfqs, /const assignedReviews = dedupeCommitteeReviews\(reviews\)/);
   assert.match(rfqs, /const committeeOnly = assignedRoles\.includes\('committee'\)/);
   assert.match(rfqs, /committeeOnly && <div className="mb-6">[\s\S]*<CommitteeReviewsPanel/);
   assert.match(rfqs, /\{!committeeOnly && <>[\s\S]*<ReportToolbar/);
-  assert.match(rfqs, /reviews\.filter\(\(review\) => !review\.decisionSubmitted\)/);
+  assert.match(rfqs, /assignedReviews\.filter\(\(review\) => !review\.decisionSubmitted\)/);
   assert.match(rfqs, /onClick=\{\(\) => \{ setSelectedReviewId\(review\.id\); setError\(''\); \}\}/);
   assert.match(rfqs, /decisionSubmitted: true, responded: true/);
   assert.match(rfqs, /setSelectedReviewId\(null\)/);
   assert.match(rfqs, /title="Committee Quotations"/);
+  assert.match(rfqs, /const \[reviewFilter, setReviewFilter\] = useState\('all'\)/);
   assert.match(rfqs, /<select value=\{reviewFilter\} onChange=\{\(event\) => setReviewFilter\(event\.target\.value\)\}/);
   assert.match(rfqs, /aria-label="Filter committee quotations"/);
+  assert.match(rfqs, /<option value="accepted">Accepted by me \(\{acceptedReviews\.length\}\)<\/option>/);
+  assert.match(rfqs, /<option value="all">All assigned RFQs \(\{assignedReviews\.length\}\)<\/option>/);
+  assert.match(rfqs, /reviewFilter === 'accepted'[\s\S]*acceptedReviews\.filter\(matchesTitle\)/);
+  assert.match(rfqs, /decisionForReview\(review\) === 'Accepted' \? 'Accepted by you'/);
+  assert.match(rfqs, /decisionForReview\(review\) === 'Rejected'[\s\S]*border-red-200 bg-red-50 text-red-700/);
+  assert.match(rfqs, /decision === 'Accept'[\s\S]*border-emerald-300 bg-emerald-50 text-emerald-800/);
+  assert.match(rfqs, /decision === 'Deny'[\s\S]*border-red-300 bg-red-50 text-red-700/);
   assert.match(rfqs, /<option value="pending">Pending \(\{pendingReviews\.length\}\)<\/option>/);
   assert.match(rfqs, /<option value="submitted">Submitted \(\{submittedReviews\.length\}\)<\/option>/);
-  assert.match(rfqs, />Submitted<\/span>/);
+  assert.match(rfqs, /'Accepted by you'/);
+  assert.match(rfqs, /'Denied by you'/);
   assert.match(rfqs, /aria-label="Search committee reviews by title"/);
   assert.match(rfqs, /filteredPendingReviews = pendingReviews\.filter\(matchesTitle\)/);
   assert.match(rfqs, /filteredSubmittedReviews = submittedReviews\.filter\(matchesTitle\)/);
@@ -451,11 +514,28 @@ test('procurement overview groups every live metric into its business section', 
 
 test('Procurement dashboard hides the requested status cards only for Procurement users', () => {
   const overview = source('../src/pages/OverviewPage.jsx');
+  const cardsStart = overview.indexOf("if (procurementDashboard) {");
+  const cardsEnd = overview.indexOf('return <div className="space-y-7">', cardsStart);
+  const procurementCards = overview.slice(cardsStart, cardsEnd);
   for (const label of [
     'Rejected Requests', 'Under Review', 'Processing', 'Rejected', 'Draft RFQs', 'Awarded RFQs'
   ]) {
     assert.match(overview, new RegExp(`'${label}'`));
   }
+  for (const label of [
+    'Total Requests Received', 'Total RFQs Made', 'Total Purchase Orders', 'Total Suppliers', 'Total Users'
+  ]) assert.match(procurementCards, new RegExp(`label: '${label}'`));
+  assert.equal((procurementCards.match(/label: '/g) || []).length, 5);
+  assert.match(procurementCards, /value: received\.total/);
+  assert.match(procurementCards, /value: rfqs\.total/);
+  assert.match(procurementCards, /value: purchaseOrders\.total/);
+  assert.match(procurementCards, /value: suppliers\.total/);
+  assert.match(procurementCards, /value: dashboard\?\.users\?\.total/);
+  assert.doesNotMatch(procurementCards, /RFQs by status|RFQ status share/);
+  assert.match(procurementCards, /<RfqMonthlyChart stats=\{rfqs\} \/>/);
+  assert.match(overview, /RFQs made by month/);
+  assert.match(overview, /grid-cols-12/);
+  assert.match(overview, /grid min-w-\[48rem\] grid-cols-12/);
   assert.match(overview, /rolesForUser\(user\)\.includes\('procurement'\) && !rolesForUser\(user\)\.includes\('admin'\)/);
   assert.match(overview, /section\.metrics\.filter\(\(metric\) => !PROCUREMENT_HIDDEN_METRICS\.has\(metric\.label\)\)/);
 });
@@ -705,6 +785,8 @@ test('Requester register shows current status separately from supervisor routing
   assert.match(requests, /'Supervisor action'/);
   assert.match(requests, /\{statusLabel\(request\.status\)\}/);
   assert.match(requests, /label\.includes\('reject'\).*border-red-300 bg-red-50/s);
+  assert.match(requests, /label\.includes\('accept'\).*border-emerald-300 bg-emerald-50 text-black/s);
+  assert.match(requests, /statusLabel\(request\.status\)\.toLowerCase\(\)\.includes\('accept'\)[\s\S]*?rounded-full bg-success/);
   assert.match(requests, /label\.includes\('complet'\).*border-emerald-300 bg-emerald-50/s);
   assert.match(requests, /border-amber-300 bg-amber-50/);
   assert.match(requests, /requesterStatusClass\(request\.status\)/);
@@ -834,6 +916,9 @@ test('supplier page presents the public RFQ quotation form without internal pric
   assert.match(supplierPage, /supplierToken/);
   assert.match(supplierPage, /type="datetime-local" min=\{nowInputValue\(\)\}/);
   assert.match(supplierPage, /toUtcDateTimeInputValue\(form\.deliveryDate\)/);
+  assert.match(supplierPage, /calendarDaysUntilDateTimeInput\(form\.deliveryDate\)/);
+  assert.match(supplierPage, /Choose a delivery date and time to calculate the duration\./);
+  assert.match(supplierPage, /Delivery duration: \{deliveryDurationLabel\(rfq\.quotation\.deliveryDays \?\? deliveryDuration\)\}/);
   assert.doesNotMatch(supplierPage, /Quotation validity|validityDays/);
   assert.match(supplierPage, /Supplier remarks/);
   assert.match(supplierPage, /quotation/);
@@ -931,6 +1016,11 @@ test('procurement request details do not expose monetary values', () => {
   const occurrences = (label) => documentView.split(label).length - 1;
   assert.equal(occurrences('Back to Received Requests'), 0, 'page navigation is provided by breadcrumbs');
   assert.equal(occurrences('Continue Procurement Processing'), 1, 'only the header button should remain');
+});
+
+test('procurement request item table labels its item number as No', () => {
+  const documentView = source('../src/components/portals/ProcurementDocumentView.jsx');
+  assert.match(documentView, /\['No', 'Item', 'Description', 'Quantity', 'Unit', 'Remarks'\]/);
 });
 
 test('inventory forms and exports do not expose unit costs', () => {
@@ -1034,7 +1124,7 @@ test('Create RFQ includes the Procurement signature in the supplier email and fo
   const rfqs = source('../src/pages/RfqsPage.jsx');
   const supplierForm = source('../src/components/portals/SupplierRfqPage.jsx');
   assert.match(rfqs, /<SignatureUpload label="Procurement signature"/);
-  assert.match(rfqs, /Upload a Procurement signature to include with the supplier emails/);
+  assert.match(rfqs, /Upload a Procurement signature to include with the supplier quotation form/);
   assert.match(rfqs, /senderSignature,/);
   assert.match(supplierForm, /Procurement contact/);
   assert.match(supplierForm, /rfq\.senderSignature/);

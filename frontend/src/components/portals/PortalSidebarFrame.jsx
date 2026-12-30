@@ -1,7 +1,9 @@
 import { Archive, ChevronLeft, ChevronRight, LayoutDashboard } from 'lucide-react';
 import BrandLogo from '../ui/BrandLogo.jsx';
 import SidebarBadge from '../ui/SidebarBadge.jsx';
-import { DOCUMENT_ARCHIVE_PAGE, canAccessPage, rolesForUser, workspacePageGroupsForUser } from '../../utils/access.js';
+import {
+  DOCUMENT_ARCHIVE_PAGE, canAccessPage, PORTALS, rolesForUser, workspacePageGroupsForUser
+} from '../../utils/access.js';
 import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
 
 export default function PortalSidebarFrame({
@@ -18,7 +20,11 @@ export default function PortalSidebarFrame({
     section: group.section,
     links: group.pages
       .filter((name) => !existingPages.has(name))
-      .map((name) => ({ name, icon: LayoutDashboard }))
+      .map((name) => ({
+        name,
+        icon: LayoutDashboard,
+        ...(name === 'Users' ? { portal: PORTALS.ADMIN } : {})
+      }))
   })).filter((group) => group.links.length);
   const navigationGroups = userRoles.length > 1
     ? roleNavigationGroupsForUser(user)

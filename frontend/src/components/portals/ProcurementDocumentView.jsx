@@ -135,7 +135,7 @@ export default function ProcurementDocumentView({
         {items.length ? <TableScroll minWidth={700}>
           <table className="w-full border-collapse border border-brand text-left text-xs">
             <thead className="text-[10px] uppercase">
-              <tr>{['#', 'Item', 'Description', 'Quantity', 'Unit', 'Remarks'].map((heading) =>
+              <tr>{['No', 'Item', 'Description', 'Quantity', 'Unit', 'Remarks'].map((heading) =>
                 <th key={heading} className="border border-brand px-3 py-2 font-extrabold">{heading}</th>)}</tr>
             </thead>
             <tbody>

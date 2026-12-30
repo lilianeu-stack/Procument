@@ -54,6 +54,18 @@ test('the Approver sees the classification and only approves the automatic route
   assert.doesNotMatch(workspace, /destination: 'Procurement'|destination: 'Finance'/);
 });
 
+test('HOD request details hide routing and revision metadata and label the item number column', () => {
+  const workspace = source('../src/components/portals/PaymentWorkspace.jsx');
+  const detailFieldsStart = workspace.indexOf("...(detailKind === 'hod-requisition' ? [");
+  const detailFieldsEnd = workspace.indexOf('] : [])', detailFieldsStart);
+  assert.ok(detailFieldsStart >= 0);
+  assert.ok(detailFieldsEnd > detailFieldsStart);
+  const detailFields = workspace.slice(detailFieldsStart, detailFieldsEnd);
+  assert.match(detailFields, /Request Type/);
+  assert.doesNotMatch(detailFields, /Recommended destination|Revision|Last revised/);
+  assert.match(workspace, /\['No', 'Item', 'Description', 'Quantity', 'Unit'\]/);
+});
+
 test('the official request document prints the request type', () => {
   const document = source('../src/components/documents/MaterialRequestDocument.jsx');
   assert.match(document, /requestTypeLabel\(requisition\.requestType\)/);

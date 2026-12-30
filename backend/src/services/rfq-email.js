@@ -1,11 +1,12 @@
 import pool from '../config/db.js';
 import { log } from '../lib/logger.js';
 import { normalizeEmail, validEmail } from '../utils/email-config.js';
+import { createRfqToken, hashRfqToken } from '../utils/rfq-link.js';
 import { createRfqSharedToken, hashRfqSharedToken } from '../utils/rfq-shared-link.js';
 import {
   REQUISITION_DISPLAY_SQL, supplierRequisitionDisplayReference
 } from '../utils/requisition-display.js';
-import { buildRfqEmail, sendEmail, sharedSupplierRfqLink } from './email.js';
+import { buildRfqEmail, sendEmail, sharedSupplierRfqLink, supplierLink } from './email.js';
 
 const OPEN_RFQ_STATUSES = ['Sent', 'Evaluating'];
 
@@ -66,13 +67,28 @@ export async function createRfqSharedLink(rfqId) {
     throw error;
   }
   const token = createRfqSharedToken(rfq.id);
+  const responseLink = sharedSupplierRfqLink(token);
   await pool.execute(
     `INSERT INTO rfq_shared_link_tokens (token_hash, rfq_id, expires_at)
      VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), revoked_at = NULL`,
     [hashRfqSharedToken(token), rfq.id, rfq.dueDate]
   );
-  return { responseLink: sharedSupplierRfqLink(token) };
+  return { responseLink };
+}
+
+// A supplier already registered in the system receives their own signed link so
+// the form opens with their saved supplier and company names, instead of asking
+// them to identify themselves like a recipient of the public shared link.
+async function supplierRfqLink(rfqId, supplierId, dueDate) {
+  const token = createRfqToken(rfqId, supplierId);
+  await pool.execute(
+    `INSERT INTO rfq_link_tokens (token_hash, rfq_id, supplier_id, expires_at)
+     VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), revoked_at = NULL`,
+    [hashRfqToken(token), rfqId, supplierId, dueDate || null]
+  );
+  return supplierLink(token);
 }
 
 async function loadDeliveries({ rfqId, onlyFailed = false, deliveryIds = null }) {
@@ -108,8 +124,20 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
   const deliveries = await loadDeliveries({ rfqId, onlyFailed, deliveryIds });
   const summary = { total: deliveries.length, accepted: 0, failed: 0, skipped: 0, messages: [] };
   const canShare = deliveries.some((delivery) => OPEN_RFQ_STATUSES.includes(delivery.rfqStatus));
-  const { responseLink } = canShare ? await createRfqSharedLink(rfqId) : {};
-  summary.responseLink = responseLink || null;
+  let publicLinkError = null;
+  if (canShare) {
+    try {
+      const { responseLink } = await createRfqSharedLink(rfqId);
+      summary.responseLink = responseLink || null;
+    } catch (error) {
+      if (error.code !== 'PUBLIC_FRONTEND_UNAVAILABLE') throw error;
+      publicLinkError = error;
+      summary.responseLink = null;
+      summary.publicLinkUnavailable = true;
+    }
+  } else {
+    summary.responseLink = null;
+  }
   let items = [];
   if (deliveries.length && deliveries[0].requisitionId) {
     const [rows] = await pool.execute(
@@ -139,6 +167,29 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
       continue;
     }
 
+    if (publicLinkError) {
+      await pool.execute(
+        `UPDATE rfq_email_deliveries
+            SET status = 'Failed', error_details = ?, updated_at = UTC_TIMESTAMP()
+          WHERE id = ?`,
+        [JSON.stringify({
+          code: publicLinkError.code,
+          message: publicLinkError.message,
+          reason: 'public_frontend_unavailable'
+        }), delivery.id]
+      );
+      summary.failed += 1;
+      summary.messages.push({
+        supplierId: delivery.supplierId,
+        supplierName: delivery.supplierName,
+        recipientEmail: delivery.recipientEmail,
+        status: 'Failed',
+        reason: 'public_frontend_unavailable'
+      });
+      continue;
+    }
+
+    const deliveryLink = await supplierRfqLink(rfqId, delivery.supplierId, delivery.dueDate);
     const message = buildRfqEmail({
       supplierName: delivery.supplierName,
       requisitionDisplayReference: supplierRequisitionDisplayReference(delivery),
@@ -149,8 +200,7 @@ export async function sendRfqDeliveries({ rfqId, onlyFailed = false, deliveryIds
       instructions: delivery.instructions,
       terms: delivery.terms,
       senderName: delivery.senderName || '',
-      senderSignature: delivery.senderSignature || null,
-      responseLink
+      responseLink: deliveryLink
     });
     await pool.execute(
       "UPDATE rfq_email_deliveries SET status = 'Sending', error_details = NULL, updated_at = UTC_TIMESTAMP() WHERE id = ?",

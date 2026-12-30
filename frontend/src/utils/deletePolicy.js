@@ -7,7 +7,6 @@ const DEPARTMENT_DEPENDENCIES = [
   ['stockMovementCount', 'stock movement(s)'],
   ['messageCount', 'message(s)']
 ];
-const REASSIGNABLE_DEPENDENCIES = DEPARTMENT_DEPENDENCIES.filter(([key]) => key !== 'childCount');
 
 export function departmentDependencyCounts(department = {}) {
   return DEPARTMENT_DEPENDENCIES
@@ -15,21 +14,18 @@ export function departmentDependencyCounts(department = {}) {
     .filter((dependency) => dependency.count > 0);
 }
 
-export function requiresDepartmentReassignment(department) {
-  return REASSIGNABLE_DEPENDENCIES
-    .some(([key]) => Math.max(0, Number(department[key]) || 0) > 0);
-}
-
 export function departmentDependencyText(department) {
   const dependencies = departmentDependencyCounts(department);
-  if (!dependencies.length) return 'This department has no linked users or records.';
+  if (!dependencies.length) {
+    return 'The department, its directly linked records, assigned user accounts, and records tied to those users will be permanently deleted.';
+  }
   const childCount = Math.max(0, Number(department.childCount) || 0);
   const childrenText = childCount
     ? `This department contains ${childCount} subdepartment(s), which must be moved or deleted first.`
     : '';
   const records = dependencies.filter((dependency) => dependency.key !== 'childCount');
   const recordsText = records.length
-    ? `This department is referenced by ${records.map(({ count, label }) => `${count} ${label}`).join(', ')}. All of them will be reassigned; none will be deleted.`
+    ? `This department is referenced by ${records.map(({ count, label }) => `${count} ${label}`).join(', ')}. The department, directly linked records, assigned users, and records tied to those users will be permanently deleted, including records in other departments.`
     : '';
-  return [childrenText, recordsText].filter(Boolean).join(' ');
+  return [childrenText, recordsText || 'The department, its directly linked records, assigned user accounts, and records tied to those users will be permanently deleted.'].filter(Boolean).join(' ');
 }

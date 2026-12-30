@@ -13,7 +13,7 @@ import { countUnreadMessages } from '../services/message-service.js';
 import { countNotifications } from '../services/notification-service.js';
 import { withPortalIdentity } from '../utils/roles.js';
 import { loadAuthorization } from '../lib/authorization.js';
-import { hasApiPermission } from '../lib/route-permissions.js';
+import { hasApiPermission, permissionsForApiRequest } from '../lib/route-permissions.js';
 import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { RECEIVED_STATUS_GROUPS } from '../utils/requisition-status.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
@@ -498,11 +498,23 @@ router.use((req, res, next) => {
     req.path === '/goods-receipts/finance-packages'
     || /^\/goods-receipts\/finance-package\/\d+(?:\/document\/[A-Za-z0-9_-]+|\/uploaded\/\d+)?$/.test(req.path)
   );
+  const userManagementRoute = ['/admin/users', '/admin/rbac/users', '/admin/departments']
+    .some((prefix) => req.path === prefix || req.path.startsWith(`${prefix}/`));
+  if (userManagementRoute && req.permissionAuthorized) return next();
   // Auditor access is permission-driven across the Admin workspace. The
   // permission middleware has already authorized this request when set.
   if (roles.has('auditor') && req.permissionAuthorized) return next();
 
-  const allowed = req.path === '/auth/me'
+  // Permissions an administrator added to a role (or granted directly) open
+  // their matching API routes even when the account's primary role belongs to
+  // another portal. Baseline role permissions stay inside their own portal.
+  const addedPermissions = (req.user.permissions || []).filter((permission) =>
+    permission.addedByAdmin
+  );
+  const addedPermissionAuthorized = addedPermissions.length > 0
+    && hasApiPermission(addedPermissions, permissionsForApiRequest(req.method, req.path));
+  const allowed = addedPermissionAuthorized
+    || req.path === '/auth/me'
     || req.path === '/sidebar-counts'
     || req.path === '/profile' || req.path.startsWith('/profile/')
     || req.path === '/notifications' || req.path.startsWith('/notifications/')

@@ -64,6 +64,54 @@ function Stat({ label, value, note, onClick }) {
   </button>;
 }
 
+function ColumnChart({ title, columns }) {
+  const grouped = columns.some((column) => Array.isArray(column.values));
+  const valuesForColumn = (column) => column.values || [{
+    label: 'Total', value: column.value, color: column.color
+  }];
+  const maximum = Math.max(...columns.flatMap((column) =>
+    valuesForColumn(column).map((value) => Number(value.value) || 0)
+  ), 1);
+  const series = grouped
+    ? [...new Map(columns.flatMap((column) => valuesForColumn(column))
+      .map((value) => [value.label, value])).values()]
+    : [];
+
+  return <Panel title={title}>
+    {columns.length ? <div className="overflow-x-auto overflow-y-hidden">
+      {grouped && <div className="mb-4 flex flex-wrap justify-center gap-x-5 gap-y-2">
+        {series.map((item) => <span key={item.label} className="inline-flex items-center gap-2 text-xs font-bold">
+          <span className={`h-3 w-3 rounded-sm ${item.color}`} />{item.label}
+        </span>)}
+      </div>}
+      <div role="img" aria-label={columns.map((column) =>
+        `${column.label}: ${valuesForColumn(column).map((value) => `${value.label} ${value.value}`).join(', ')}`
+      ).join('; ')}
+        className="grid w-full gap-4 px-2"
+        style={{
+          gridTemplateColumns: `repeat(${columns.length}, minmax(5rem, 1fr))`,
+          minWidth: `${Math.max(columns.length * 96, 240)}px`
+        }}>
+        {columns.map((column) => <div key={column.label} className="flex min-w-0 flex-col items-center gap-2">
+          <span className="flex justify-center gap-3 text-sm font-extrabold tabular-nums">
+            {valuesForColumn(column).map((value) =>
+              <span key={value.label}>{value.value}</span>
+            )}
+          </span>
+          <div className="flex h-40 w-full items-end justify-center gap-1 border-b border-l border-subtle bg-[linear-gradient(to_top,transparent_24%,var(--pims-border-subtle)_25%,transparent_26%,transparent_49%,var(--pims-border-subtle)_50%,transparent_51%,transparent_74%,var(--pims-border-subtle)_75%,transparent_76%)]">
+            {valuesForColumn(column).map((value) => <div key={value.label}
+              className={`w-16 max-w-[42%] rounded-t-lg ${value.color}`}
+              style={{ height: `${value.value ? Math.max(8, (value.value / maximum) * 100) : 2}%` }} />
+            )}
+          </div>
+          <span className="max-w-28 break-words text-center text-xs font-bold">{column.label}</span>
+        </div>
+        )}
+      </div>
+    </div> : <p className="text-xs text-black">No requests to display yet.</p>}
+  </Panel>;
+}
+
 function Panel({ title, children, action }) {
   return <section className="overflow-hidden rounded-2xl border border-brand bg-white">
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle px-5 py-4">
@@ -495,23 +543,20 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     const hod = portal === 'hod';
     const cards = finance
       ? [
-        ['Waiting for review', stats.pending, 'Requests requiring a decision', 'Payment Requests'],
-        ['Accepted', stats.approved, 'Awaiting payment method or transfer', 'Payment Requests'],
-        ['With Petty Cash', stats.withPettyCash, 'Accepted, in progress or partial', 'Payment Requests'],
-        ['Completed', stats.completed, 'Payments with saved proof', 'Reports']
+        ['Total Requests Received', stats.total, 'Requests received for Finance review', 'Payment Requests'],
+        ['Total Requests Pending', stats.pending, 'Requests requiring a decision', 'Payment Requests'],
+        ['Total Requests Accepted (Completed)', Number(stats.approved || 0) + Number(stats.withPettyCash || 0) + Number(stats.completed || 0), 'Accepted requests, including completed', 'Payment Requests']
       ]
       : hod
         ? [
-          ['Pending review', stats.pending, 'Supervisor-routed requests awaiting your decision', 'Requests from Supervisors'],
-          ['Approved', stats.approved, 'Requests routed to Finance or Procurement', 'Requests from Supervisors'],
-          ['Rejected', stats.rejected, 'Requests rejected by your review', 'Requests from Supervisors'],
-          ['Payment requests', (extras.paymentRequests || []).length, 'Department payments and status', 'Payment Requests']
+          ['Total Requests Received', stats.total, 'Requests routed to your Department', 'Requests from Supervisors'],
+          ['Total Requests Pending', stats.pending, 'Requests awaiting your decision', 'Requests from Supervisors'],
+          ['Total Requests Accepted (Completed)', stats.acceptedCompleted, 'Accepted requests, including completed', 'Requests from Supervisors']
         ]
         : [
-          ['Awaiting acceptance', stats.pendingAcceptance, 'New Finance instructions', 'Instructions'],
-          ['Ready to pay', stats.readyToPay, 'Accepted instructions', 'Instructions'],
-          ['Partially paid', stats.partiallyPaid, 'Instructions with remaining balances', 'Instructions'],
-          ['Completed', stats.completed, 'Payments with saved proof', 'Payment Records']
+          ['Total Requests from Finance', stats.total, 'Payment requests received from Finance', 'Instructions'],
+          ['Pending Requests', stats.pending, 'Requests still awaiting payment completion', 'Instructions'],
+          ['Completed Requests', stats.completed, 'Payments completed', 'Payment Records']
         ];
     // Cards and quick actions only lead to pages the user's permissions open.
     const visibleCards = cards.filter(([, , , target]) => canAccessPage(user, target));
@@ -519,17 +564,33 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     // Cards only above: the welcome/hero block was removed. The quick-action
     // links stay, placed below the cards.
     return <div className="space-y-6">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className={`grid gap-4 sm:grid-cols-2 ${finance || hod ? 'xl:grid-cols-3' : 'xl:grid-cols-4'}`}>
         {visibleCards.map(([label, value, note, target]) => <Stat key={label} label={label} value={value} note={note} onClick={() => navigate(target)} />)}
       </div>
-      <div className="flex flex-wrap gap-2">
+      {hod && <ColumnChart title="Requests sent by destination" columns={[
+        { label: 'Sent to Finance', value: Number(stats.sentToFinance) || 0, color: 'bg-emerald-500' },
+        { label: 'Sent to Procurement', value: Number(stats.sentToProcurement) || 0, color: 'bg-sky-600' }
+      ]} />}
+      {finance && <ColumnChart title="Requests made by departments" columns={(summary?.requestsByDepartment || []).map((request) => ({
+        label: request.department,
+        value: Number(request.total) || 0,
+        color: 'bg-reference'
+      }))} />}
+      {!finance && !hod && <ColumnChart title="Completed payments by department" columns={(summary?.paymentComparisonByDepartment || []).map((payment) => ({
+        label: payment.department,
+        values: [
+          { label: 'Finance payment', value: Number(payment.financePayments) || 0, color: 'bg-emerald-500' },
+          { label: 'Emergency payment', value: Number(payment.emergencyPayments) || 0, color: 'bg-sky-600' }
+        ]
+      }))} />}
+      {(finance || hod) && <div className="flex flex-wrap gap-2">
         {canAccessPage(user, workQueuePage) && <button type="button" onClick={() => navigate(workQueuePage)} className={primaryButtonClass()}>
           Open work queue <ArrowRight size={14} />
         </button>}
         {canAccessPage(user, 'Messages') && <button type="button" onClick={() => navigate('Messages')} className={secondaryButtonClass()}>
           <MessageSquare size={14} /> Messages
         </button>}
-      </div>
+      </div>}
       {error && <ErrorState message={error} />}
     </div>;
   }
@@ -1098,12 +1159,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         { label: 'Received date', value: dateLabel(detail.forwardedAt || detail.receivedAt || detail.createdAt) },
         { label: 'Finance officer', value: detail.financeName },
         ...(detailKind === 'hod-requisition' ? [
-          { label: 'Request Type', value: requestTypeLabel(detail.requestType) },
-          { label: 'Recommended destination', value: hodDestination || 'No classification' },
-          { label: 'Revision', value: Number(detail.revision) || 0 },
-          { label: 'Last revised', value: detail.lastEditedAt
-            ? `${detail.lastEditedByName || 'Requester'} · ${dateTimeLabel(detail.lastEditedAt)}`
-            : '—' }
+          { label: 'Request Type', value: requestTypeLabel(detail.requestType) }
         ] : [])
       ]} />
     </section>
@@ -1136,7 +1192,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     {detail.items?.length > 0 && <section>
       <h3 className="mb-3 mt-2 text-xs font-extrabold uppercase tracking-wide">Requested items</h3>
       <TableScroll minWidth={600}><table className="w-full border-collapse border border-brand text-left text-xs">
-        <thead className="text-[10px] uppercase"><tr>{['#', 'Item', 'Description', 'Quantity', 'Unit'].map((head) => <th key={head} className="border border-brand px-3 py-2 font-extrabold">{head}</th>)}</tr></thead>
+        <thead className="text-[10px] uppercase"><tr>{['No', 'Item', 'Description', 'Quantity', 'Unit'].map((head) => <th key={head} className="border border-brand px-3 py-2 font-extrabold">{head}</th>)}</tr></thead>
         <tbody>{detail.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
           <td className="border border-brand px-3 py-2">{index + 1}</td>
           <td className="border border-brand px-3 py-2 font-semibold">{item.itemName}</td><td className="border border-brand px-3 py-2">{item.description || '—'}</td>

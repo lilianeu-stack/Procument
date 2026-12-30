@@ -2,53 +2,73 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pool, { DEPARTMENT_HIERARCHY, applySchemaMigrations, seedDepartmentHierarchy } from '../src/config/db.js';
 
-let obsoleteUserId;
+let customUserId;
+const customDepartmentIds = [];
 
 after(async () => {
-  if (obsoleteUserId) await pool.execute('DELETE FROM users WHERE id = ?', [obsoleteUserId]);
+  if (customUserId) await pool.execute('DELETE FROM users WHERE id = ?', [customUserId]);
+  for (const id of [...customDepartmentIds].reverse()) {
+    await pool.execute('DELETE FROM departments WHERE id = ?', [id]);
+  }
   await pool.end();
 });
 
-test('department seeder keeps only the approved hierarchy and preserves linked users', async () => {
+test('department seeder preserves custom departments, subdepartments and their users', async () => {
   await applySchemaMigrations();
 
   const stamp = Date.now();
-  const [obsolete] = await pool.execute(
+  const [parent] = await pool.execute(
     'INSERT INTO departments (name, description) VALUES (?, ?)',
-    [`QA Obsolete Department ${stamp}`, 'QA seed cleanup department']
+    [`QA Custom Department ${stamp}`, 'QA seed preservation department']
   );
+  customDepartmentIds.push(Number(parent.insertId));
+  const [subdepartment] = await pool.execute(
+    'INSERT INTO departments (name, description, parent_id) VALUES (?, ?, ?)',
+    [`QA Custom Subdepartment ${stamp}`, 'QA seed preservation subdepartment', parent.insertId]
+  );
+  customDepartmentIds.push(Number(subdepartment.insertId));
+  const [duplicateNameSubdepartment] = await pool.execute(
+    'INSERT INTO departments (name, description, parent_id) VALUES (?, ?, ?)',
+    ['Kitchen', 'QA same-name department preservation', parent.insertId]
+  );
+  customDepartmentIds.push(Number(duplicateNameSubdepartment.insertId));
   const [user] = await pool.execute(
     `INSERT INTO users (name, email, password_hash, role, department_id, active)
      VALUES (?, ?, ?, 'requestor', ?, TRUE)`,
     [
-      'QA Obsolete User',
-      `qa.obsolete.${stamp}@example.org`,
-      'qa-obsolete-password-hash',
-      Number(obsolete.insertId)
+      'QA Custom Department User',
+      `qa.custom.department.${stamp}@example.org`,
+      'qa-custom-department-password-hash',
+      Number(subdepartment.insertId)
     ]
   );
-  obsoleteUserId = Number(user.insertId);
+  customUserId = Number(user.insertId);
 
   await seedDepartmentHierarchy();
 
-  const [[movedUser]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [obsoleteUserId]);
-  const [[procurement]] = await pool.execute("SELECT id FROM departments WHERE name = 'Procurement' LIMIT 1");
-  assert.equal(Number(movedUser.department_id), Number(procurement.id), 'Linked users must be reassigned, not deleted.');
-
   const [rows] = await pool.execute('SELECT id, name, parent_id AS parentId FROM departments ORDER BY id');
-  const expectedNames = [
-    ...Object.keys(DEPARTMENT_HIERARCHY),
-    ...Object.values(DEPARTMENT_HIERARCHY).flat()
-  ].sort();
-  assert.deepEqual(rows.map((row) => row.name).sort(), expectedNames);
+  const customParent = rows.find((row) => row.name === `QA Custom Department ${stamp}`);
+  const customSubdepartment = rows.find((row) => row.name === `QA Custom Subdepartment ${stamp}`);
+  assert.ok(customParent, 'Custom top-level departments must not be pruned.');
+  assert.ok(customSubdepartment, 'Custom subdepartments must not be pruned.');
+  const customSameNameSubdepartment = rows.find((row) => row.name === 'Kitchen'
+    && Number(row.parentId) === Number(customParent.id));
+  assert.ok(customSameNameSubdepartment, 'A same-named subdepartment under another parent must be preserved.');
+  assert.equal(customParent.parentId, null);
+  assert.equal(Number(customSubdepartment.parentId), Number(customParent.id));
+  assert.equal(Number(customSameNameSubdepartment.parentId), Number(customParent.id));
 
-  const byName = new Map(rows.map((row) => [row.name, row]));
+  const [[preservedUser]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [customUserId]);
+  assert.equal(Number(preservedUser.department_id), Number(customSubdepartment.id), 'Users must stay assigned to their custom subdepartment.');
+
   for (const [departmentName, subdepartments] of Object.entries(DEPARTMENT_HIERARCHY)) {
-    const department = byName.get(departmentName);
+    const department = rows.find((row) => row.name === departmentName && row.parentId === null);
     assert.equal(department.parentId, null, `${departmentName} must be a top-level department.`);
     for (const subdepartmentName of subdepartments) {
+      const subdepartment = rows.find((row) => row.name === subdepartmentName
+        && Number(row.parentId) === Number(department.id));
       assert.equal(
-        Number(byName.get(subdepartmentName).parentId),
+        Number(subdepartment.parentId),
         Number(department.id),
         `${subdepartmentName} must belong to ${departmentName}.`
       );

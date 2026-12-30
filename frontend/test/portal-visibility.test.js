@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   canAccessPage, NAVIGATION_HIDDEN_PAGES, PROCUREMENT_PROCESSING_PAGE, workspacePageGroupsForUser
 } from '../src/utils/access.js';
+import { roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -30,6 +31,21 @@ test('internal pages never appear in a navigation menu even when the user may op
       assert.equal(pages.includes(hidden), false, `${hidden} must not be a menu entry`);
     }
   }
+  const procurement = {
+    id: 3, role: 'procurement', roles: ['procurement'],
+    permissions: [...adminGrants]
+  };
+  const combinedProcurement = { ...procurement, roles: ['admin', 'procurement'] };
+  for (const user of [procurement, combinedProcurement]) {
+    assert.equal(canAccessPage(user, PROCUREMENT_PROCESSING_PAGE), true);
+    const permissionDerivedPages = roleNavigationGroupsForUser(user)
+      .filter((group) => group.role === 'permission-derived')
+      .flatMap((group) => group.links.map(({ name }) => name));
+    for (const hidden of NAVIGATION_HIDDEN_PAGES) {
+      assert.equal(permissionDerivedPages.includes(hidden), false,
+        `${hidden} must not be added by permission-derived navigation`);
+    }
+  }
 });
 
 test('a single-role portal sidebar lists only the links its sidebar declares', () => {
@@ -51,6 +67,19 @@ test('every portal shell builds the combined multi-role menu from the same works
   ] };
   assert.ok(workspacePageGroupsForUser(user).length === 0);
   assert.doesNotMatch(adminSidebar, /\.concat\(canAccessPage\(user, 'Dashboard'\)/, 'the Dashboard entry comes from the workspace groups');
+});
+
+test('Manage Users navigation opens the Administrator shell without exposing other admin pages', () => {
+  const user = {
+    role: 'finance',
+    roles: ['finance'],
+    permissions: [{ action: 'manage', subject: 'Users' }]
+  };
+  const groups = roleNavigationGroupsForUser(user);
+  const userManagement = groups.find((group) => group.section === 'ADMINISTRATION');
+  assert.equal(userManagement?.portal, 'admin');
+  assert.deepEqual(userManagement?.links.map(({ name }) => name), ['Users']);
+  assert.equal(canAccessPage(user, 'Access Control'), false);
 });
 
 test('a Committee member opening RFQs never requests the supplier register', () => {

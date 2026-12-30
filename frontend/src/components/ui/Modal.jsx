@@ -4,7 +4,8 @@ const SIZES = {
   sm: 'max-w-lg',
   md: 'max-w-2xl',
   lg: 'max-w-4xl',
-  xl: 'max-w-6xl'
+  xl: 'max-w-6xl',
+  '2xl': 'max-w-7xl'
 };
 
 export default function Modal({ title, onClose, children, size = 'sm', dismissible = true }) {

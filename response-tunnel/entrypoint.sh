@@ -13,6 +13,7 @@ LOG=/tmp/cloudflared.log
 URL_FILE=/shared/public-url
 URL_TMP=/shared/public-url.tmp
 pid=''
+retry_delay=30
 
 clear_url() {
   rm -f "$URL_TMP"
@@ -48,7 +49,7 @@ stop_tunnel() {
 publish_url() {
   i=0
   while [ "$i" -lt 180 ]; do
-    url=$(tr ' \r\t' '\n\n\n' < "$LOG" | grep '^https://[A-Za-z0-9-]*\.trycloudflare\.com$' | head -n 1 || true)
+    url=$(grep -oE 'https://[A-Za-z0-9-]+\.trycloudflare\.com' "$LOG" | head -n 1 || true)
     if [ -n "$url" ]; then
       i=0
       while [ "$i" -lt 180 ]; do
@@ -77,11 +78,20 @@ trap 'clear_url; stop_tunnel; exit 0' TERM INT
 while :; do
   start_tunnel
   if ! publish_url; then
-    echo "cloudflared did not publish a resolvable public URL; retrying"
+    if grep -q 'status 429' "$LOG"; then
+      echo "Cloudflare rate-limited quick-tunnel provisioning; retrying in ${retry_delay}s"
+    else
+      echo "cloudflared did not publish a resolvable public URL; retrying in ${retry_delay}s"
+    fi
     stop_tunnel
-    sleep 3
+    sleep "$retry_delay"
+    if [ "$retry_delay" -lt 300 ]; then
+      retry_delay=$((retry_delay * 2))
+      if [ "$retry_delay" -gt 300 ]; then retry_delay=300; fi
+    fi
     continue
   fi
+  retry_delay=30
   dns_failures=0
   while kill -0 "$pid" 2>/dev/null; do
     if grep -q 'Tunnel not found' "$LOG"; then
@@ -107,5 +117,10 @@ while :; do
     echo "cloudflared exited; starting a new tunnel"
     pid=''
   fi
-  sleep 3
+  echo "Retrying tunnel provisioning in ${retry_delay}s"
+  sleep "$retry_delay"
+  if [ "$retry_delay" -lt 300 ]; then
+    retry_delay=$((retry_delay * 2))
+    if [ "$retry_delay" -gt 300 ]; then retry_delay=300; fi
+  fi
 done

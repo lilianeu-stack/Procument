@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   dateParts, datePresets, formatDate, formatDateTime, isIsoDate,
-  toDateInputValue, toDateTimeInputValue, toUtcDateTimeInputValue,
+  calendarDaysUntilDateTimeInput, toDateInputValue, toDateTimeInputValue, toUtcDateTimeInputValue,
   validateBusinessDate, validateDateOrder, validateDateRange
 } from '../src/utils/dates.js';
 import { dateQueryForFilter, reportForPage } from '../src/utils/reportFields.js';
@@ -35,6 +35,14 @@ test('datetime-local values keep hours and minutes through a timezone round trip
   assert.equal(formatDateTime(utc, { withZone: false }), '25/11/2026 10:30');
   assert.equal(toDateTimeInputValue(utc), local);
   assert.equal(toUtcDateTimeInputValue(''), '');
+});
+
+test('supplier delivery duration follows the selected date and matches calendar-day storage', () => {
+  const today = new Date('2026-11-25T09:00:00Z');
+  assert.equal(calendarDaysUntilDateTimeInput('2026-11-25T10:30', today), 1);
+  assert.equal(calendarDaysUntilDateTimeInput('2026-11-26T10:30', today), 1);
+  assert.equal(calendarDaysUntilDateTimeInput('2026-11-27T10:30', today), 2);
+  assert.equal(calendarDaysUntilDateTimeInput('', today), null);
 });
 
 test('date presets cover every required range and start weeks on Monday', () => {

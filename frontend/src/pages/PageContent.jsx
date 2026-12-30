@@ -73,7 +73,7 @@ export default function PageContent({
   const reportUser = useMemo(() => data.user
     ? { name: data.user.name, roleLabel: roleLabel(data.user.role), department: data.user.department }
     : null, [data.user]);
-  const toolbar = report && !documentId && !ownsToolbar
+  const toolbar = report && page !== 'Users' && !documentId && !ownsToolbar
     ? <ReportToolbar
         report={report}
         dateFilter={dateFilter}

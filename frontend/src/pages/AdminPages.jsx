@@ -11,7 +11,7 @@ import Modal from '../components/ui/Modal.jsx';
 import StatusBadge from '../components/ui/StatusBadge.jsx';
 import { dateLabel } from '../utils/format.js';
 import { csvRowsToUsers, parseCsv } from '../utils/csv.js';
-import { departmentDependencyText, requiresDepartmentReassignment } from '../utils/deletePolicy.js';
+import { departmentDependencyText } from '../utils/deletePolicy.js';
 import { limitPhoneInput, phoneInputProps } from '../utils/phone.js';
 import { userCan } from '../utils/ability.js';
 import { useNotifications } from '../notifications/NotificationProvider.jsx';
@@ -851,11 +851,11 @@ export function AccessControlPage({
   const isRoleForm = roleView === 'create' || roleView === 'edit';
   const roleUsers = currentRole ? usersWithRole(currentRole.slug) : [];
   const visibleRoleUsers = roleUsers.filter((person) =>
-    ` `.toLowerCase().includes(roleUserSearch.trim().toLowerCase())
+    `${person.name || ''} ${person.email || ''}`.toLowerCase().includes(roleUserSearch.trim().toLowerCase())
   );
   const pageTitle = roleView === 'create' ? 'Create Role'
     : roleView === 'edit' ? 'Edit Role'
-      : isRoleUsers ? `Users with the  role`
+      : isRoleUsers ? `Users with the ${currentRole?.name || ''} role`
         : isRoleDetails ? currentRole.name : 'Roles & Permissions';
   const pageDescription = roleView === 'create' ? 'Name the role and assign the permissions it grants.'
     : roleView === 'edit' ? 'Update the role name, description, and permissions.'
@@ -1076,7 +1076,6 @@ export function UsersPage({
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
-  const [reassignTo, setReassignTo] = useState('');
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [dialogBusy, setDialogBusy] = useState(false);
@@ -1136,6 +1135,9 @@ export function UsersPage({
     ? subdepartments.filter((department) => department.parentId === selectedDepartment)
     : [];
   const parentOfSelected = departments.find((department) => department.id === selectedDepartment);
+  const directlyAssignedUsers = isDepartmentView
+    ? users.filter((person) => Number(person.departmentId) === Number(selectedDepartment))
+    : [];
   const activeDepartment = isSubdepartmentView
     ? (departmentMeta || departments.find((department) => department.id === selectedSubdepartment))
     : isDepartmentView ? parentOfSelected : null;
@@ -1178,7 +1180,6 @@ export function UsersPage({
     setSelectedDepartmentForEdit(null);
     setSelectedDepartmentForDelete(null);
     setRequestedActive(null);
-    setReassignTo('');
   }
 
   // Confirmation dialogs use their own single-flight guard so a double click
@@ -1344,12 +1345,13 @@ export function UsersPage({
       </div>}
     >
       <div className="overflow-x-auto p-5">
-        <table className="w-full min-w-[820px] text-left text-xs">
+        <table className="w-full min-w-[960px] text-left text-xs">
           <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-black">
             <tr>
               <th className="px-4 py-3">Department</th>
               <th className="px-4 py-3">Subdepartments</th>
               <th className="px-4 py-3">Active users</th>
+              <th className="px-4 py-3">Supervisor</th>
               <th className="px-4 py-3">Description</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
@@ -1366,6 +1368,7 @@ export function UsersPage({
               <td className="px-4 py-3 font-extrabold text-black">All Users</td>
               <td className="px-4 py-3 text-black">All subdepartments</td>
               <td className="px-4 py-3 font-bold">{activeAccountCount}</td>
+              <td className="px-4 py-3">—</td>
               <td className="px-4 py-3 text-black">Accounts across every subdepartment</td>
               <td className="px-4 py-3 text-right"><button onClick={(event) => { event.stopPropagation(); openDepartment('all'); }} className="rounded-lg bg-brand px-3 py-1.5 font-bold text-black">Manage users</button></td>
             </tr>
@@ -1384,15 +1387,16 @@ export function UsersPage({
                 <td className="px-4 py-3"><div className="flex items-center gap-2"><Building2 size={14} className="text-black" /><span className="font-extrabold">{department.name}</span></div></td>
                 <td className="px-4 py-3 font-bold">{children.length}</td>
                 <td className="px-4 py-3 font-bold">{activeUsers}</td>
+                <td className="px-4 py-3">{department.supervisorNames || 'No active supervisor'}</td>
                 <td className="px-4 py-3 text-black">{department.description || 'No description provided.'}</td>
                 <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1">
                   <button onClick={(event) => { event.stopPropagation(); openDepartment(department.id); }} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">{children.length ? 'View subdepartments' : 'Manage users'}</button>
-                  <button disabled={busy || dialogBusy} onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForDelete(department); setReassignTo(''); setDialog('delete-department'); }} aria-label={`Delete ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold text-black disabled:opacity-50"><Trash2 size={14} /></button>
+                  <button disabled={busy || dialogBusy} onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForDelete(department); setDialog('delete-department'); }} aria-label={`Delete ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold text-black disabled:opacity-50"><Trash2 size={14} /></button>
                   <button onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForEdit(department); setDialog('department'); }} aria-label={`Edit ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold"><Pencil size={14} /></button>
                 </div></td>
               </tr>;
             })}
-            {!topLevelDepartments.length && <tr><td colSpan={5} className="px-4 py-8 text-center text-black">No departments have been created yet.</td></tr>}
+            {!topLevelDepartments.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-black">No departments have been created yet.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -1405,11 +1409,40 @@ export function UsersPage({
       </div>}
     >
       <div className="overflow-x-auto p-5">
-        <table className="w-full min-w-[720px] text-left text-xs">
+        {directlyAssignedUsers.length > 0 && <div className="mb-5 overflow-x-auto rounded-lg border border-subtle">
+          <div className="border-b border-subtle px-4 py-3 text-sm font-bold">Directly assigned users</div>
+          <table className="w-full min-w-[720px] text-left text-xs">
+            <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-black">
+              <tr>
+                <th className="px-4 py-3">Name</th>
+                <th className="px-4 py-3">Role</th>
+                <th className="px-4 py-3">Email</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {directlyAssignedUsers.map((person) => <tr key={person.id}>
+                <td className="px-4 py-3 font-semibold">{person.name}</td>
+                <td className="px-4 py-3">{roleNames(person) || 'No role'}</td>
+                <td className="px-4 py-3">{person.email}</td>
+                <td className="px-4 py-3"><StatusBadge value={person.active ? 'Active' : 'Inactive'} /></td>
+                <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1.5">
+                  <ViewButton onClick={() => viewDetails(person)} title="View account details" aria-label={`View ${person.name}`} />
+                  <button type="button" onClick={() => { setSelectedUser(person); setDialog('user'); }} title="Edit account" aria-label={`Edit ${person.name}`} className={iconActionClass}><Pencil size={15} /></button>
+                  <button type="button" disabled={busy || dialogBusy} onClick={() => { setSelectedUser(person); setDialog('delete-user'); }} title="Delete account" aria-label={`Delete ${person.name}`} className={iconActionClass}><Trash2 size={15} /></button>
+                </div></td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>}
+        <table className="w-full min-w-[900px] text-left text-xs">
           <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-black">
             <tr>
               <th className="px-4 py-3">Subdepartment</th>
               <th className="px-4 py-3">Active users</th>
+              <th className="px-4 py-3">Supervisor</th>
+              <th className="px-4 py-3">Approver</th>
               <th className="px-4 py-3">Description</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
@@ -1425,22 +1458,20 @@ export function UsersPage({
             >
               <td className="px-4 py-3"><div className="flex items-center gap-2"><Users size={14} className="text-black" /><span className="font-extrabold">{department.name}</span></div></td>
               <td className="px-4 py-3 font-bold">{department.activeUserCount ?? department.userCount ?? 0}</td>
+              <td className="px-4 py-3">{department.supervisorNames || (department.parentSupervisorNames
+                ? `${department.parentSupervisorNames} (${parentOfSelected?.name} supervisor)`
+                : 'No active supervisor')}</td>
+              <td className="px-4 py-3">{department.approverNames || (department.parentApproverNames
+                ? `${department.parentApproverNames} (inherited from ${parentOfSelected?.name})`
+                : 'No active approver')}</td>
               <td className="px-4 py-3 text-black">{department.description || 'No description provided.'}</td>
               <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1">
                 <button onClick={(event) => { event.stopPropagation(); openSubdepartment(department.id); }} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">Manage users</button>
-                <button disabled={busy || dialogBusy} onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForDelete(department); setReassignTo(''); setDialog('delete-department'); }} aria-label={`Delete ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold text-black disabled:opacity-50"><Trash2 size={14} /></button>
+                <button disabled={busy || dialogBusy} onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForDelete(department); setDialog('delete-department'); }} aria-label={`Delete ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold text-black disabled:opacity-50"><Trash2 size={14} /></button>
                 <button onClick={(event) => { event.stopPropagation(); setSelectedDepartmentForEdit(department); setDialog('department'); }} aria-label={`Edit ${department.name}`} className="rounded-lg border px-2.5 py-1.5 font-bold"><Pencil size={14} /></button>
               </div></td>
             </tr>)}
-            {Number(parentOfSelected?.userCount || 0) > 0 && <tr>
-              <td className="px-4 py-3 font-semibold">Directly assigned users</td>
-              <td className="px-4 py-3 font-bold">{parentOfSelected.activeUserCount || 0}</td>
-              <td className="px-4 py-3 text-black">Existing accounts assigned before subdepartments were added.</td>
-              <td className="px-4 py-3 text-right">
-                <button onClick={() => openSubdepartment(parentOfSelected.id)} className="rounded-lg border border-brand bg-white px-3 py-1.5 font-bold text-black">Review assignments</button>
-              </td>
-            </tr>}
-            {!currentSubdepartments.length && <tr><td colSpan={4} className="px-4 py-8 text-center text-black">No subdepartments yet. Add one to start adding users.</td></tr>}
+            {!currentSubdepartments.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-black">No subdepartments yet. Add one to start adding users.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -1503,11 +1534,11 @@ export function UsersPage({
                 title="Manage direct permissions" aria-label={`Manage direct permissions for ${person.name}`}
                 className={iconActionClass}><KeyRound size={15} /></button>}
               <button type="button" onClick={() => { setSelectedUser(person); setDialog('reset'); }} title="Reset password" aria-label="Reset password" className={iconActionClass}><KeyRound size={15} /></button>
+              <button type="button" disabled={busy || dialogBusy} onClick={() => { setSelectedUser(person); setDialog('delete-user'); }} title="Delete account" aria-label={`Delete ${person.name}`} className={iconActionClass}><Trash2 size={15} /></button>
               <div className="relative">
                 <button type="button" onClick={() => setMenuFor(menuFor === person.id ? null : person.id)} title="More actions" aria-label="More actions" className={iconActionClass}><MoreHorizontal size={15} /></button>
                 {menuFor === person.id && <div className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-strong bg-white p-1">
                   <button type="button" disabled={busy || dialogBusy} onClick={() => { setMenuFor(null); setSelectedUser(person); setRequestedActive(!person.active); setDialog('toggle-user'); }} className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs hover:bg-hover disabled:opacity-50"><Ban size={13} />{person.active ? 'Deactivate' : 'Activate'}</button>
-                  <button type="button" disabled={busy || dialogBusy} onClick={() => { setMenuFor(null); setSelectedUser(person); setDialog('delete-user'); }} className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-black hover:bg-hover disabled:opacity-50"><Trash2 size={13} />Delete account</button>
                 </div>}
               </div>
             </div></td>
@@ -1611,12 +1642,12 @@ export function UsersPage({
       confirmLabel="Confirm Delete"
       busy={dialogBusy}
       error={dialogError}
-      disabled={requiresDepartmentReassignment(selectedDepartmentForDelete) && !reassignTo}
+      disabled={Number(selectedDepartmentForDelete.childCount) > 0}
       onClose={() => closeDialog()}
       onConfirm={() => {
         const department = selectedDepartmentForDelete;
         return runConfirmed(
-          () => onDeleteDepartment(department.id, reassignTo ? Number(reassignTo) : null),
+          () => onDeleteDepartment(department.id),
           'Department deleted.',
           () => {
             if (selectedDepartment === department.id) resetView();
@@ -1624,13 +1655,7 @@ export function UsersPage({
         );
       }}
     >
-      {requiresDepartmentReassignment(selectedDepartmentForDelete) && <label className="block text-xs font-bold">Reassign users and historical records to a subdepartment
-        <select value={reassignTo} onChange={(event) => setReassignTo(event.target.value)} className="field" aria-label="Reassign department records to">
-          <option value="">Choose a subdepartment…</option>
-          {subdepartments.filter((department) => department.id !== selectedDepartmentForDelete.id).map((department) => <option key={department.id} value={department.id}>{departments.find((parent) => parent.id === department.parentId)?.name} → {department.name}</option>)}
-        </select>
-      </label>}
-      <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black"><AlertTriangle size={14} className="mt-0.5 shrink-0" /><span>{departmentDependencyText(selectedDepartmentForDelete)}{requiresDepartmentReassignment(selectedDepartmentForDelete) ? ' Choose a destination subdepartment to enable deletion.' : ''}</span></p>
+      <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-black"><AlertTriangle size={14} className="mt-0.5 shrink-0" /><span>{departmentDependencyText(selectedDepartmentForDelete)}</span></p>
     </ConfirmDialog>}
   </>;
 }

@@ -8,13 +8,19 @@ const requesterDashboard = read('../src/components/portals/RequesterDashboard.js
 const stockKeeperDashboard = read('../src/components/portals/StockKeeperDashboard.jsx');
 
 test('supervisor overview renders cards only', () => {
+  const supervisorCards = dashboard.slice(dashboard.indexOf('const cards = isSupervisor ? ['), dashboard.indexOf('] : ['));
+  assert.match(supervisorCards, /label: 'Total requests', value: stats\.total/);
+  assert.match(supervisorCards, /label: 'Pending requests', value: stats\.pending/);
+  assert.match(supervisorCards, /label: 'Accepted', value: stats\.approved/);
+  assert.equal((supervisorCards.match(/label:/g) || []).length, 3);
+
   const supervisorStart = dashboard.indexOf('if (isSupervisor) return');
   const requesterStart = dashboard.indexOf('return <div className="space-y-6">');
   assert.ok(supervisorStart > -1);
   assert.ok(requesterStart > supervisorStart);
 
   const supervisorBranch = dashboard.slice(supervisorStart, requesterStart);
-  assert.match(supervisorBranch, /<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">/);
+  assert.match(supervisorBranch, /<div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">/);
   assert.match(supervisorBranch, /visibleCards\.map\(\(card\) => <WorkspaceStatCard/);
   for (const removed of ['<Hero', 'Recent Department requests', 'Unread notifications', 'Need help?']) {
     assert.doesNotMatch(supervisorBranch, new RegExp(removed.replace(/[?*+()]/g, '\\$&')), `${removed} must not appear in the supervisor branch`);

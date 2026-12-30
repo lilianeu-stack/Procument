@@ -621,7 +621,27 @@ router.get('/finance/summary', allowRoles(...FINANCE_ROLES), async (req, res, ne
            OR (pr.is_emergency = 1 AND pr.finance_reviewer_id = ?)`,
       [req.user.id]
     );
-    return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
+    const [requestsByDepartment] = await pool.execute(
+      `SELECT d.name AS department, COUNT(r.id) AS total
+         FROM departments d
+         LEFT JOIN departments request_department
+           ON request_department.id = d.id OR request_department.parent_id = d.id
+         LEFT JOIN requisitions r
+           ON r.department_id = request_department.id AND r.finance_forwarded_at IS NOT NULL
+        WHERE LOWER(TRIM(d.name)) NOT IN (
+          'administration', 'it', 'procurement', 'procurement committee', 'stores'
+        )
+          AND d.parent_id IS NULL
+        GROUP BY d.id, d.name
+        ORDER BY d.name ASC`
+    );
+    return res.json({
+      stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])),
+      requestsByDepartment: requestsByDepartment.map((row) => ({
+        department: row.department,
+        total: Number(row.total) || 0
+      }))
+    });
   } catch (error) { return next(error); }
 });
 
@@ -1139,6 +1159,7 @@ router.get('/petty-cash/summary', allowRoles(...PETTY_CASH_ROLES), async (req, r
   try {
     const [[stats]] = await pool.execute(
       `SELECT COUNT(*) AS total,
+          COALESCE(SUM(i.status NOT IN ('Completed','Rejected','Cancelled')), 0) AS pending,
           COALESCE(SUM(i.status = 'Pending'), 0) AS pendingAcceptance,
           COALESCE(SUM(i.status IN ('Accepted','In Progress')), 0) AS readyToPay,
           COALESCE(SUM(i.status = 'Partially Paid'), 0) AS partiallyPaid,
@@ -1146,7 +1167,39 @@ router.get('/petty-cash/summary', allowRoles(...PETTY_CASH_ROLES), async (req, r
          FROM petty_cash_instructions i WHERE i.assigned_to = ?`,
       [req.user.id]
     );
-    return res.json({ stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])) });
+    const [paymentComparisonByDepartment] = await pool.execute(
+      `SELECT d.name AS department,
+          COALESCE(completed.financePayments, 0) AS financePayments,
+          COALESCE(completed.emergencyPayments, 0) AS emergencyPayments
+         FROM departments d
+         LEFT JOIN (
+           SELECT COALESCE(parent.id, requestDepartment.id) AS departmentId,
+               SUM(pr.is_emergency = 0) AS financePayments,
+               SUM(pr.is_emergency = 1) AS emergencyPayments
+             FROM petty_cash_instructions i
+             JOIN payment_requests pr ON pr.id = i.payment_request_id
+             LEFT JOIN users requester ON requester.id = pr.requester_id
+             JOIN departments requestDepartment
+               ON requestDepartment.id = COALESCE(i.department_id, pr.department_id, requester.department_id)
+             LEFT JOIN departments parent ON parent.id = requestDepartment.parent_id
+            WHERE i.assigned_to = ? AND i.status = 'Completed'
+            GROUP BY COALESCE(parent.id, requestDepartment.id)
+         ) completed ON completed.departmentId = d.id
+        WHERE d.parent_id IS NULL
+          AND LOWER(TRIM(d.name)) NOT IN (
+            'administration', 'it', 'procurement', 'procurement committee', 'stores'
+          )
+        ORDER BY d.name ASC`,
+      [req.user.id]
+    );
+    return res.json({
+      stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])),
+      paymentComparisonByDepartment: paymentComparisonByDepartment.map((row) => ({
+        department: row.department,
+        financePayments: Number(row.financePayments) || 0,
+        emergencyPayments: Number(row.emergencyPayments) || 0
+      }))
+    });
   } catch (error) { return next(error); }
 });
 

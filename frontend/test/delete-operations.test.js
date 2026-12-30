@@ -1,9 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import {
-  departmentDependencyCounts, departmentDependencyText, requiresDepartmentReassignment
-} from '../src/utils/deletePolicy.js';
+import { departmentDependencyCounts, departmentDependencyText } from '../src/utils/deletePolicy.js';
 
 const adminPages = readFileSync(new URL('../src/pages/AdminPages.jsx', import.meta.url), 'utf8');
 const modal = readFileSync(new URL('../src/components/ui/Modal.jsx', import.meta.url), 'utf8');
@@ -21,13 +19,11 @@ test('department dependency policy covers every related historical record', () =
     messageCount: 6
   };
   assert.equal(departmentDependencyCounts(department).length, 7);
-  assert.equal(requiresDepartmentReassignment(department), true);
   const text = departmentDependencyText(department);
   for (const fragment of ['7 subdepartment(s)', '2 user(s)', '1 requisition(s)', '3 store request(s)', '4 inventory item(s)', '5 stock movement(s)', '6 message(s)']) {
     assert.ok(text.includes(fragment), `${fragment} must be shown before deletion`);
   }
-  assert.equal(requiresDepartmentReassignment({ userCount: 0, messageCount: 0 }), false);
-  assert.equal(requiresDepartmentReassignment({ childCount: 1 }), false);
+  assert.match(text, /permanently deleted/i);
   assert.match(departmentDependencyText({ childCount: 1 }), /must be moved or deleted first/);
 });
 
@@ -52,20 +48,33 @@ test('deactivate and activate actions require confirmation', () => {
 });
 
 test('delete actions call the correct backend endpoints and refresh data', () => {
-  assert.ok(app.includes("request(`/admin/departments/${id}`, { reassignTo }, 'DELETE')"));
+  assert.ok(app.includes("request(`/admin/departments/${id}`, {}, 'DELETE')"));
   assert.ok(app.includes('loadData().then(() => result)'));
   assert.ok(app.includes("mutate(`/admin/users/${id}`, {}, 'DELETE')"));
   assert.ok(app.includes("mutate(`/admin/users/${id}/status`, { active }, 'PATCH')"));
   assert.ok(adminPages.includes('removeDepartmentUser(person.id, person.active)'));
   assert.ok(adminPages.includes('(wasActive ? 1 : 0)'));
+  assert.ok(adminPages.includes('onDeleteDepartment(department.id)'));
+  assert.ok(!adminPages.includes('Reassign users and historical records'));
 });
 
-test('backend department deletion reassigns all dependencies and blocks conflicts', () => {
-  assert.ok(adminRoutes.includes("['users', 'requisitions', 'store_requests', 'items', 'inventory_movements', 'messages']"));
-  assert.ok(adminRoutes.includes('subdepartment(s)'));
-  assert.ok(adminRoutes.includes('UPDATE ${table} SET department_id = ? WHERE department_id = ?'));
-  assert.ok(adminRoutes.includes('departmentDependencyMessage(usage)'));
-  assert.ok(adminRoutes.includes("role = 'supervisor' AND active = TRUE"));
+test('creating and updating a department refreshes the administrator directory', () => {
+  const createAction = app.match(/onCreateDepartment: async \(form\) => \{([\s\S]*?)\n    \},/);
+  const updateAction = app.match(/onUpdateDepartment: async \(id, form\) => \{([\s\S]*?)\n    \},/);
+  assert.ok(createAction);
+  assert.ok(updateAction);
+  assert.ok(createAction[1].includes('await loadData()'));
+  assert.ok(updateAction[1].includes('await loadData()'));
+});
+
+test('backend department deletion removes linked rows and guards administrator accounts', () => {
+  const deletionHelper = readFileSync(new URL('../../backend/src/lib/delete-linked-rows.js', import.meta.url), 'utf8');
+  assert.ok(adminRoutes.includes('Move or delete the subdepartments before deleting this department.'));
+  assert.ok(adminRoutes.includes('collectDepartmentDeletionPlan(connection, id)'));
+  assert.ok(adminRoutes.includes('deleteDepartmentDeletionPlan(connection, plan)'));
+  assert.ok(adminRoutes.includes('The last active administrator cannot be deleted with this department.'));
+  assert.ok(deletionHelper.includes('department_id'));
+  assert.ok(deletionHelper.includes('REFERENCED_TABLE_NAME'));
   assert.ok(adminRoutes.includes("'department_deleted'"));
 });
 

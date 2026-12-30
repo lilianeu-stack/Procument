@@ -412,3 +412,33 @@ test('Auditor role grants read-only access to the audit log endpoint', () => {
     { action: 'manage', subject: 'Supplier', ownUserOnly: false }
   ], supplierRules), true);
 });
+
+test('loadAuthorization separates per-role grants from administrator-added permissions', async () => {
+  const rows = [
+    { role: 'storekeeper', actionSlug: 'read_inventory', action: 'read', subject: 'Inventory', ownUserOnly: 0 },
+    { role: 'storekeeper', actionSlug: 'manage_purchase_orders', action: 'manage', subject: 'PurchaseOrder', ownUserOnly: 0 }
+  ];
+  const database = {
+    execute: async (query) => query.includes('FROM user_permissions') ? [[]] : [rows]
+  };
+  const authorization = await loadAuthorization(database, 12);
+  const bySlug = Object.fromEntries(authorization.permissions.map((item) => [item.actionSlug, item]));
+
+  assert.equal(bySlug.read_inventory.addedByAdmin, false);
+  assert.equal(bySlug.manage_purchase_orders.addedByAdmin, true);
+  assert.deepEqual(authorization.rolePermissions.storekeeper.map((item) => item.actionSlug).sort(), [
+    'manage_purchase_orders', 'read_inventory'
+  ]);
+  assert.equal(hasApiPermission(authorization.permissions.filter((item) => item.addedByAdmin),
+    permissionsForApiRequest('GET', '/purchase-orders')), true);
+});
+
+test('permission seeds include the supervisor goods receipt review grant', () => {
+  const seededSlugs = new Set(permissions.map(([slug]) => slug));
+  assert.equal(seededSlugs.has('review_goods_receipts'), true);
+  assert.ok(rolePermissions.supervisor.includes('review_goods_receipts'));
+  const rules = permissionsForApiRequest('GET', '/portal/supervisor/goods-receipts');
+  assert.equal(hasApiPermission([{
+    action: 'review', subject: 'GoodsReceipt', ownUserOnly: false
+  }], rules), true);
+});

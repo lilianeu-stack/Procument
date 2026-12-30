@@ -5,10 +5,8 @@ import {
   emailConfigStatus, normalizeEmail, sanitizeEmailError,
   smtpTransportOptions, validEmail
 } from '../utils/email-config.js';
-import { inlineSignatureImage } from '../utils/email-reply.js';
 
 const EMAIL_THEME = { surface: '#FFFFFF', ink: '#000000', border: '#000000' };
-const RFQ_SIGNATURE_CID = 'rfq-sender-signature';
 
 let cachedTransport = null;
 let cachedKey = '';
@@ -237,7 +235,7 @@ function emergencyPaymentApprovalHtml({
 // kept for accessibility; this HTML is designed for Gmail, Outlook and phones.
 function rfqEmailHtml({
   supplierName, requisitionDisplayReference, title, sender, dueDate, requiredBy,
-  items = [], instructions = '', terms = '', notes = '', link = '', signatureHtml = ''
+  items = [], instructions = '', terms = '', notes = '', link = '', signatureHtml = '', sharedLink = false
 }) {
   const detailRow = (label, value) => value
     ? `<tr><td style="padding:7px 0;color:#64748b;font-size:12px;white-space:nowrap">${escapeHtml(label)}</td><td style="padding:7px 0;font-size:12px;font-weight:bold;color:#172a39">${escapeHtml(value)}</td></tr>`
@@ -308,7 +306,9 @@ function rfqEmailHtml({
         ${signatureHtml}
       </td></tr>
       <tr><td style="padding:16px 28px;background:#f8fbfa;border-top:1px solid #e6eeec">
-        <p style="margin:0;font-size:11px;line-height:1.6;color:#64748b">This link is shared with invited suppliers. Enter your supplier name in the quotation form before submitting.</p>
+        <p style="margin:0;font-size:11px;line-height:1.6;color:#64748b">${sharedLink
+          ? 'This link is shared with invited suppliers. Enter your supplier name in the quotation form before submitting.'
+          : 'This secure link is for the named supplier. Do not forward it.'}</p>
       </td></tr>
     </table></body></html>`;
 }
@@ -316,11 +316,11 @@ function rfqEmailHtml({
 export function buildRfqEmail({
   supplierName, requisitionDisplayReference, title, dueDate, requiredBy,
   items = [], instructions = '', terms = '', notes = '', rawToken, responseLink,
-  senderName = '', senderSignature = ''
+  senderName = ''
 }) {
   const link = responseLink || supplierLink(rawToken);
   const sender = String(senderName || '').trim();
-  const inlineImages = inlineSignatureImage(senderSignature, RFQ_SIGNATURE_CID, 'rfq-sender-signature');
+  const sharedLink = link.includes('/supplier/rfq/shared/');
   const itemLines = (Array.isArray(items) ? items : []).map((item) =>
     `${item.itemName || 'Requested item'} — ${item.quantity} ${item.unit || 'unit'}${item.description ? ` (${item.description})` : ''}`
   );
@@ -336,21 +336,22 @@ export function buildRfqEmail({
     instructions ? `Instructions to suppliers: ${instructions}` : '',
     terms ? `Terms and conditions: ${terms}` : '',
     notes ? `Additional information: ${notes}` : '',
-    'Use the shared link below to open this RFQ. Enter your supplier name in the quotation form and submit your quotation.'
+    sharedLink
+      ? 'Use the shared link below to open this RFQ. Enter your supplier name in the quotation form and submit your quotation.'
+      : 'Use the secure link below to open this RFQ and submit your quotation.'
   ].filter(Boolean);
-  const signatureHtml = (sender || inlineImages.length) ? `<div style="margin-top:22px;padding:16px 18px;border:1px solid #dbe4e2;border-radius:10px;background:#f8fbfa">
+  const signatureHtml = sender ? `<div style="margin-top:22px;padding:16px 18px;border:1px solid #dbe4e2;border-radius:10px;background:#f8fbfa">
       <p style="margin:0 0 5px;font-size:10px;font-weight:bold;text-transform:uppercase;letter-spacing:.1em;color:#123d3a">Sent by</p>
-      <p style="margin:0;font-size:14px;font-weight:bold;color:#172a39">${escapeHtml(sender || '—')}</p>
-      ${inlineImages.length ? `<img src="cid:${RFQ_SIGNATURE_CID}" alt="Procurement signature" style="display:block;max-width:240px;max-height:80px;margin-top:10px" />` : ''}
+      <p style="margin:0;font-size:14px;font-weight:bold;color:#172a39">${escapeHtml(sender)}</p>
     </div>` : '';
   return {
     subject: `Request for Quotation${requisitionDisplayReference ? ` ${requisitionDisplayReference}` : ''} · Hope Haven`,
     text: `${lines.join('\n\n')}\n\nView RFQ & Submit Quotation:\n${link}\n`,
     html: rfqEmailHtml({
       supplierName, requisitionDisplayReference, title, sender, dueDate, requiredBy,
-      items, instructions, terms, notes, link, signatureHtml
+      items, instructions, terms, notes, link, signatureHtml, sharedLink
     }),
-    inlineImages
+    inlineImages: []
   };
 }
 

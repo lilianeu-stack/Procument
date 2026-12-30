@@ -1,4 +1,12 @@
 import { createMongoAbility, subject } from '@casl/ability';
+import { rolePermissions as defaultRolePermissions } from '../seeds/role_permissions.js';
+
+const DEFAULT_PERMISSIONS_BY_ROLE = {
+  ...defaultRolePermissions,
+  // The Requester role was merged into Supervisor, so its baseline grants are
+  // the Supervisor defaults.
+  requestor: defaultRolePermissions.supervisor
+};
 
 async function queryAuthorization(database, userId) {
   const [rows] = await database.execute(
@@ -52,8 +60,15 @@ export async function loadAuthorization(database, userId, legacyRole) {
 
   const roleSet = new Set();
   const permissionMap = new Map();
+  const rolePermissionMap = new Map();
   for (const row of rows) {
-    if (row.role) roleSet.add(row.role);
+    if (row.role) {
+      roleSet.add(row.role);
+      if (row.actionSlug) {
+        if (!rolePermissionMap.has(row.role)) rolePermissionMap.set(row.role, new Map());
+        addPermission(rolePermissionMap.get(row.role), row);
+      }
+    }
     addPermission(permissionMap, row);
   }
 
@@ -65,9 +80,26 @@ export async function loadAuthorization(database, userId, legacyRole) {
     addPermission(permissionMap, row);
   }
 
+  // Baseline permissions belong to the role's built-in portal. Permissions an
+  // administrator added to a role (or granted directly) can unlock additional
+  // portal pages, so mark them for the frontend and portal boundary.
+  const baselineSlugs = new Set();
+  for (const role of roleSet) {
+    for (const slug of DEFAULT_PERMISSIONS_BY_ROLE[role] || []) baselineSlugs.add(slug);
+  }
+  const permissions = [...permissionMap.values()].map((permission) => ({
+    ...permission,
+    addedByAdmin: !baselineSlugs.has(permission.actionSlug)
+  }));
+
   return {
     roles: [...roleSet],
-    permissions: [...permissionMap.values()],
+    permissions,
+    // Per-role grants let the frontend derive workspaces for custom roles from
+    // their own permissions instead of the union of every assigned role.
+    rolePermissions: Object.fromEntries(
+      [...rolePermissionMap.entries()].map(([role, grants]) => [role, [...grants.values()]])
+    ),
     directPermissionSlugs: [...directPermissionSlugs].sort()
   };
 }

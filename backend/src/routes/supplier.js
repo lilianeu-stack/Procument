@@ -252,8 +252,12 @@ router.post('/supplier/rfq/shared/:token/select-supplier', async (req, res, next
          ON DUPLICATE KEY UPDATE expires_at = VALUES(expires_at), revoked_at = NULL`,
         [hashRfqToken(supplierToken), supplierId, result.rfq.id]
       );
+      const [[submitted]] = await connection.execute(
+        'SELECT 1 FROM quotations WHERE rfq_id = ? AND supplier_id = ? LIMIT 1',
+        [result.rfq.id, supplierId]
+      );
       await connection.commit();
-      return res.json({ supplierToken });
+      return res.json({ supplierToken, alreadySubmitted: Boolean(submitted) });
     } catch (error) {
       await connection.rollback();
       return next(error);

@@ -130,11 +130,26 @@ test('RFQ email uses the HHR requisition reference and no RFQ reference', () => 
   assert.match(email.html, /View RFQ &amp; Submit Quotation/);
   assert.match(email.html, /Sent by/);
   assert.match(email.html, /Jane Procurement/);
-  assert.match(email.html, /src="cid:rfq-sender-signature"/);
-  assert.equal(email.inlineImages.length, 1);
-  assert.equal(email.inlineImages[0].cid, 'rfq-sender-signature');
-  assert.equal(email.inlineImages[0].content.toString('utf8'), 'rfq-signature-bytes');
-  assert.doesNotMatch(email.html, /data:image/);
+  assert.equal(email.inlineImages.length, 0, 'the emailed RFQ must not attach the signature image');
+  assert.doesNotMatch(email.html, /<img|data:image|cid:/);
+  assert.doesNotMatch(email.text, /enter your supplier name/i);
+  assert.match(email.html, /This secure link is for the named supplier/);
+});
+
+test('shared RFQ link email asks external suppliers to identify themselves without an image', () => {
+  const signature = `data:image/webp;base64,${Buffer.from('rfq-signature-bytes').toString('base64')}`;
+  const email = buildRfqEmail({
+    supplierName: 'External Supplier',
+    requisitionDisplayReference: 'HHR/11/26/0003',
+    responseLink: 'https://example.test/supplier/rfq/shared/s1.payload.signature',
+    senderName: 'Jane Procurement',
+    senderSignature: signature
+  });
+
+  assert.equal(email.inlineImages.length, 0);
+  assert.doesNotMatch(email.html, /<img|data:image|cid:/);
+  assert.match(email.text, /enter your supplier name in the quotation form/i);
+  assert.match(email.html, /Enter your supplier name in the quotation form/);
 });
 
 test('supplier form email reuses the requisition item table and secure supplier link', () => {
