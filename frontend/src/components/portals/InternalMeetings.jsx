@@ -1052,6 +1052,17 @@ export default function InternalMeetings({ user, query = {} }) {
         setSignalingStatus('reconnecting');
         setConnectionError(exception.message || 'Could not connect to meeting signaling.');
       });
+      socket.on('conference-access-revoked', () => {
+        if (attempt !== joinAttemptRef.current) return;
+        cleanup();
+        setActiveMeeting(null);
+        setDetail(null);
+        setLocalStream(null);
+        setRemoteStreams({});
+        setConnectionStates({});
+        setSignalingStatus('failed');
+        setError('Your Internal Video & Audio Conferencing permission has been revoked.');
+      });
       socket.io.on('reconnect_attempt', () => {
         if (attempt === joinAttemptRef.current) setSignalingStatus('reconnecting');
       });

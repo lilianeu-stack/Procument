@@ -39,9 +39,14 @@ test('report definitions exclude credentials, tokens, file payloads and raw audi
   assert.doesNotMatch(service, /SELECT a\.details/);
 });
 
-test('supervisor stock exports use the same department-family scope as the stock page', () => {
-  assert.match(service, /departmentFamilyIds\(pool, account\.department_id\)/);
-  assert.match(service, /i\.department_id IN \(\$\{placeholderList\(departmentIds\)\}\)/);
+test('supervisor stock exports use the same Sub-Stock scope as the stock page', () => {
+  const stockScope = service.slice(
+    service.indexOf("if (definition.scope === 'supervisor-stock')"),
+    service.indexOf("if (!assignedRoles(user).has('supervisor'))")
+  );
+  assert.match(stockScope, /loadSupervisorSubStockIds\(\s*pool,\s*user\.id/);
+  assert.match(stockScope, /AND i\.sub_stock_id IN \(\$\{placeholderList\(subStockIds\)\}\)/);
+  assert.doesNotMatch(stockScope, /i\.department_id IS NULL/);
 });
 
 test('export permissions match the pages each role can actually open', () => {
@@ -54,6 +59,7 @@ test('export permissions match the pages each role can actually open', () => {
   assert.equal(canExport(testUser('procurement'), 'committeeMembers'), true);
   assert.equal(canExport(testUser('finance'), 'invoices'), true);
   assert.equal(canExport(testUser('storekeeper'), 'inventory'), true);
+  assert.equal(canExport(testUser('storekeeper'), 'stockkeeperCurrentBalance'), true);
   assert.equal(canExport(testUser('supervisor'), 'supervisorStock'), true);
   assert.equal(canExport(testUser('petty_cash'), 'pettyCashPaymentRecords'), true);
   assert.equal(canExport(testUser('petty_cash'), 'pettyCashLedger'), true);

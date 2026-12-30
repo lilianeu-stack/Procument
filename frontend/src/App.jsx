@@ -25,8 +25,10 @@ import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx'
 import SupervisorRequests from './components/portals/SupervisorRequests.jsx';
 import SupervisorApprovals from './components/portals/SupervisorApprovals.jsx';
 import SupervisorStock from './components/portals/SupervisorStock.jsx';
+import SupervisorStockRequests from './components/portals/SupervisorStockRequests.jsx';
 import SupervisorGoodsReceipts from './components/portals/SupervisorGoodsReceipts.jsx';
 import StockKeeperDashboard from './components/portals/StockKeeperDashboard.jsx';
+import StockManagementPage from './components/portals/StockManagementPage.jsx';
 import StockKeeperNotifications from './components/portals/StockKeeperNotifications.jsx';
 import StockKeeperBinCards from './components/portals/StockKeeperBinCards.jsx';
 import StockKeeperDisplayBeforeDelivery from './components/portals/StockKeeperDisplayBeforeDelivery.jsx';
@@ -53,7 +55,7 @@ import {
   defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
   resolvePageForUser, roleLabelForUser,
   PAYMENT_DOCUMENTS_PAGE, PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
-  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE
+  PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, STOCK_MANAGEMENT_PAGE
 } from './utils/access.js';
 import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
 import { dateQueryForFilter } from './utils/reportFields.js';
@@ -64,6 +66,7 @@ const PurchaseOrderApprovalsPage = lazy(() => import('./components/portals/Purch
 const StockKeeperSupervisorRequests = lazy(() => import('./components/portals/StockKeeperSupervisorRequests.jsx'));
 const StockKeeperStockOverview = lazy(() => import('./components/portals/StockKeeperStockOverview.jsx'));
 const StockKeeperStockIn = lazy(() => import('./components/portals/StockKeeperStockIn.jsx'));
+const StockKeeperPendingGrns = lazy(() => import('./components/portals/StockKeeperPendingGrns.jsx'));
 const StockKeeperStockOut = lazy(() => import('./components/portals/StockKeeperStockOut.jsx'));
 const StockKeeperInventoryReports = lazy(() => import('./components/portals/StockKeeperInventoryReports.jsx'));
 
@@ -131,6 +134,8 @@ async function loadPortalExtras(portal, page, user = null) {
     return null;
   }
   if (portal === 'hod') {
+    if (page === 'Stock Overview') return { stock: await api('/portal/supervisor/stock') };
+    if (page === 'My Stock Requests') return { stockRequests: (await api('/portal/supervisor/stock/requests')).requests || [] };
     if (page === 'Requests from Supervisors') return { hodRequests: (await api('/portal/hod/requisitions')).requisitions || [] };
     if (page === 'Payment Requests') return { paymentRequests: (await api('/payments/hod/requests')).requests || [] };
     if (page === 'PO Approvals') return { poApprovals: (await api('/purchase-order-approvals/mine/list')).approvals || [] };
@@ -167,6 +172,9 @@ async function loadPortalExtras(portal, page, user = null) {
     if (page === 'Stock In') {
       return { expectedDeliveries: (await api('/portal/stockkeeper/expected-deliveries')).deliveries || [] };
     }
+    if (page === 'Pending GRNs') {
+      return { pendingGrns: (await api('/portal/stockkeeper/pending-grns')).receipts || [] };
+    }
     if (page === 'Bin Card') {
       const items = await api('/portal/stockkeeper/items');
       return { stockItems: items.items || [] };
@@ -175,8 +183,8 @@ async function loadPortalExtras(portal, page, user = null) {
   }
   if (portal === 'supervisor') {
     if (page === 'Supervisor Dashboard' || page === 'Department Overview') {
-      // Department stock needs the Inventory permission; skip the call instead of
-      // triggering a 403 for supervisors whose role does not include it.
+      // Department stock is scoped by the backend to the Supervisor's assigned
+      // Sub-Departments and only requires the existing Inventory read grant.
       const canSeeStock = canAccessPermission(user, 'read', 'Inventory');
       const [supervisorRequests, stock, users] = await Promise.all([
         api(`/portal/supervisor/requisitions${toQuery({ page: 1, limit: 10 })}`),
@@ -208,6 +216,10 @@ async function loadPortalExtras(portal, page, user = null) {
     if (page === 'Stock Overview') {
       if (!canAccessPermission(user, 'read', 'Inventory')) return { stock: null };
       return { stock: await api('/portal/supervisor/stock') };
+    }
+    if (page === 'My Stock Requests') {
+      if (!canAccessPermission(user, 'read', 'Inventory')) return { stockRequests: [] };
+      return { stockRequests: (await api('/portal/supervisor/stock/requests')).requests || [] };
     }
   }
   return null;
@@ -479,7 +491,7 @@ export default function App() {
         const needsRequisitions = may('Requisitions') || may('Approvals')
           || may(PROCUREMENT_PROCESSING_PAGE) || (activePage === 'RFQs' && may(RECEIVED_REQUESTS_PAGE));
         const needsRelatedRfqData = ['RFQs', PURCHASE_ORDERS_PAGE, PROCUREMENT_PROCESSING_PAGE].includes(activePage);
-        const needsInventory = ['Stock overview', 'Stock movements', 'Store requests', 'Goods receipts', PURCHASE_ORDERS_PAGE]
+        const needsInventory = ['Stock movements', 'Store requests', 'Goods receipts', PURCHASE_ORDERS_PAGE]
           .includes(activePage);
         const [
           dashboard, requisitions, receivedRequests, inventory, suppliers, rfqs, purchaseOrders,
@@ -800,6 +812,23 @@ export default function App() {
       syncEmailInbox: () => api('/email/inbox/sync', { method: 'POST', body: '{}' }),
       getStock: (params = {}) => api(`/portal/supervisor/stock${toQuery(params)}`),
       getStockItem: (id) => api(`/portal/supervisor/stock/${id}`),
+      createStockRequest: (payload) => post('/portal/supervisor/stock/requests', payload),
+      getSupervisorStockRequests: () => api('/portal/supervisor/stock/requests'),
+      respondToStockClarification: (id, payload) => post(`/portal/supervisor/stock/requests/${id}/clarification`, payload),
+      getStockManagementOptions: () => api('/stock-management/options'),
+      getStockManagementOverview: (params = {}) => api(`/stock-management/overview${toQuery(params)}`),
+      getStockManagementUnassignedItems: () => api('/stock-management/unassigned-items'),
+      getSubStockItems: (id) => api(`/stock-management/sub-stocks/${id}/items`),
+      getSubStockMovements: (id) => api(`/stock-management/sub-stocks/${id}/movements`),
+      getSubStockIssueRequests: (id) => api(`/stock-management/sub-stocks/${id}/issue-requests`),
+      createSubStock: (payload) => post('/stock-management/sub-stocks', payload),
+      assignLegacyStockItem: (subStockId, itemId) =>
+        post(`/stock-management/sub-stocks/${subStockId}/items/${itemId}/assign`, {}),
+      updateSubStock: (id, payload) => patch(`/stock-management/sub-stocks/${id}`, payload),
+      addSubStockItem: (id, payload) => post(`/stock-management/sub-stocks/${id}/items`, payload),
+      stockInSubStock: (id, payload) => post(`/stock-management/sub-stocks/${id}/stock-in`, payload),
+      stockOutSubStock: (id, payload) => post(`/stock-management/sub-stocks/${id}/stock-out`, payload),
+      transferSubStock: (payload) => post('/stock-management/transfers', payload),
       getConversations: (params = {}) => api(`/messages/conversations${toQuery(params)}`),
       getThread: async ({ userId, announcementId, ...params } = {}) => {
         const result = await api(`/messages/thread${toQuery({
@@ -875,6 +904,8 @@ export default function App() {
       getRequesterDetails: (id) => api(`/portal/stockkeeper/requesters/${id}`),
       getRequesterHistory: (id, params = {}) => api(`/portal/stockkeeper/requesters/${id}/history${toQuery(params)}`),
       getExpectedDeliveries: () => api('/portal/stockkeeper/expected-deliveries'),
+      getPendingGrns: () => api('/portal/stockkeeper/pending-grns'),
+      decidePendingGrn: (id, payload) => post(`/portal/stockkeeper/pending-grns/${id}/decision`, payload),
       getExpectedDelivery: (id) => api(`/portal/stockkeeper/expected-deliveries/${id}`),
       receiveAll: (id, payload) => post(`/portal/stockkeeper/expected-deliveries/${id}/receive-all`, payload),
       receiveItems: (id, payload) => post(`/portal/stockkeeper/expected-deliveries/${id}/receive-items`, payload),
@@ -1099,6 +1130,7 @@ export default function App() {
     onCreateSupplierGRN: (form) => mutate('/goods-receipts/from-supplier', form),
     onSignProcurementGRN: (id, signature) =>
       mutate(`/goods-receipts/${id}/procurement-signature`, { signature }, 'PATCH'),
+    onSendGrnToStockkeeper: (id) => mutate(`/goods-receipts/${id}/send-to-stockkeeper`, {}),
     onSupplierDecision: (purchaseOrderId, decision, reason) =>
       mutate('/goods-receipts/supplier-decision', { purchaseOrderId, decision, reason }),
     onCreateSupplier: (form) => mutate('/suppliers', form),
@@ -1276,6 +1308,8 @@ export default function App() {
     && activePage !== 'Messages'
     && activePage !== INTERNAL_MEETINGS_PAGE
     && activePage !== 'Stock movements'
+    && activePage !== 'Stock Overview'
+    && !(activePage === 'Stock overview' && rolesForUser(user).includes('procurement'))
     && activePage !== 'Store requests'
     && activePage !== 'Users'
     && activePage !== ACCESS_CONTROL_PAGE
@@ -1285,13 +1319,17 @@ export default function App() {
   if (portal === 'admin') {
     return <AdminLayout {...shellProps}>
       {showGenericPageSearch && <div className="mb-4 flex items-center justify-between gap-3">
-        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={activePage === 'Suppliers' ? 'Search suppliers…' : activePage === 'Stock overview' ? 'Search inventory…' : 'Search this page…'} className="field max-w-xs bg-white" />
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={activePage === 'Suppliers' ? 'Search suppliers…' : activePage === 'Stock Overview' ? 'Search inventory…' : 'Search this page…'} className="field max-w-xs bg-white" />
         {loading && <span className="text-xs text-black">Refreshing…</span>}
       </div>}
       {activePage === 'RFQs' && loading && <div className="mb-4 text-xs text-black">Refreshing…</div>}
       {alert}
       <ErrorBoundary key={`${activePortal}-${activePage}`} onRetry={loadData} onLogout={logout}>
-        <PageContent
+        {activePage === STOCK_MANAGEMENT_PAGE
+          ? <StockManagementPage portalApi={portalApi} />
+          : activePage === 'Stock overview' && rolesForUser(user).includes('procurement')
+            ? <StockManagementPage portalApi={portalApi} readOnly query={route.query || {}} />
+          : <PageContent
           page={activePage}
           data={{ ...data, user, search, error }}
           query={route.query || {}}
@@ -1306,7 +1344,7 @@ export default function App() {
           navigate={(nextPage, nextQuery) => go('admin', nextPage, nextQuery)}
           dateFilter={activeFilter}
           onDateFilterChange={setDateFilter}
-        />
+          />}
       </ErrorBoundary>
     </AdminLayout>;
   }
@@ -1319,7 +1357,9 @@ export default function App() {
   const navigatePage = (page, query) => go(portal, page, query);
   let portalContent;
 
-  if (activePage === 'Dashboard' && rolesForUser(user).length > 1) {
+  if (activePage === STOCK_MANAGEMENT_PAGE) {
+    portalContent = <StockManagementPage portalApi={portalApi} />;
+  } else if (activePage === 'Dashboard' && rolesForUser(user).length > 1) {
     portalContent = <CombinedDashboard
       dashboard={data.combinedDashboard}
       user={user}
@@ -1378,6 +1418,10 @@ export default function App() {
       portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
     } else if (portal === 'finance' && activePage === PAYMENT_DOCUMENTS_PAGE) {
       portalContent = <FinancePaymentDocumentsPage />;
+    } else if (portal === 'hod' && activePage === 'Stock Overview') {
+      portalContent = <SupervisorStock portalApi={portalApi} initial={extras.stock} user={displayUser} />;
+    } else if (portal === 'hod' && activePage === 'My Stock Requests') {
+      portalContent = <SupervisorStockRequests portalApi={portalApi} initial={extras.stockRequests} query={route.query || {}} navigate={navigatePage} />;
     } else if (portal === 'hod' && activePage === 'PO Approvals') {
       portalContent = <Suspense fallback={<div role="status" className="p-8 text-sm text-black">Loading purchase order approvals…</div>}>
         <PurchaseOrderApprovalsPage portalApi={portalApi} initial={extras.poApprovals} query={route.query || {}} user={displayUser} />
@@ -1412,6 +1456,14 @@ export default function App() {
     } else if (activePage === 'Stock In') {
       portalContent = <Suspense fallback={stockLoader('expected deliveries')}>
         <StockKeeperStockIn portalApi={portalApi} query={route.query || {}} initial={extras.expectedDeliveries} />
+      </Suspense>;
+    } else if (activePage === 'Pending GRNs') {
+      portalContent = <Suspense fallback={stockLoader('pending Good Received Notes')}>
+        <StockKeeperPendingGrns
+          portalApi={portalApi}
+          initial={extras.pendingGrns}
+          query={route.query || {}}
+        />
       </Suspense>;
     } else if (activePage === 'Stock Out') {
       portalContent = <Suspense fallback={stockLoader('accepted requests')}>
@@ -1484,6 +1536,8 @@ export default function App() {
       portalContent = <CreatePurchaseRequestModal portalApi={portalApi} query={route.query || {}} navigate={navigatePage} user={displayUser} />;
     } else if (activePage === 'Stock Overview') {
       portalContent = <SupervisorStock portalApi={portalApi} initial={extras.stock} user={displayUser} />;
+    } else if (activePage === 'My Stock Requests') {
+      portalContent = <SupervisorStockRequests portalApi={portalApi} initial={extras.stockRequests} query={route.query || {}} navigate={navigatePage} />;
     } else if (activePage === 'Good Received Notes') {
       portalContent = <SupervisorGoodsReceipts portalApi={portalApi} />;
     } else if (activePage === 'Department Messages') {

@@ -2409,18 +2409,27 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
          s.email AS supplierEmail, s.phone AS supplierPhone,
          s.address AS supplierAddress, s.city, s.district, s.sector, s.cell,
          gd.status AS grnDecision, gd.reason AS decisionReason,
-         COALESCE(gr.receivedQuantity, 0) AS receivedQuantity
+         COALESCE(d.received_quantity, 0) + COALESCE(d.rejected_quantity, 0)
+           + COALESCE(gr.pendingGrnQuantity, 0) AS receivedQuantity
         FROM purchase_order_delivery_items d
         JOIN purchase_orders p ON p.id = d.purchase_order_id
         LEFT JOIN suppliers s ON s.id = p.supplier_id
         LEFT JOIN grn_supplier_decisions gd ON gd.purchase_order_id = d.purchase_order_id
         LEFT JOIN (
-          SELECT gr.purchase_order_id, gri.item_id, SUM(gri.quantity) AS receivedQuantity
+          SELECT gr.purchase_order_id, gri.purchase_order_item_id,
+              SUM(GREATEST(
+                COALESCE(gri.reported_quantity, gri.quantity)
+                  - COALESCE(gri.accepted_quantity, 0)
+                  - COALESCE(gri.stockkeeper_rejected_quantity, 0), 0
+              )) AS pendingGrnQuantity
           FROM goods_receipts gr
           JOIN goods_receipt_items gri ON gri.goods_receipt_id = gr.id
           WHERE gr.purchase_order_id IS NOT NULL
-          GROUP BY gr.purchase_order_id, gri.item_id
-        ) gr ON gr.purchase_order_id = d.purchase_order_id AND gr.item_id = d.inventory_item_id
+            AND gr.receipt_method = 'supplier_grn'
+            AND gri.stockkeeper_status IN ('Pending','Partially accepted','Clarification')
+          GROUP BY gr.purchase_order_id, gri.purchase_order_item_id
+        ) gr ON gr.purchase_order_id = d.purchase_order_id
+          AND gr.purchase_order_item_id = d.purchase_order_item_id
         WHERE gd.status IS NULL OR gd.status <> 'Denied'
         ORDER BY d.supplier_name, p.reference, d.purchase_order_item_id`
     );
@@ -2483,7 +2492,9 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
           g.supervisor_signed_at AS reviewerSignedAt,
           g.received_by_name AS receivedByName, g.received_signature AS receivedSignature,
           g.procurement_signed_at AS procurementSignedAt,
-          i.name AS itemName, i.unit, gi.quantity, gi.comment
+          g.stockkeeper_submitted_at AS stockkeeperSubmittedAt,
+          i.name AS itemName, i.unit, gi.quantity, gi.reported_quantity AS reportedQuantity,
+          gi.accepted_quantity AS acceptedQuantity, gi.comment
          FROM goods_receipts g
          LEFT JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
          LEFT JOIN items i ON i.id = gi.item_id
@@ -2509,6 +2520,7 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
             receivedByName: row.receivedByName,
             receivedSignature: row.receivedSignature,
             procurementSignedAt: row.procurementSignedAt,
+            stockkeeperSubmittedAt: row.stockkeeperSubmittedAt,
             items: []
           };
           receiptsById.set(Number(row.id), receipt);
@@ -2517,7 +2529,8 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
         if (row.itemName) {
           receipt.items.push({
             itemName: row.itemName,
-            quantity: Number(row.quantity),
+            quantity: Number(row.reportedQuantity ?? row.quantity),
+            acceptedQuantity: Number(row.acceptedQuantity) || 0,
             unit: row.unit || 'unit',
             comment: row.comment
           });
@@ -2528,8 +2541,8 @@ router.get('/goods-receipts/sent-suppliers', allowRoles(...stores), async (req, 
   } catch (error) { return next(error); }
 });
 
-// The official Good Received Note is a document produced from lines the
-// Storekeeper already accepted into stock. It must not add stock a second time.
+// The signed supplier Good Received Note is a receipt proposal. Only the
+// assigned Stock Keeper's physical acceptance creates inventory movements.
 router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, res, next) => {
   const purchaseOrderId = Number(req.body.purchaseOrderId);
   if (!Number.isInteger(purchaseOrderId) || purchaseOrderId < 1) {
@@ -2607,24 +2620,50 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
 
       let itemId = delivery.inventory_item_id ? Number(delivery.inventory_item_id) : null;
       if (!itemId) {
-        // A pending delivery has no catalogue item yet. Resolve or create one
-        // with zero balance so the GRN can document the line without adding
-        // stock; Storekeeper acceptance remains the only stock movement.
+        const [assignedSubStocks] = delivery.assigned_user_id
+          ? await connection.execute(
+            `SELECT s.id, s.department_id AS departmentId
+               FROM sub_stock_assignments a
+               JOIN sub_stocks s ON s.id = a.sub_stock_id AND s.status = 'Active'
+               JOIN users u ON u.id = a.user_id AND u.active = TRUE
+              WHERE a.user_id = ? AND a.assignment_role = 'storekeeper'
+                AND (u.role = 'storekeeper' OR EXISTS (
+                  SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+                   WHERE ur.user_id = u.id AND r.slug = 'storekeeper'
+                ))
+              ORDER BY s.id`,
+            [delivery.assigned_user_id]
+          )
+          : [[]];
+        if (!assignedSubStocks.length) {
+          throw httpError(409, `Assign an active Stock Keeper Sub-Stock to ${delivery.item_name} before creating its GRN.`);
+        }
+        const assignedIds = assignedSubStocks.map((stock) => Number(stock.id));
         const [matches] = await connection.execute(
-          'SELECT id FROM items WHERE name = ? AND unit = ? ORDER BY id LIMIT 1 FOR UPDATE',
-          [delivery.item_name, delivery.unit]
+          `SELECT id, sub_stock_id AS subStockId
+             FROM items
+            WHERE name = ? AND unit = ?
+              AND sub_stock_id IN (${assignedIds.map(() => '?').join(',')})
+            ORDER BY id FOR UPDATE`,
+          [delivery.item_name, delivery.unit, ...assignedIds]
         );
+        if (matches.length > 1) {
+          throw httpError(409, `${delivery.item_name} exists in more than one assigned Sub-Stock. Link the purchase-order line to its intended inventory item.`);
+        }
         if (matches[0]) {
           itemId = Number(matches[0].id);
-        } else {
+        } else if (assignedSubStocks.length === 1) {
+          const subStock = assignedSubStocks[0];
           const sku = `PO-${Number(delivery.purchase_order_item_id)}-${randomBytes(3).toString('hex').toUpperCase()}`;
           const [created] = await connection.execute(
-            `INSERT INTO items (department_id, sku, name, category, unit, quantity, reorder_level, unit_cost)
-             VALUES (?, ?, ?, 'Purchased', ?, 0, 10, ?)`,
-            [delivery.department_id || null, sku, delivery.item_name,
+            `INSERT INTO items (department_id, sub_stock_id, sku, name, category, unit, quantity, reorder_level, unit_cost)
+             VALUES (?, ?, ?, ?, 'Purchased', ?, 0, 10, ?)`,
+            [subStock.departmentId, subStock.id, sku, delivery.item_name,
               delivery.unit, Number(delivery.unit_price) || 0]
           );
           itemId = Number(created.insertId);
+        } else {
+          throw httpError(409, `${delivery.item_name} has no matching inventory item in the assigned Sub-Stocks. Add it to the intended Sub-Stock before creating this GRN.`);
         }
         await connection.execute(
           'UPDATE purchase_order_delivery_items SET inventory_item_id = ? WHERE id = ?',
@@ -2632,13 +2671,21 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
         );
       }
       const [[documented]] = await connection.execute(
-        `SELECT COALESCE(SUM(gri.quantity), 0) AS quantity
+        `SELECT COALESCE(SUM(GREATEST(
+            COALESCE(gri.reported_quantity, gri.quantity)
+              - COALESCE(gri.accepted_quantity, 0)
+              - COALESCE(gri.stockkeeper_rejected_quantity, 0), 0
+          )), 0) AS pendingQuantity
          FROM goods_receipt_items gri
          JOIN goods_receipts gr ON gr.id = gri.goods_receipt_id
-         WHERE gr.purchase_order_id = ? AND gri.item_id = ?`,
-        [purchaseOrderId, itemId]
+         WHERE gr.purchase_order_id = ? AND gri.purchase_order_item_id = ?
+           AND gr.receipt_method = 'supplier_grn'
+           AND gri.stockkeeper_status IN ('Pending','Partially accepted','Clarification')`,
+        [purchaseOrderId, delivery.purchase_order_item_id]
       );
-      if (Number(documented.quantity) + requested.quantity > Number(delivery.quantity)) {
+      const alreadyAccounted = Number(delivery.received_quantity) +
+        Number(delivery.rejected_quantity) + Number(documented.pendingQuantity);
+      if (alreadyAccounted + requested.quantity > Number(delivery.quantity)) {
         throw httpError(409, `The Good Received Note quantity for ${delivery.itemName} exceeds the ordered quantity.`);
       }
       preparedLines.push({
@@ -2673,32 +2720,13 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
     );
     for (const line of preparedLines) {
       await connection.execute(
-        'INSERT INTO goods_receipt_items (goods_receipt_id, item_id, quantity, comment) VALUES (?, ?, ?, ?)',
-        [receipt.insertId, line.itemId, line.quantity, line.comment || null]
+        `INSERT INTO goods_receipt_items
+           (goods_receipt_id, purchase_order_item_id, item_id, quantity, reported_quantity, comment)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [receipt.insertId, line.delivery.purchase_order_item_id, line.itemId,
+          line.quantity, line.quantity, line.comment || null]
       );
     }
-
-    const [queue] = await connection.execute(
-      'SELECT status, quantity, inventory_item_id FROM purchase_order_delivery_items WHERE purchase_order_id = ?',
-      [purchaseOrderId]
-    );
-    const [documentedRows] = await connection.execute(
-      `SELECT gri.item_id, SUM(gri.quantity) AS quantity
-       FROM goods_receipt_items gri
-       JOIN goods_receipts gr ON gr.id = gri.goods_receipt_id
-       WHERE gr.purchase_order_id = ?
-       GROUP BY gri.item_id`,
-      [purchaseOrderId]
-    );
-    const documentedByItem = new Map(documentedRows.map((row) => [Number(row.item_id), Number(row.quantity)]));
-    const fullyReceived = queue.length > 0 && queue.every((row) =>
-      row.status === 'Accepted' && row.inventory_item_id &&
-      (documentedByItem.get(Number(row.inventory_item_id)) || 0) >= Number(row.quantity)
-    );
-    await connection.execute(
-      'UPDATE purchase_orders SET status = ? WHERE id = ?',
-      [fullyReceived ? 'Received' : 'Partially received', purchaseOrderId]
-    );
 
     await writeAudit(
       connection, req.user.id, 'created', 'goods_receipt', receipt.insertId,
@@ -2708,8 +2736,7 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
           purchaseOrderItemId: Number(line.delivery.purchase_order_item_id),
           itemId: line.itemId, quantity: line.quantity
         }))
-      },
-      { newStatus: fullyReceived ? 'Received' : 'Partially received' }
+      }
     );
     if (signatureWorkflowStatus === 'Pending forwarding') {
       await connection.execute(
@@ -2731,22 +2758,6 @@ router.post('/goods-receipts/from-supplier', allowRoles(...stores), async (req, 
       `${grnReference}: ${preparedLines.length} line${preparedLines.length === 1 ? '' : 's'} recorded for ${order.supplierName || 'the supplier'}.`,
       '/goods-receipts'
     );
-    // The GRN is documentation only, but the Storekeeper still owns the
-    // delivery decision. Point them at the exact queue that contains the lines.
-    const [storekeepers] = await connection.execute(
-      "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
-    );
-    for (const storekeeper of storekeepers) {
-      await createNotification(
-        connection,
-        storekeeper.id,
-        'Good Received Note recorded — delivery review required',
-        `${grnReference} documents ${preparedLines.length} line${preparedLines.length === 1 ? '' : 's'} for ${order.reference || order.supplierName || 'a purchase order'}. Review them in Display before delivery.`,
-        '#/stockkeeper/Display%20before%20delivery',
-        'purchase_order_delivery'
-      );
-    }
-
     const body = {
       id: Number(receipt.insertId),
       reference: grnReference,
@@ -2968,6 +2979,130 @@ router.patch('/goods-receipts/:id/procurement-signature', allowRoles(...procurem
           'Good Received Note signatures completed and the signed PDF was emailed to the supplier.',
           'GRN email'
         );
+      }
+    };
+  }, res, next);
+});
+
+router.post('/goods-receipts/:id/send-to-stockkeeper', allowRoles(...procurement), async (req, res, next) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    return res.status(400).json({ message: 'Invalid Good Received Note identifier.' });
+  }
+  return transaction(async (connection) => {
+    const [receipts] = await connection.execute(
+      `SELECT id, reference, supplied_by AS suppliedBy,
+          signature_workflow_status AS signatureWorkflowStatus,
+          receipt_method AS receiptMethod, purchase_order_id AS purchaseOrderId,
+          stockkeeper_submitted_at AS stockkeeperSubmittedAt
+         FROM goods_receipts WHERE id = ? FOR UPDATE`,
+      [id]
+    );
+    const receipt = receipts[0];
+    if (!receipt) throw httpError(404, 'Good Received Note not found.');
+    if (receipt.signatureWorkflowStatus !== 'Completed') {
+      throw httpError(409, 'Both Reviewer and Procurement signatures are required before sending this GRN to Stock Keepers.');
+    }
+    if (receipt.receiptMethod !== 'supplier_grn') {
+      throw httpError(409, 'Only supplier Good Received Notes can be sent to Stock Keepers.');
+    }
+    if (!receipt.purchaseOrderId) {
+      throw httpError(409, 'Link this supplier GRN to a purchase order before sending it to Stock Keepers.');
+    }
+    if (receipt.stockkeeperSubmittedAt) {
+      throw httpError(409, 'This Good Received Note has already been sent to Stock Keepers.');
+    }
+
+    const [lines] = await connection.execute(
+      `SELECT gi.id, gi.item_id AS itemId, gi.purchase_order_item_id AS purchaseOrderItemId,
+          i.name AS itemName, i.sub_stock_id AS subStockId, s.name AS subStockName,
+          s.status AS subStockStatus, d.name AS subDepartmentName, parent.name AS departmentName,
+          delivery.assigned_user_id AS assignedUserId
+       FROM goods_receipt_items gi
+       JOIN items i ON i.id = gi.item_id
+       LEFT JOIN sub_stocks s ON s.id = i.sub_stock_id
+       LEFT JOIN departments d ON d.id = s.department_id
+       LEFT JOIN departments parent ON parent.id = d.parent_id
+       LEFT JOIN purchase_order_delivery_items delivery
+         ON delivery.purchase_order_item_id = gi.purchase_order_item_id
+       WHERE gi.goods_receipt_id = ? ORDER BY gi.id FOR UPDATE`,
+      [id]
+    );
+    if (!lines.length) throw httpError(409, 'This Good Received Note has no item lines to send.');
+    if (lines.some((line) => !line.purchaseOrderItemId)) {
+      throw httpError(409, 'Every GRN line must link to its purchase-order item before physical receipt.');
+    }
+
+    const recipients = new Map();
+    for (const line of lines) {
+      if (!line.subStockId || line.subStockStatus !== 'Active') {
+        throw httpError(409, `${line.itemName} must belong to an active Sub-Stock before this GRN can be sent.`);
+      }
+      const [assignments] = await connection.execute(
+        `SELECT DISTINCT u.id, u.name
+           FROM sub_stock_assignments a
+           JOIN users u ON u.id = a.user_id AND u.active = TRUE
+          WHERE a.sub_stock_id = ? AND a.assignment_role = 'storekeeper'
+            AND (u.role = 'storekeeper' OR EXISTS (
+              SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+               WHERE ur.user_id = u.id AND r.slug = 'storekeeper'
+            ))
+          ORDER BY u.id`,
+        [line.subStockId]
+      );
+      if (!assignments.length) {
+        throw httpError(409, `${line.subStockName} has no active assigned Stock Keeper.`);
+      }
+      if (line.assignedUserId && !assignments.some((user) => Number(user.id) === Number(line.assignedUserId))) {
+        throw httpError(409, `${line.itemName} is assigned to a Stock Keeper who is not authorized for ${line.subStockName}.`);
+      }
+      const lineRecipients = line.assignedUserId
+        ? assignments.filter((user) => Number(user.id) === Number(line.assignedUserId))
+        : assignments;
+      for (const user of lineRecipients) {
+        const recipientId = Number(user.id);
+        const recipient = recipients.get(recipientId) || { ...user, lines: [] };
+        recipient.lines.push(`${line.itemName} · ${line.subStockName}`);
+        recipients.set(recipientId, recipient);
+      }
+    }
+
+    await connection.execute(
+      `UPDATE goods_receipts
+          SET stockkeeper_submitted_by = ?, stockkeeper_submitted_at = UTC_TIMESTAMP()
+        WHERE id = ? AND stockkeeper_submitted_at IS NULL`,
+      [req.user.id, id]
+    );
+    await connection.execute(
+      `UPDATE goods_receipt_items
+          SET reported_quantity = COALESCE(reported_quantity, quantity),
+              stockkeeper_status = 'Pending'
+        WHERE goods_receipt_id = ?`,
+      [id]
+    );
+    for (const user of recipients.values()) {
+      await createNotification(
+        connection, user.id, 'Good Received Note awaiting physical receipt',
+        `${receipt.reference} from ${receipt.suppliedBy || 'supplier'} includes ${user.lines.join('; ')}. Verify the physical delivery and record accepted/rejected quantities.`,
+        `#/stockkeeper/Pending%20GRNs?grn=${id}`, 'goods_receipt'
+      );
+    }
+    await writeAudit(connection, req.user.id, 'sent_to_stockkeeper', 'goods_receipt', id, {
+      reference: receipt.reference,
+      assignedStockkeepers: [...recipients.keys()],
+      lines: lines.map((line) => ({
+        lineId: Number(line.id),
+        itemId: Number(line.itemId),
+        subStockId: Number(line.subStockId)
+      }))
+    }, { previousStatus: 'Completed', newStatus: 'Pending Stock Keeper receipt' });
+    return {
+      body: {
+        id,
+        reference: receipt.reference,
+        stockkeeperSubmittedAt: new Date().toISOString(),
+        assignedStockkeepers: recipients.size,
+        message: 'The signed Good Received Note was sent to the assigned Stock Keepers.'
       }
     };
   }, res, next);

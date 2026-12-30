@@ -9,7 +9,8 @@ import {
   ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
   FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PAYMENT_DOCUMENTS_PAGE,
   PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
-  RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, STOCKKEEPER_PAGES
+  RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser,
+  STOCK_MANAGEMENT_PAGE
 } from './access.js';
 
 const links = (...items) => items.map(([name, icon, label]) => ({ name, icon, label }));
@@ -35,6 +36,7 @@ const procurementIcons = {
   'Goods receipts': ArrowDownToLine,
   Suppliers: Truck,
   'Stock overview': Boxes,
+  [STOCK_MANAGEMENT_PAGE]: Boxes,
   'Stock movements': Activity,
   'Store requests': ArrowDownToLine
 };
@@ -44,7 +46,9 @@ const ROLE_NAVIGATION = {
     { section: 'SUPERVISOR WORKSPACE', links: links(
       ['Supervisor Dashboard', LayoutDashboard],
       ['My Procurement Requests', ClipboardList, 'My Requests'],
-      ['Stock Overview', Boxes],
+      ['Stock Overview', Boxes, 'Available Department Stock'],
+      ['My Stock Requests', ClipboardList],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
       ['Good Received Notes', ClipboardCheck],
       [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
@@ -55,31 +59,38 @@ const ROLE_NAVIGATION = {
   approver: [
     { section: 'DEPARTMENT WORKSPACE', links: links(
       [HOD_PAGES[0], LayoutDashboard],
-      [HOD_PAGES[1], ClipboardList],
-      [HOD_PAGES[2], Wallet],
-      [HOD_PAGES[3], ClipboardCheck],
-      [HOD_PAGES[4], MessageSquare],
+      ['Stock Overview', Boxes, 'Available Department Stock'],
+      ['My Stock Requests', ClipboardList],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
+      ['Requests from Supervisors', ClipboardList],
+      ['Payment Requests', Wallet],
+      ['PO Approvals', ClipboardCheck],
+      ['Messages', MessageSquare],
       [INTERNAL_MEETINGS_PAGE, Video],
-      [HOD_PAGES[6], Bell],
-      [HOD_PAGES[7], Archive],
-      [HOD_PAGES[8], UserRound]
+      ['Notifications', Bell],
+      [DOCUMENT_ARCHIVE_PAGE, Archive],
+      [PROFILE_PAGE, UserRound]
 
     ) }
   ],
   storekeeper: [
     { section: 'STOCK WORKSPACE', links: links(
-      [STOCKKEEPER_PAGES[0], LayoutDashboard],
-      [STOCKKEEPER_PAGES[1], ClipboardCheck],
-      [STOCKKEEPER_PAGES[3], PackagePlus],
-      [STOCKKEEPER_PAGES[4], PackageMinus],
-      [STOCKKEEPER_PAGES[5], PackageCheck, 'Display Before Delivery'],
-      [STOCKKEEPER_PAGES[6], PackageSearch],
-      [STOCKKEEPER_PAGES[7], FileBarChart]
+      ['Dashboard', LayoutDashboard],
+      ['Requests from Supervisors', ClipboardCheck],
+      ['Stock Overview', Boxes],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
+      ['Stock In', PackagePlus],
+      ['Pending GRNs', ClipboardCheck],
+      ['Stock Out', PackageMinus],
+      ['Display before delivery', PackageCheck, 'Display Before Delivery'],
+      ['Bin Card', PackageSearch],
+      ['Inventory Reports', FileBarChart]
     ) }
   ],
   finance: [
     { section: 'FINANCE WORKSPACE', links: links(
       [FINANCE_PAGES[0], LayoutDashboard],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
       [FINANCE_PAGES[1], Wallet],
       [PAYMENT_DOCUMENTS_PAGE, FileText],
       [PROCUREMENT_COMMITTEE_PAGE, Users],
@@ -94,6 +105,7 @@ const ROLE_NAVIGATION = {
   petty_cash: [
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
       [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
       [PETTY_CASH_PAGES[2], Siren],
       [INTERNAL_MEETINGS_PAGE, Video],
@@ -117,7 +129,8 @@ const ROLE_NAVIGATION = {
     ) },
 
     { section: 'INVENTORY', links: links(
-      ['Stock overview', Boxes],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
+      ['Stock overview', Boxes, 'Stock Overview'],
       ['Stock movements', Activity],
       ['Goods receipts', ArrowDownToLine],
       ['Store requests', ArrowDownToLine]
@@ -132,15 +145,15 @@ const ROLE_NAVIGATION = {
   ],
   procurement: [
     { section: 'PROCUREMENT WORKSPACE', links: [
-      ...PROCUREMENT_PAGES.filter((name) => name !== 'Goods receipts').map((name) => ({
+      ...PROCUREMENT_PAGES.filter((name) => name !== 'Goods receipts' && name !== 'Stock overview').map((name) => ({
         name,
-        label: name === 'Overview' ? 'Dashboard' : undefined,
+        label: name === 'Overview' ? 'Dashboard' : name === 'Stock overview' ? 'Stock Overview' : undefined,
         icon: procurementIcons[name] || ClipboardCheck
       })),
       { name: PROFILE_PAGE, icon: UserRound }
     ] },
     { section: 'INVENTORY', links: links(
-      ['Stock overview', Boxes],
+      ['Stock overview', Boxes, 'Stock Overview'],
       ['Stock movements', Activity],
       ['Goods receipts', ArrowDownToLine],
       ['Store requests', ArrowDownToLine]
@@ -153,6 +166,7 @@ const ROLE_NAVIGATION = {
       ['RFQs', FileText],
       ['Messages', MessageSquare],
       [INTERNAL_MEETINGS_PAGE, Video],
+      [STOCK_MANAGEMENT_PAGE, Boxes],
       ['Notifications', Bell],
       [PROFILE_PAGE, UserRound]
     ) }

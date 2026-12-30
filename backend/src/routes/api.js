@@ -39,6 +39,8 @@ import profile from './profile.js';
 import payments from './payments.js';
 import documentArchive from './document-archive.js';
 import meetings from './meetings.js';
+import stockManagement from './stock-management.js';
+import { loadStockkeeperSubStockIds } from '../services/stockkeeper-scope.js';
 
 const router = Router();
 const procurementRoles = ['admin', 'procurement'];
@@ -97,6 +99,7 @@ const SIDEBAR_PAGES = {
   stockRequests: 'Requests from Supervisors',
   stockOverview: 'Stock Overview',
   stockIn: 'Stock In',
+  pendingGrns: 'Pending GRNs',
   stockOut: 'Stock Out',
   inventoryReports: 'Inventory Reports',
   binCard: 'Bin Card'
@@ -152,7 +155,7 @@ function sidebarPagesForRole(role) {
   if (role === 'storekeeper') {
     return [
       SIDEBAR_PAGES.stockRequests, SIDEBAR_PAGES.stockOverview, SIDEBAR_PAGES.stockIn,
-      SIDEBAR_PAGES.stockOut, SIDEBAR_PAGES.inventoryReports, SIDEBAR_PAGES.messages,
+      SIDEBAR_PAGES.pendingGrns, SIDEBAR_PAGES.stockOut, SIDEBAR_PAGES.inventoryReports, SIDEBAR_PAGES.messages,
       SIDEBAR_PAGES.notifications, SIDEBAR_PAGES.displayBeforeDelivery, SIDEBAR_PAGES.binCard
     ];
   }
@@ -198,7 +201,7 @@ function sidebarPagePermissions(page, role) {
     return [own('read', 'Requisition')];
   }
   if ([SIDEBAR_PAGES.displayBeforeDelivery,
-    SIDEBAR_PAGES.stockOverview, SIDEBAR_PAGES.stockIn, SIDEBAR_PAGES.stockOut,
+    SIDEBAR_PAGES.stockOverview, SIDEBAR_PAGES.stockIn, SIDEBAR_PAGES.pendingGrns, SIDEBAR_PAGES.stockOut,
     SIDEBAR_PAGES.inventoryReports, SIDEBAR_PAGES.binCard].includes(page)) {
     return [all('read', 'Inventory')];
   }
@@ -225,6 +228,7 @@ const MODULE_NOTIFICATION_CONDITIONS = {
   [SIDEBAR_PAGES.stockOverview]: `(n.link LIKE '#/stockkeeper/Stock%20Overview%'
     OR n.link LIKE '#/supervisor/Stock%20Overview%')`,
   [SIDEBAR_PAGES.stockIn]: `n.link LIKE '#/stockkeeper/Stock%20In%'`,
+  [SIDEBAR_PAGES.pendingGrns]: `n.link LIKE '#/stockkeeper/Pending%20GRNs%'`,
   [SIDEBAR_PAGES.stockOut]: `n.link LIKE '#/stockkeeper/Stock%20Out%'`,
   [SIDEBAR_PAGES.displayBeforeDelivery]: `n.link LIKE '#/stockkeeper/Display%20before%20delivery%'`,
   [SIDEBAR_PAGES.inventoryReports]: `n.link LIKE '#/stockkeeper/Inventory%20Reports%'`,
@@ -322,6 +326,7 @@ router.get('/sidebar-counts', async (req, res, next) => {
              AND n.link NOT LIKE '#/supervisor/Department%20Messages%'
              AND n.link NOT LIKE '#/supervisor/Department Messages%'
              AND n.link NOT LIKE '#/stockkeeper/Display%20before%20delivery%'
+             AND n.link NOT LIKE '#/stockkeeper/Pending%20GRNs%'
              AND n.link NOT LIKE '%message=%'
            ))
          THEN 1 ELSE 0 END), 0) AS general,
@@ -356,6 +361,7 @@ router.get('/sidebar-counts', async (req, res, next) => {
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20Overview%'
            OR n.link LIKE '#/supervisor/Stock%20Overview%' THEN 1 ELSE 0 END), 0) AS stockOverview,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20In%' THEN 1 ELSE 0 END), 0) AS stockIn,
+         COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Pending%20GRNs%' THEN 1 ELSE 0 END), 0) AS pendingGrns,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Stock%20Out%' THEN 1 ELSE 0 END), 0) AS stockOut,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Inventory%20Reports%' THEN 1 ELSE 0 END), 0) AS inventoryReports,
          COALESCE(SUM(CASE WHEN n.link LIKE '#/stockkeeper/Bin%20Card%' THEN 1 ELSE 0 END), 0) AS binCard
@@ -388,6 +394,7 @@ router.get('/sidebar-counts', async (req, res, next) => {
       [SIDEBAR_PAGES.stockRequests]: Number(notificationRow?.stockRequests) || 0,
       [SIDEBAR_PAGES.stockOverview]: Number(notificationRow?.stockOverview) || 0,
       [SIDEBAR_PAGES.stockIn]: Number(notificationRow?.stockIn) || 0,
+      [SIDEBAR_PAGES.pendingGrns]: Number(notificationRow?.pendingGrns) || 0,
       [SIDEBAR_PAGES.stockOut]: Number(notificationRow?.stockOut) || 0,
       [SIDEBAR_PAGES.inventoryReports]: Number(notificationRow?.inventoryReports) || 0,
       [SIDEBAR_PAGES.binCard]: Number(notificationRow?.binCard) || 0
@@ -509,6 +516,8 @@ router.use((req, res, next) => {
       || req.path.startsWith('/purchase-order-pricing/requests/'))
     || (roles.has('supervisor') || roles.has('requestor'))
       && (req.path.startsWith('/portal/supervisor/') || req.path.startsWith('/portal/requester/'))
+    || (roles.has('approver') || roles.has('reviewer'))
+      && req.path.startsWith('/portal/supervisor/stock')
     || roles.has('storekeeper') && req.path.startsWith('/portal/stockkeeper/')
     || roles.has('approver') && req.path.startsWith('/portal/hod/')
     || roles.has('finance') && req.path.startsWith('/portal/finance/')
@@ -1293,11 +1302,38 @@ router.get('/inventory', async (req, res, next) => {
     if (filter.error) return res.status(400).json({ message: filter.error });
     const params = [];
     const clause = dateFilterClause(filter, columns, params);
+    const userRoles = Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role];
+    let stockScope = '';
+    if (userRoles.includes('storekeeper')) {
+      const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+      stockScope = subStockIds.length
+        ? ` AND i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`
+        : ' AND 1 = 0';
+      params.push(...subStockIds);
+    } else if (userRoles.includes('supervisor')) {
+      const [assigned] = await pool.execute(
+        `SELECT DISTINCT s.id
+           FROM sub_stocks s
+          WHERE s.status = 'Active'
+            AND (s.department_id = ?
+              OR EXISTS (SELECT 1 FROM sub_stock_assignments a
+                WHERE a.sub_stock_id = s.id AND a.user_id = ? AND a.assignment_role = 'supervisor'))`,
+        [req.user.departmentId || 0, req.user.id]
+      );
+      const subStockIds = assigned.map((row) => Number(row.id));
+      stockScope = subStockIds.length
+        ? ` AND i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`
+        : ' AND 1 = 0';
+      params.push(...subStockIds);
+    }
     const [items] = await pool.query(
-      `SELECT i.id, i.sku, i.name, i.category, i.unit, i.quantity,
+      `SELECT i.id, i.sub_stock_id AS subStockId, s.name AS subStockName,
+        i.sku, i.name, i.category, i.unit, i.quantity,
         i.reorder_level AS reorderLevel, i.unit_cost AS unitCost,
         i.updated_at AS updatedAt
-       FROM items i WHERE 1 = 1 ${clause} ORDER BY i.name`,
+       FROM items i
+       LEFT JOIN sub_stocks s ON s.id = i.sub_stock_id
+       WHERE 1 = 1 ${clause} ${stockScope} ORDER BY i.name`,
       params
     );
     return res.json({ items });
@@ -1316,25 +1352,52 @@ router.get('/inventory/categories', async (_req, res, next) => {
 });
 
 router.post('/inventory/items', allowRoles('admin', 'storekeeper'), async (req, res, next) => {
+  const subStockId = Number(req.body.subStockId);
   const sku = String(req.body.sku || '').trim().toUpperCase();
   const name = String(req.body.name || '').trim();
   const category = String(req.body.category || '').trim();
   const unit = String(req.body.unit || 'unit').trim();
   const reorderLevel = Number(req.body.reorderLevel ?? 10);
   const unitCost = Number(req.body.unitCost ?? 0);
-  if (!sku || !name || !category || !unit ||
+  if (!Number.isSafeInteger(subStockId) || subStockId < 1 || !sku || !name || !category || !unit ||
       !Number.isInteger(reorderLevel) || reorderLevel < 0 ||
       !Number.isFinite(unitCost) || unitCost < 0) {
-    return res.status(400).json({ message: 'Enter a SKU, item name, category, unit, non-negative reorder level, and valid unit cost.' });
+    return res.status(400).json({ message: 'Choose a Sub-Stock and enter a SKU, item name, category, unit, non-negative reorder level, and valid unit cost.' });
   }
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const [result] = await connection.execute(
-      'INSERT INTO items (sku, name, category, unit, reorder_level, unit_cost) VALUES (?, ?, ?, ?, ?, ?)',
-      [sku, name, category, unit, reorderLevel, unitCost]
+    const [[subStock]] = await connection.execute(
+      `SELECT id, department_id AS departmentId, status
+         FROM sub_stocks WHERE id = ? FOR UPDATE`,
+      [subStockId]
     );
-    await writeAudit(connection, req.user.id, 'created', 'inventory_item', result.insertId, { sku, name });
+    if (!subStock || subStock.status !== 'Active') {
+      await connection.rollback();
+      return res.status(subStock ? 409 : 404).json({
+        message: subStock ? 'Items can only be added to an active Sub-Stock.' : 'Sub-Stock not found.'
+      });
+    }
+    const userRoles = Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role];
+    if (userRoles.includes('storekeeper')) {
+      const [assigned] = await connection.execute(
+        `SELECT 1 FROM sub_stock_assignments
+          WHERE sub_stock_id = ? AND user_id = ? AND assignment_role = 'storekeeper' LIMIT 1`,
+        [subStockId, req.user.id]
+      );
+      if (!assigned.length) {
+        await connection.rollback();
+        return res.status(403).json({ message: 'You are not assigned to this Sub-Stock.' });
+      }
+    }
+    const [result] = await connection.execute(
+      `INSERT INTO items (department_id, sub_stock_id, sku, name, category, unit, reorder_level, unit_cost)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [subStock.departmentId, subStockId, sku, name, category, unit, reorderLevel, unitCost]
+    );
+    await writeAudit(connection, req.user.id, 'created', 'inventory_item', result.insertId, {
+      subStockId, sku, name
+    });
     await connection.commit();
     return res.status(201).json({ id: result.insertId, message: 'Inventory item created.' });
   } catch (error) {
@@ -1355,8 +1418,20 @@ router.patch('/inventory/items/:id', allowRoles('admin', 'storekeeper'), async (
     return res.status(400).json({ message: 'Enter a name, category, non-negative reorder level, and valid unit cost.' });
   }
   try {
-    const [[item]] = await pool.execute('SELECT id FROM items WHERE id = ?', [req.params.id]);
+    const [[item]] = await pool.execute(
+      'SELECT id, sub_stock_id AS subStockId FROM items WHERE id = ?',
+      [req.params.id]
+    );
     if (!item) return res.status(404).json({ message: 'Inventory item not found.' });
+    const userRoles = Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role];
+    if (userRoles.includes('storekeeper')) {
+      const [assigned] = await pool.execute(
+        `SELECT 1 FROM sub_stock_assignments
+          WHERE sub_stock_id = ? AND user_id = ? AND assignment_role = 'storekeeper' LIMIT 1`,
+        [item.subStockId, req.user.id]
+      );
+      if (!assigned.length) return res.status(404).json({ message: 'Inventory item not found in your assigned Sub-Stocks.' });
+    }
     await pool.execute(
       'UPDATE items SET name = ?, category = ?, reorder_level = ?, unit_cost = ? WHERE id = ?',
       [name, category, reorderLevel, unitCost, req.params.id]
@@ -1382,19 +1457,45 @@ router.post('/inventory/receipts', allowRoles(...storeRoles), async (req, res, n
   const referenceNo = `RCV-${new Date().getUTCFullYear()}-${randomBytes(5).toString('hex').toUpperCase()}`;
   try {
     await connection.beginTransaction();
-    const [items] = await connection.execute('SELECT id, quantity FROM items WHERE id = ? FOR UPDATE', [itemId]);
-    if (!items.length) {
+    const [[item]] = await connection.execute(
+      `SELECT i.id, i.quantity, i.department_id AS departmentId,
+          i.sub_stock_id AS subStockId, s.status AS subStockStatus
+         FROM items i LEFT JOIN sub_stocks s ON s.id = i.sub_stock_id
+        WHERE i.id = ? FOR UPDATE`,
+      [itemId]
+    );
+    if (!item) {
       await connection.rollback();
       return res.status(404).json({ message: 'Inventory item not found.' });
     }
-    const balance = items[0].quantity + quantity;
+    if (!item.subStockId || item.subStockStatus !== 'Active') {
+      await connection.rollback();
+      return res.status(409).json({ message: 'Assign this item to an active Sub-Stock before receiving stock.' });
+    }
+    const balance = item.quantity + quantity;
+    const userRoles = Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role];
+    if (userRoles.includes('storekeeper')) {
+      const [assigned] = await connection.execute(
+        `SELECT 1 FROM sub_stock_assignments
+          WHERE sub_stock_id = ? AND user_id = ? AND assignment_role = 'storekeeper' LIMIT 1`,
+        [item.subStockId, req.user.id]
+      );
+      if (!assigned.length) {
+        await connection.rollback();
+        return res.status(403).json({ message: 'You are not assigned to manage this Sub-Stock.' });
+      }
+    }
     await connection.execute('UPDATE items SET quantity = ? WHERE id = ?', [balance, itemId]);
     await connection.execute(
-      "INSERT INTO inventory_movements (item_id, user_id, movement_type, direction, quantity, reference_no, source, balance_after, movement_at) VALUES (?, ?, 'Receipt', 'In', ?, ?, ?, ?, UTC_TIMESTAMP())",
-      [itemId, req.user.id, quantity, referenceNo, source, balance]
+      "INSERT INTO inventory_movements (item_id, sub_stock_id, user_id, movement_type, direction, quantity, reference_no, source, department_id, balance_after, movement_at) VALUES (?, ?, ?, 'Receipt', 'In', ?, ?, ?, ?, ?, UTC_TIMESTAMP())",
+      [itemId, item.subStockId, req.user.id, quantity, referenceNo, source, item.departmentId, balance]
     );
     const [stockkeepers] = await connection.execute(
-      "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
+      `SELECT DISTINCT u.id
+         FROM sub_stock_assignments a
+         JOIN users u ON u.id = a.user_id AND u.active = TRUE
+        WHERE a.sub_stock_id = ? AND a.assignment_role = 'storekeeper'`,
+      [item.subStockId]
     );
     for (const stockkeeper of stockkeepers) {
       await createNotification(
@@ -1694,6 +1795,7 @@ router.use(googleEmail);
 router.use(purchaseOrderPricing);
 router.use(workflows);
 router.use(inventoryWorkflows);
+router.use('/stock-management', stockManagement);
 router.use('/admin', admin);
 router.use('/auditor', auditor);
 

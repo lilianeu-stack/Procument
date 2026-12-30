@@ -12,6 +12,7 @@ export const permissions = [
   ['create_requisitions', 'create', 'Requisition', true, 'Create requisitions for own account.'],
   ['review_requisitions', 'review', 'Requisition', false, 'Review department requisitions.'],
   ['manage_inventory', 'manage', 'Inventory', false, 'Manage inventory and stock records.'],
+  ['manage_stock_management', 'manage', 'Stock Management', false, 'Centrally manage Sub-Stocks and stock workflows.'],
   ['manage_suppliers', 'manage', 'Supplier', false, 'Manage supplier records.'],
   ['manage_rfqs', 'manage', 'RFQ', false, 'Manage requests for quotation.'],
   ['review_quotations', 'review', 'Quotation', false, 'Review and evaluate quotations.'],
@@ -38,5 +39,6 @@ export const permissions = [
   ['manage_goods_receipts', 'manage', 'GoodsReceipt', false, 'Record and manage goods received notes.']
   ,['read_meetings', 'read', 'Meeting', false, 'View authorized internal meetings.']
   ,['manage_meetings', 'manage', 'Meeting', false, 'Create, organize, and manage internal meetings.']
+  ,['access_internal_conferencing', 'read', 'Internal Video & Audio Conferencing', false, 'Access internal video and audio conferencing.']
 
 ];

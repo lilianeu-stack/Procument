@@ -41,6 +41,35 @@ CREATE TABLE IF NOT EXISTS users (
   CONSTRAINT fk_users_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS sub_stocks (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  code VARCHAR(40) NOT NULL,
+  department_id INT UNSIGNED NOT NULL,
+  description TEXT NULL,
+  status ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
+  created_by INT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_sub_stocks_code (code),
+  INDEX idx_sub_stocks_department_status (department_id, status),
+  CONSTRAINT fk_sub_stocks_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_sub_stocks_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS sub_stock_assignments (
+  sub_stock_id INT UNSIGNED NOT NULL,
+  user_id INT UNSIGNED NOT NULL,
+  assignment_role ENUM('supervisor','storekeeper') NOT NULL,
+  assigned_by INT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (sub_stock_id, user_id, assignment_role),
+  INDEX idx_sub_stock_assignments_user_role (user_id, assignment_role),
+  CONSTRAINT fk_sub_stock_assignments_sub_stock FOREIGN KEY (sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_sub_stock_assignments_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_sub_stock_assignments_assigned_by FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS suppliers (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(180) NOT NULL,
@@ -71,8 +100,9 @@ CREATE TABLE IF NOT EXISTS procurement_committee_members (
 CREATE TABLE IF NOT EXISTS items (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   department_id INT UNSIGNED NULL,
+  sub_stock_id INT UNSIGNED NULL,
   storage_location VARCHAR(150) NULL,
-  sku VARCHAR(50) NOT NULL UNIQUE,
+  sku VARCHAR(50) NOT NULL,
   name VARCHAR(180) NOT NULL,
   category VARCHAR(100) NOT NULL,
   unit VARCHAR(30) NOT NULL DEFAULT 'unit',
@@ -80,7 +110,11 @@ CREATE TABLE IF NOT EXISTS items (
   reorder_level INT UNSIGNED NOT NULL DEFAULT 10,
   unit_cost DECIMAL(12,2) NOT NULL DEFAULT 0,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  CONSTRAINT fk_items_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
+  UNIQUE KEY uq_items_sub_stock_sku (sub_stock_id, sku),
+  UNIQUE KEY uq_items_id_sub_stock (id, sub_stock_id),
+  INDEX idx_items_sub_stock (sub_stock_id),
+  CONSTRAINT fk_items_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+  CONSTRAINT fk_items_sub_stock FOREIGN KEY (sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS requisitions (
@@ -288,6 +322,7 @@ CREATE TABLE IF NOT EXISTS message_attachments (
 CREATE TABLE IF NOT EXISTS inventory_movements (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   item_id INT UNSIGNED NOT NULL,
+  sub_stock_id INT UNSIGNED NULL,
   user_id INT UNSIGNED NULL,
   movement_type ENUM('Receipt','Issue','Adjustment') NOT NULL,
   direction ENUM('In','Out') NOT NULL DEFAULT 'In',
@@ -309,9 +344,32 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
   CONSTRAINT fk_movement_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_movement_requester FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_movement_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+  CONSTRAINT fk_movement_sub_stock FOREIGN KEY (sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_movement_item_sub_stock FOREIGN KEY (item_id, sub_stock_id) REFERENCES items(id, sub_stock_id) ON DELETE RESTRICT,
   INDEX idx_movements_item_date (item_id, created_at),
+  INDEX idx_movements_sub_stock_date (sub_stock_id, created_at),
   UNIQUE KEY uq_inventory_movement_reference (reference_no),
   UNIQUE KEY uq_inventory_movement_idempotency (idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS inventory_transfers (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  reference VARCHAR(40) NOT NULL UNIQUE,
+  source_sub_stock_id INT UNSIGNED NOT NULL,
+  destination_sub_stock_id INT UNSIGNED NOT NULL,
+  source_item_id INT UNSIGNED NOT NULL,
+  destination_item_id INT UNSIGNED NOT NULL,
+  quantity INT UNSIGNED NOT NULL,
+  comments TEXT NULL,
+  created_by INT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_inventory_transfer_source_sub_stock FOREIGN KEY (source_sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inventory_transfer_destination_sub_stock FOREIGN KEY (destination_sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inventory_transfer_source_item FOREIGN KEY (source_item_id) REFERENCES items(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inventory_transfer_destination_item FOREIGN KEY (destination_item_id) REFERENCES items(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inventory_transfer_source_item_stock FOREIGN KEY (source_item_id, source_sub_stock_id) REFERENCES items(id, sub_stock_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inventory_transfer_destination_item_stock FOREIGN KEY (destination_item_id, destination_sub_stock_id) REFERENCES items(id, sub_stock_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inventory_transfer_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS inventory_movement_attachments (
@@ -758,12 +816,15 @@ CREATE TABLE IF NOT EXISTS goods_receipts (
   procurement_signed_by INT UNSIGNED NULL,
   procurement_signed_at DATETIME NULL,
   signature_workflow_status ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Completed') NOT NULL DEFAULT 'Not required',
+  stockkeeper_submitted_by INT UNSIGNED NULL,
+  stockkeeper_submitted_at DATETIME NULL,
   comments TEXT NULL,
   idempotency_key VARCHAR(80) NULL,
   receipt_method ENUM('supplier_grn','procurement','manual') NOT NULL DEFAULT 'supplier_grn',
   UNIQUE KEY uq_goods_receipt_idempotency (idempotency_key),
   CONSTRAINT fk_grn_po FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE SET NULL,
   CONSTRAINT fk_grn_user FOREIGN KEY (received_by) REFERENCES users(id),
+  CONSTRAINT fk_grn_stockkeeper_submitter FOREIGN KEY (stockkeeper_submitted_by) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_grn_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
 );
 
@@ -774,9 +835,16 @@ CREATE TABLE IF NOT EXISTS goods_receipt_items (
   item_id INT UNSIGNED NOT NULL,
   description TEXT NULL,
   quantity INT UNSIGNED NOT NULL,
+  reported_quantity INT UNSIGNED NULL,
   comment TEXT NULL,
   delivered_quantity INT UNSIGNED NULL,
   damaged_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+  accepted_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+  stockkeeper_rejected_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+  stockkeeper_status ENUM('Pending','Partially accepted','Accepted','Rejected','Clarification') NOT NULL DEFAULT 'Pending',
+  stockkeeper_comments TEXT NULL,
+  stockkeeper_user_id INT UNSIGNED NULL,
+  stockkeeper_reviewed_at DATETIME NULL,
   `condition` VARCHAR(40) NULL,
   comments TEXT NULL,
   department_id INT UNSIGNED NULL,
@@ -785,7 +853,26 @@ CREATE TABLE IF NOT EXISTS goods_receipt_items (
   CONSTRAINT fk_grn_item_receipt FOREIGN KEY (goods_receipt_id) REFERENCES goods_receipts(id) ON DELETE CASCADE,
   CONSTRAINT fk_grn_item_po_line FOREIGN KEY (purchase_order_item_id) REFERENCES purchase_order_items(id) ON DELETE SET NULL,
   CONSTRAINT fk_grn_item_catalog FOREIGN KEY (item_id) REFERENCES items(id),
-  CONSTRAINT fk_grn_item_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
+  CONSTRAINT fk_grn_item_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+  CONSTRAINT fk_grn_item_stockkeeper FOREIGN KEY (stockkeeper_user_id) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_grn_item_stockkeeper_status (stockkeeper_status, goods_receipt_id)
+);
+
+CREATE TABLE IF NOT EXISTS goods_receipt_item_decisions (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  goods_receipt_item_id INT UNSIGNED NOT NULL,
+  stockkeeper_user_id INT UNSIGNED NOT NULL,
+  decision ENUM('Accept','Reject','Clarification') NOT NULL,
+  accepted_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+  rejected_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+  comments TEXT NULL,
+  idempotency_key VARCHAR(80) NOT NULL,
+  decided_at DATETIME NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_grn_item_decision_idempotency (idempotency_key),
+  INDEX idx_grn_item_decision_history (goods_receipt_item_id, decided_at),
+  CONSTRAINT fk_grn_item_decision_line FOREIGN KEY (goods_receipt_item_id) REFERENCES goods_receipt_items(id) ON DELETE CASCADE,
+  CONSTRAINT fk_grn_item_decision_user FOREIGN KEY (stockkeeper_user_id) REFERENCES users(id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS invoices (
@@ -1162,8 +1249,12 @@ CREATE TABLE IF NOT EXISTS store_requests (
   department_id INT UNSIGNED NULL,
   requisition_id INT UNSIGNED NULL,
   purpose TEXT NOT NULL,
+  destination VARCHAR(255) NULL,
+  request_comments TEXT NULL,
+  requester_response TEXT NULL,
+  idempotency_key VARCHAR(80) NULL,
   status ENUM('Pending','Approved','Rejected','Issued') NOT NULL DEFAULT 'Pending',
-  stockkeeper_decision ENUM('Pending','Accepted','Rejected') NOT NULL DEFAULT 'Pending',
+  stockkeeper_decision ENUM('Pending','Accepted','Rejected','Clarification') NOT NULL DEFAULT 'Pending',
   stockkeeper_decision_by INT UNSIGNED NULL,
   stockkeeper_decision_at DATETIME NULL,
   stockkeeper_comments TEXT NULL,
@@ -1184,6 +1275,7 @@ CREATE TABLE IF NOT EXISTS store_requests (
   CONSTRAINT fk_store_request_requisition FOREIGN KEY (requisition_id) REFERENCES requisitions(id) ON DELETE SET NULL,
   CONSTRAINT fk_store_request_routed_by FOREIGN KEY (routed_by_supervisor) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_store_request_decided_by FOREIGN KEY (stockkeeper_decision_by) REFERENCES users(id) ON DELETE SET NULL,
+  UNIQUE KEY uq_store_request_idempotency (idempotency_key),
   UNIQUE KEY uq_store_request_requisition (requisition_id)
 );
 

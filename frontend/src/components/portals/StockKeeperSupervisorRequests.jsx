@@ -23,6 +23,13 @@ function deriveGroupStatus(group) {
   const issued = group.lines.reduce((sum, line) => sum + Math.max(0, Number(line.issuedQuantity) || 0), 0);
   const remaining = group.lines.reduce((sum, line) => sum + Math.max(0, Number(line.remainingQuantity) || 0), 0);
   if (group.decision === 'Rejected') return 'Rejected by Stock Keeper';
+  if (group.decision === 'Clarification') return 'Returned for Clarification';
+  if (group.isDirect && group.decision === 'Accepted') {
+    const requested = group.lines.reduce((sum, line) => sum + (Number(line.requestedQuantity) || 0), 0);
+    const authorized = group.lines.reduce((sum, line) => sum + (Number(line.authorizedQuantity) || 0), 0);
+    if (issued > 0) return remaining > 0 || authorized < requested ? 'Partially Fulfilled' : 'Completed';
+    return authorized < requested ? 'Partially Accepted' : 'Accepted';
+  }
   if (group.requisitionStatus === 'Returned to Supervisor') return 'Returned to Supervisor';
   if ((group.requestStatus === 'Issued' || remaining === 0) && issued > 0) return 'Fully Issued / Completed';
   if (issued > 0 && remaining > 0) return 'Partially Issued';
@@ -53,6 +60,7 @@ function groupRequests(rows) {
         supervisorComments: row.supervisorComments,
         requisitionStatus: row.requisitionStatus,
         requestStatus: row.requestStatus,
+        isDirect: row.requisitionId == null,
         decision: row.stockkeeperDecision || 'Pending',
         verificationOutcome: row.verificationOutcome || '',
         verificationSupervisorResponse: row.verificationSupervisorResponse || '',
@@ -146,6 +154,18 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       requestId: group.requestId,
       reference: group.reference,
       decision: next,
+      direct: group.isDirect,
+      lines: group.isDirect ? group.lines.map((line) => ({
+        storeRequestItemId: line.storeRequestItemId,
+        itemName: line.itemName,
+        unit: line.unit || 'unit',
+        requested: Number(line.requestedQuantity) || 0,
+        available: Number(line.availableForAuthorization ?? line.availableBalance) || 0,
+        acceptedQuantity: String(Math.min(
+          Number(line.requestedQuantity) || 0,
+          Number(line.availableForAuthorization ?? line.availableBalance) || 0
+        ))
+      })) : [],
       comments: '',
       reason: ''
     });
@@ -225,7 +245,13 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       const result = await portalApi.decideStockRequest(decision.requestId, {
         decision: decision.decision,
         comments: decision.comments,
-        reason: decision.reason
+        reason: decision.reason,
+        lines: decision.direct && decision.decision === 'Accepted'
+          ? decision.lines.map((line) => ({
+            storeRequestItemId: line.storeRequestItemId,
+            acceptedQuantity: Number(line.acceptedQuantity)
+          }))
+          : undefined
       });
       setNotice(result.message || `${decision.decision} request ${decision.reference}.`);
       setDecision(null);
@@ -389,7 +415,10 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
                         && <button type="button" onClick={() => openVerification(group)} className={primaryButtonClass()}>
                           <ClipboardCheck size={13} />Verify Stock
                         </button>}
-                      {group.decision === 'Pending' && <>
+                      {group.decision === 'Pending' && <>{group.isDirect && <button type="button"
+                        onClick={() => openDecision(group, 'Clarification')} className={secondaryButtonClass()}>
+                        <TriangleAlert size={13} />Return for Clarification
+                      </button>}
                         <button type="button" onClick={() => openDecision(group, 'Accepted')} className={primaryButtonClass()}><CheckCircle2 size={13} />Accept Request</button>
                         <button type="button" onClick={() => openDecision(group, 'Rejected')} className={secondaryButtonClass()}><XCircle size={13} />Reject</button>
                       </>}
@@ -423,6 +452,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
           <p><strong>Requester:</strong> {detail.request?.requester || '—'}</p>
           <p><strong>Department:</strong> {detail.request?.department || '—'}</p>
           <p><strong>Supervisor:</strong> {detail.request?.supervisorName || '—'}</p>
+          <p><strong>Destination:</strong> {detail.request?.destination || detail.request?.location || '—'}</p>
           <p><strong>Supervisor action:</strong> {detail.request?.supervisorDecision || 'Routing only'}</p>
           <p><strong>Action recorded at:</strong> {dateTimeLabel(detail.request?.supervisorDecisionAt) || '—'}</p>
           <p><strong>Status:</strong> {statusLabel(detail.request?.status || (detail.request?.isNew ? 'New Request' : 'Pending Stock Keeper Review'))}</p>
@@ -432,6 +462,7 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
           <p><strong>Budget code:</strong> {detail.request?.budgetCode || '—'}</p>
         </div>
         <p className="rounded-lg border border-subtle bg-white p-3"><strong>Purpose:</strong> {detail.request?.justification || detail.request?.purpose || '—'}</p>
+        {detail.request?.requestComments && <p className="rounded-lg border border-subtle bg-white p-3"><strong>Supervisor remarks:</strong> {detail.request.requestComments}</p>}
         {(detail.request?.supervisorComments || detail.request?.supervisorNotes || detail.request?.stockkeeperComments || detail.request?.rejectionReason) && <div className="rounded-lg border border-subtle bg-white p-3">
           {detail.request?.supervisorComments && <p><strong>Supervisor comments:</strong> {detail.request.supervisorComments}</p>}
           {detail.request?.supervisorNotes && <p className="mt-1"><strong>Supervisor routing note:</strong> {detail.request.supervisorNotes}</p>}
@@ -499,6 +530,21 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
           <TriangleAlert size={14} className="mt-0.5 shrink-0" />
           {entry.itemName}: {entry.unavailableQuantity} unavailable · {entry.reason} · {entry.status}
         </p>)}
+        {(detail.history || []).length > 0 && <div>
+          <h3 className="mb-2 font-bold">Stock request activity</h3>
+          <ol className="space-y-2">
+            {detail.history.map((entry) => <li key={entry.id} className="rounded-lg border border-subtle bg-white p-3">
+              <div className="flex flex-wrap justify-between gap-2">
+                <strong>{entry.action.replace(/_/g, ' ')}</strong>
+                <span>{dateTimeLabel(entry.createdAt)} · {entry.actor || 'System'}</span>
+              </div>
+              {entry.details?.comments && <p className="mt-1">Comment: {entry.details.comments}</p>}
+              {entry.details?.reason && <p className="mt-1">Reason: {entry.details.reason}</p>}
+              {entry.details?.response && <p className="mt-1">Response: {entry.details.response}</p>}
+              {entry.details?.referenceNo && <p className="mt-1">Stock Out reference: {entry.details.referenceNo}</p>}
+            </li>)}
+          </ol>
+        </div>}
       </div>}
     </Modal>}
 
@@ -506,21 +552,48 @@ export default function StockKeeperSupervisorRequests({ portalApi, query = {}, i
       <form onSubmit={submitDecision} className="space-y-3 text-xs text-black">
         <p className="rounded-lg border border-brand bg-white p-3">
           {decision.decision === 'Accepted'
-            ? 'Acceptance means you agree to process the request. It does not reserve stock or record an issue; stock changes only after the physical handover is confirmed.'
-            : 'Rejecting returns the request to the Supervisor. The original request and routing history remain unchanged.'}
+            ? decision.direct
+              ? 'Confirm the quantity you can authorize from the current available stock. Acceptance does not deduct inventory; only confirmed physical issue does.'
+              : 'Acceptance means you agree to process the request. It does not reserve stock or record an issue; stock changes only after the physical handover is confirmed.'
+            : decision.decision === 'Clarification'
+              ? 'Return this request to the Supervisor with the information you need. No stock is changed.'
+              : 'Rejecting returns the request to the Supervisor. The original request and routing history remain unchanged.'}
         </p>
+        {decision.direct && decision.decision === 'Accepted' && <TableScroll minWidth={520}>
+          <table className="w-full text-left text-xs">
+            <thead className="bg-white text-[10px] uppercase text-black">
+              <tr>{['Item', 'Requested', 'Available', 'Accepted quantity', 'Unit'].map((name) =>
+                <th key={name} className="px-2 py-2">{name}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y">
+              {decision.lines.map((line, index) => <tr key={line.storeRequestItemId}>
+                <td className="px-2 py-2 font-bold">{line.itemName}</td>
+                <td className="px-2 py-2">{line.requested}</td>
+                <td className="px-2 py-2">{line.available}</td>
+                <td className="px-2 py-2"><input type="number" min="0"
+                  max={Math.min(line.requested, line.available)} required value={line.acceptedQuantity}
+                  onChange={(event) => setDecision({
+                    ...decision,
+                    lines: decision.lines.map((current, lineIndex) => lineIndex === index
+                      ? { ...line, acceptedQuantity: event.target.value } : current)
+                  })} className="field h-9 w-24" /></td>
+                <td className="px-2 py-2">{line.unit}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </TableScroll>}
         {decision.decision === 'Rejected' && <label className="block font-bold">Rejection reason
           <textarea rows="3" required value={decision.reason} onChange={(event) => setDecision({ ...decision, reason: event.target.value })}
             className="field h-auto py-2" />
         </label>}
-        <label className="block font-bold">Comments for Supervisor and requester
-          <textarea rows="3" value={decision.comments} onChange={(event) => setDecision({ ...decision, comments: event.target.value })}
+        <label className="block font-bold">{decision.decision === 'Clarification' ? 'Clarification for Supervisor' : 'Comments for Supervisor and requester'}
+          <textarea rows="3" required={decision.decision === 'Clarification'} value={decision.comments} onChange={(event) => setDecision({ ...decision, comments: event.target.value })}
             className="field h-auto py-2" />
         </label>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => setDecision(null)} className={secondaryButtonClass()}>Cancel</button>
           <button type="submit" disabled={busy} className={primaryButtonClass()}>
-            <ClipboardCheck size={14} />{busy ? 'Saving…' : decision.decision === 'Accepted' ? 'Confirm acceptance' : 'Confirm rejection'}
+            <ClipboardCheck size={14} />{busy ? 'Saving…' : decision.decision === 'Accepted' ? 'Confirm acceptance' : decision.decision === 'Clarification' ? 'Return for clarification' : 'Confirm rejection'}
           </button>
         </div>
       </form>

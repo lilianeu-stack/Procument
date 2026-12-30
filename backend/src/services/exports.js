@@ -9,6 +9,8 @@ import { dateFilterClause, parseDateFilter } from '../utils/dates.js';
 import { withPortalIdentity } from '../utils/roles.js';
 import { departmentFamilyIds, placeholderList } from '../utils/department-family.js';
 import { hasApiPermission } from '../lib/route-permissions.js';
+import { loadStockkeeperSubStockIds } from './stockkeeper-scope.js';
+import { loadSupervisorSubStockIds } from './sub-stock-scope.js';
 import { getSettings } from './settings.js';
 import {
   RECEIVED_STATUS_GROUPS, REQUISITION_STATUS
@@ -449,21 +451,33 @@ const EXPORT_DEFINITIONS = {
     dateFields: { updated: 'i.updated_at' },
     defaultField: 'updated',
     textFilters: [
-      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ?)' }
+      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ? OR s.name LIKE ? OR s.code LIKE ? OR d.name LIKE ? OR p.name LIKE ?)' },
+      { key: 'category', clause: 'i.category = ?', exact: true },
+      { key: 'subStockId', clause: 'i.sub_stock_id = ?', exact: true },
+      { key: 'departmentId', clause: 'p.id = ?', exact: true },
+      { key: 'subDepartmentId', clause: 'd.id = ?', exact: true }
     ],
     customFilters: {
-      lowStock: { true: 'i.quantity <= i.reorder_level', 1: 'i.quantity <= i.reorder_level' }
+      lowStock: { true: 'i.quantity > 0 AND i.quantity <= i.reorder_level', 1: 'i.quantity > 0 AND i.quantity <= i.reorder_level' },
+      outOfStock: { true: 'i.quantity = 0', 1: 'i.quantity = 0' }
     },
     sortable: {
       item: 'i.name', sku: 'i.sku', category: 'i.category',
       quantity: 'i.quantity', status: 'i.quantity', updated: 'i.updated_at'
     },
     sql: `
-      SELECT i.sku AS SKU, i.name AS Item, i.category AS Category, i.unit AS Unit,
+      SELECT COALESCE(s.name, 'Unassigned') AS 'Sub-Stock',
+        COALESCE(s.code, '—') AS 'Sub-Stock code',
+        COALESCE(p.name, '—') AS Department, COALESCE(d.name, '—') AS 'Sub-Department',
+        i.sku AS SKU, i.name AS Item, i.category AS Category, i.unit AS Unit,
         i.quantity AS 'Quantity on hand', i.reorder_level AS 'Reorder level',
-        IF(i.quantity <= i.reorder_level, 'Low stock', 'OK') AS Status,
+        CASE WHEN i.quantity = 0 THEN 'Out of stock'
+          WHEN i.quantity <= i.reorder_level THEN 'Low stock' ELSE 'In stock' END AS Status,
         i.updated_at AS 'Updated at'
       FROM items i
+      LEFT JOIN sub_stocks s ON s.id = i.sub_stock_id
+      LEFT JOIN departments d ON d.id = s.department_id
+      LEFT JOIN departments p ON p.id = d.parent_id
       WHERE 1 = 1 {{dateFilter}}
       ORDER BY i.name`
   },
@@ -472,13 +486,32 @@ const EXPORT_DEFINITIONS = {
     role: ['storekeeper', 'procurement'],
     dateFields: { movement: 'COALESCE(m.movement_at, m.created_at)', created: 'm.created_at' },
     defaultField: 'movement',
+    textFilters: [
+      { key: 'search', clause: '(i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ? OR s.name LIKE ? OR s.code LIKE ? OR d.name LIKE ? OR p.name LIKE ?)' },
+      { key: 'category', clause: 'i.category = ?', exact: true },
+      { key: 'subStockId', clause: 'm.sub_stock_id = ?', exact: true },
+      { key: 'departmentId', clause: 'p.id = ?', exact: true },
+      { key: 'subDepartmentId', clause: 'd.id = ?', exact: true }
+    ],
+    customFilters: {
+      transactionType: {
+        In: "m.direction = 'In'",
+        Out: "m.direction = 'Out'"
+      }
+    },
     sql: `
-      SELECT m.id AS ID, i.sku AS SKU, i.name AS Item, m.movement_type AS Type,
+      SELECT COALESCE(s.name, 'Unassigned') AS 'Sub-Stock',
+        COALESCE(s.code, '—') AS 'Sub-Stock code',
+        COALESCE(p.name, '—') AS Department, COALESCE(d.name, '—') AS 'Sub-Department',
+        m.id AS ID, i.sku AS SKU, i.name AS Item, m.movement_type AS Type, m.direction AS Direction,
         m.quantity AS Quantity, m.source AS Source, m.balance_after AS Balance,
         COALESCE(u.name, '—') AS 'Recorded by',
         COALESCE(m.movement_at, m.created_at) AS 'Movement at'
       FROM inventory_movements m
       JOIN items i ON i.id = m.item_id
+      LEFT JOIN sub_stocks s ON s.id = m.sub_stock_id
+      LEFT JOIN departments d ON d.id = s.department_id
+      LEFT JOIN departments p ON p.id = d.parent_id
       LEFT JOIN users u ON u.id = m.user_id
       WHERE 1 = 1 {{dateFilter}}
       ORDER BY COALESCE(m.movement_at, m.created_at) DESC`
@@ -584,7 +617,7 @@ const EXPORT_DEFINITIONS = {
   },
   supervisorStock: {
     label: 'Department Stock Overview',
-    role: 'supervisor',
+    role: ['supervisor', 'approver', 'reviewer'],
     dateFields: { updated: 'i.updated_at' },
     defaultField: 'updated',
     scope: 'supervisor-stock',
@@ -641,6 +674,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperItems: {
     label: 'Stock Register',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { updated: 'i.updated_at' },
     defaultField: 'updated',
     textFilters: [
@@ -664,6 +698,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperTransactions: {
     label: 'Stock Transactions',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { movement: 'COALESCE(m.movement_at, m.created_at)', created: 'm.created_at' },
     defaultField: 'movement',
     textFilters: [
@@ -685,7 +720,7 @@ const EXPORT_DEFINITIONS = {
       FROM inventory_movements m
       JOIN items i ON i.id = m.item_id
       LEFT JOIN users u ON u.id = m.user_id
-      WHERE 1 = 1 {{dateFilter}}
+      WHERE m.sub_stock_id = i.sub_stock_id {{dateFilter}}
       ORDER BY COALESCE(m.movement_at, m.created_at) DESC, m.id DESC`
   },
   stockkeeperBinCard: {
@@ -706,9 +741,10 @@ const EXPORT_DEFINITIONS = {
             '' AS 'Updated by', 0 AS sortOrder
           FROM items i
           LEFT JOIN (
-            SELECT item_id, SUM(CASE WHEN direction = 'In' THEN quantity ELSE -quantity END) AS netMovement
-            FROM inventory_movements GROUP BY item_id
-          ) totals ON totals.item_id = i.id
+            SELECT item_id, sub_stock_id,
+              SUM(CASE WHEN direction = 'In' THEN quantity ELSE -quantity END) AS netMovement
+            FROM inventory_movements GROUP BY item_id, sub_stock_id
+          ) totals ON totals.item_id = i.id AND totals.sub_stock_id = i.sub_stock_id
           WHERE i.id = ?
           UNION ALL
           SELECT i.sku, i.name, i.unit,
@@ -729,6 +765,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperStockIn: {
     label: 'Stock In',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { movement: 'COALESCE(m.movement_at, m.created_at)', created: 'm.created_at' },
     defaultField: 'movement',
     textFilters: [
@@ -770,12 +807,13 @@ const EXPORT_DEFINITIONS = {
       LEFT JOIN goods_receipts gr ON gr.id = m.goods_receipt_id
       LEFT JOIN departments d ON d.id = COALESCE(m.department_id, i.department_id)
       LEFT JOIN users u ON u.id = m.user_id
-      WHERE m.direction = 'In' {{dateFilter}}
+      WHERE m.direction = 'In' AND m.sub_stock_id = i.sub_stock_id {{dateFilter}}
       ORDER BY COALESCE(m.movement_at, m.created_at) DESC, m.id DESC`
   },
   stockkeeperStockOut: {
     label: 'Stock Out',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { movement: 'COALESCE(m.movement_at, m.created_at)', created: 'm.created_at' },
     defaultField: 'movement',
     textFilters: [
@@ -807,12 +845,13 @@ const EXPORT_DEFINITIONS = {
       LEFT JOIN departments d ON d.id = COALESCE(m.department_id, i.department_id)
       LEFT JOIN users req ON req.id = m.requester_id
       LEFT JOIN users u ON u.id = m.user_id
-      WHERE m.direction = 'Out' {{dateFilter}}
+      WHERE m.direction = 'Out' AND m.sub_stock_id = i.sub_stock_id {{dateFilter}}
       ORDER BY COALESCE(m.movement_at, m.created_at) DESC, m.id DESC`
   },
   stockkeeperCurrentBalance: {
     label: 'Current Stock Balance',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { updated: 'i.updated_at' },
     defaultField: 'updated',
     textFilters: [
@@ -845,6 +884,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperDepartmentStock: {
     label: 'Department Stock',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { updated: 'i.updated_at' },
     defaultField: 'updated',
     textFilters: [
@@ -883,6 +923,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperStockMovement: {
     label: 'Stock Movement',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { movement: 'COALESCE(m.movement_at, m.created_at)', created: 'm.created_at' },
     defaultField: 'movement',
     textFilters: [
@@ -914,12 +955,13 @@ const EXPORT_DEFINITIONS = {
       JOIN items i ON i.id = m.item_id
       LEFT JOIN departments d ON d.id = COALESCE(m.department_id, i.department_id)
       LEFT JOIN users u ON u.id = m.user_id
-      WHERE 1 = 1 {{dateFilter}}
+      WHERE m.sub_stock_id = i.sub_stock_id {{dateFilter}}
       ORDER BY COALESCE(m.movement_at, m.created_at) DESC, m.id DESC`
   },
   stockkeeperLowStock: {
     label: 'Low Stock',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { updated: 'i.updated_at' },
     defaultField: 'updated',
     textFilters: [
@@ -944,6 +986,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperDamagedGoods: {
     label: 'Damaged / Rejected Goods',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { received: 'gr.received_at', expected: 'gr.expected_at' },
     defaultField: 'received',
     textFilters: [
@@ -975,6 +1018,7 @@ const EXPORT_DEFINITIONS = {
   stockkeeperSupplierDeliveries: {
     label: 'Supplier Delivery / Receiving',
     role: 'storekeeper',
+    scope: 'stockkeeper-substocks',
     dateFields: { received: 'gr.received_at', expected: 'gr.expected_at' },
     defaultField: 'received',
     textFilters: [
@@ -2967,7 +3011,28 @@ async function reportScope(definition, query, user) {
       error.status = 400;
       throw error;
     }
-    return { clause: 'AND m.item_id = ?', params: [itemId, itemId] };
+    const subStockIds = await loadStockkeeperSubStockIds(pool, user.id);
+    if (!subStockIds.length) return { clause: 'AND 1 = 0', params: [itemId, itemId] };
+    const [[item]] = await pool.execute(
+      `SELECT sub_stock_id AS subStockId FROM items
+        WHERE id = ? AND sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`,
+      [itemId, ...subStockIds]
+    );
+    if (!item) {
+      const error = new Error('You are not assigned to this inventory item.');
+      error.status = 404;
+      throw error;
+    }
+    return {
+      clause: 'AND m.item_id = ? AND m.sub_stock_id = ?',
+      params: [itemId, itemId, Number(item.subStockId)]
+    };
+  }
+  if (definition.scope === 'stockkeeper-substocks') {
+    const subStockIds = await loadStockkeeperSubStockIds(pool, user.id);
+    return subStockIds.length
+      ? { clause: `AND i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`, params: subStockIds }
+      : { clause: 'AND 1 = 0', params: [] };
   }
   if (definition.scope === 'petty-cash-officer') {
     // Officers only report on the instructions assigned to them.
@@ -2981,24 +3046,20 @@ async function reportScope(definition, query, user) {
   if (definition.scope === 'petty-cash-emergency-requester') {
     return { clause: 'AND pr.requester_id = ?', params: [user.id] };
   }
+  if (definition.scope === 'supervisor-stock') {
+    const subStockIds = await loadSupervisorSubStockIds(
+      pool, user.id, user.departmentId ?? user.department_id
+    );
+    return subStockIds.length
+      ? { clause: `AND i.sub_stock_id IN (${placeholderList(subStockIds)})`, params: subStockIds }
+      : { clause: 'AND 1 = 0', params: [] };
+  }
   if (!assignedRoles(user).has('supervisor')) return { clause: '', params: [] };
   const [[account]] = await pool.execute('SELECT department_id FROM users WHERE id = ?', [user.id]);
   if (!account?.department_id) {
     const error = new Error('Your account is not assigned to a Department.');
     error.status = 403;
     throw error;
-  }
-  if (definition.scope === 'supervisor-stock') {
-    const departmentIds = await departmentFamilyIds(pool, account.department_id);
-    if (!departmentIds.length) {
-      const error = new Error('Your assigned Department could not be resolved.');
-      error.status = 403;
-      throw error;
-    }
-    return {
-      clause: `AND (i.department_id IN (${placeholderList(departmentIds)}) OR i.department_id IS NULL)`,
-      params: departmentIds
-    };
   }
   return {
     clause: 'AND u.department_id = ?',
@@ -3146,7 +3207,7 @@ export async function fetchExportRows(key, query, user) {
   // scope predicates at the shared filter placeholder.
   const isBinCard = definition.scope === 'bin-card-item';
   const params = isBinCard
-    ? [scope.params[0], ...dateParams, ...textParams, scope.params[1]]
+    ? [scope.params[0], ...dateParams, ...textParams, ...scope.params.slice(1)]
     : [...dateParams, ...textParams, ...scope.params];
   const clause = dateClause + textClause + (isBinCard ? '' : scope.clause);
   const sql = applySort(

@@ -583,6 +583,9 @@ function personRoleSlugs(person) {
 }
 
 function permissionLabel(permission) {
+  if (permission.actionSlug === 'access_internal_conferencing') {
+    return 'Internal Video & Audio Conferencing';
+  }
   const action = humanizeRbacName(permission.action);
   const subject = humanizeRbacName(permission.subject);
   const label = `${action.charAt(0).toUpperCase()}${action.slice(1)} ${subject}`;
