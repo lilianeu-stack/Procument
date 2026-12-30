@@ -29,7 +29,7 @@ export default function AppLayout({
         onDeleteNotification={onDeleteNotification} onViewAllNotifications={onViewAllNotifications}
         busy={notificationBusy} onLogout={onLogout} onProfile={() => onNavigate(PROFILE_PAGE)} />
       <div className="w-full max-w-none px-5 pb-10 pt-7 sm:px-8">
-        {page !== 'Suppliers' && page !== 'Purchase orders' && page !== 'Documents for payment' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
+        {page !== 'Suppliers' && page !== 'Purchase orders' && page !== 'Documents for payment' && page !== 'Stock Overview' && page !== 'Stock overview' && page !== 'Stock movements' && page !== 'Goods receipts' &&
           page !== 'Email Inbox' && page !== RECEIVED_REQUESTS_PAGE && page !== 'RFQs' && (isOverview ? <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <h1 className="display-font text-[30px] font-extrabold leading-tight tracking-[-0.02em] sm:text-[34px]">Dashboard</h1>
@@ -45,14 +45,14 @@ export default function AppLayout({
           </button>}
         </header> : <div className="mb-6">
           <div className="mb-2 w-fit rounded-full bg-white px-2.5 py-1 text-[9px] font-extrabold uppercase tracking-[.14em] text-black">{portalLabel}</div>
-          <h1 className="display-font text-[25px] font-extrabold tracking-tight">{page === 'Users' ? 'Users Management' : page}</h1>
+          <h1 className="display-font text-[25px] font-extrabold tracking-tight">{page === 'Users' ? 'Users Management' : page === 'Stock overview' ? 'Stock Overview' : page}</h1>
           <p className="mt-1 text-xs text-black">{page === 'Goods receipts'
             ? 'Review deliveries received against purchase orders and direct stock sources.'
             : page === 'Suppliers'
 
                 ? 'Manage supplier contacts, ratings, and approval status.'
-                : page === 'Stock overview'
-                  ? 'Monitor stock on hand, reorder thresholds, and item costs.'
+                : page === 'Stock Overview' || page === 'Stock overview'
+                  ? 'View Sub-Stock balances, stock status, and inventory movements.'
                     : page === 'Stock movements'
                       ? 'Review recorded receipts, issues, and inventory balance changes.'
                       : page === 'Store requests'

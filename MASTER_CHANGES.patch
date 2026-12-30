@@ -1,0 +1,1791 @@
+﻿diff --git a/backend/database/schema.sql b/backend/database/schema.sql
+index 348f76e..c8a95aa 100644
+--- a/backend/database/schema.sql
++++ b/backend/database/schema.sql
+@@ -1319,6 +1319,7 @@ CREATE TABLE IF NOT EXISTS notification_read_receipts (
+   notification_id BIGINT UNSIGNED NOT NULL,
+   user_id INT UNSIGNED NOT NULL,
+   read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
++  dismissed_at TIMESTAMP NULL DEFAULT NULL,
+   PRIMARY KEY (notification_id, user_id),
+   CONSTRAINT fk_notification_read_notification FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE,
+   CONSTRAINT fk_notification_read_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+diff --git a/backend/package.json b/backend/package.json
+index eca9474..027cc01 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -11,7 +11,6 @@
+     "admin:reset-password": "node src/scripts/reset-admin-password.js",
+     "google:rotate-token-key": "node src/scripts/rotate-google-token-key.js",
+     "committee:reconcile": "node src/scripts/reconcile-committee-majority.js",
+-    "cleanup:user-data": "node src/scripts/cleanup-user-data.js",
+     "test": "node --test --test-concurrency=1"
+   },
+   "dependencies": {
+diff --git a/backend/src/config/db.js b/backend/src/config/db.js
+index 69dfcb1..d59a588 100644
+--- a/backend/src/config/db.js
++++ b/backend/src/config/db.js
+@@ -838,11 +838,15 @@ export async function applySchemaMigrations() {
+       notification_id BIGINT UNSIGNED NOT NULL,
+       user_id INT UNSIGNED NOT NULL,
+       read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
++      dismissed_at TIMESTAMP NULL DEFAULT NULL,
+       PRIMARY KEY (notification_id, user_id),
+       CONSTRAINT fk_notification_read_notification FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE,
+       CONSTRAINT fk_notification_read_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+     )
+   `);
++  if (!(await columnExists('notification_read_receipts', 'dismissed_at'))) {
++    await pool.query('ALTER TABLE notification_read_receipts ADD COLUMN dismissed_at TIMESTAMP NULL DEFAULT NULL AFTER read_at');
++  }
+ 
+   // Explicit recipients of a Supervisor-routed request. Department scope is
+   // the default, but an assignment is the authoritative per-request grant and
+diff --git a/backend/src/routes/notifications.js b/backend/src/routes/notifications.js
+index c8551a8..a52b884 100644
+--- a/backend/src/routes/notifications.js
++++ b/backend/src/routes/notifications.js
+@@ -4,6 +4,7 @@ import { markNotificationRead } from '../lib/notification-reads.js';
+ import {
+   countNotifications,
+   createNotificationRecord,
++  dismissAllNotifications,
+   dismissNotification,
+   getNotification,
+   listNotifications,
+@@ -70,6 +71,29 @@ router.patch('/:id/read', async (req, res, next) => {
+   } catch (error) { return next(error); }
+ });
+ 
++router.delete('/', async (req, res, next) => {
++  let connection;
++  let transactionOpen = false;
++  try {
++    connection = await pool.getConnection();
++    await connection.beginTransaction();
++    transactionOpen = true;
++    await dismissAllNotifications(connection, req.user.id);
++    await connection.commit();
++    transactionOpen = false;
++    const counts = await countNotifications(pool, req.user.id);
++    return res.json({ message: 'All notifications deleted.', counts });
++  } catch (error) {
++    if (connection && transactionOpen) {
++      try { await connection.rollback(); }
++      catch (rollbackError) { error.rollbackError = rollbackError; }
++    }
++    return next(error);
++  } finally {
++    if (connection) connection.release();
++  }
++});
++
+ router.delete('/:id', async (req, res, next) => {
+   try {
+     const id = notificationId(req.params.id);
+diff --git a/backend/src/scripts/cleanup-user-data.js b/backend/src/scripts/cleanup-user-data.js
+deleted file mode 100644
+index d0edbc5..0000000
+--- a/backend/src/scripts/cleanup-user-data.js
++++ /dev/null
+@@ -1,95 +0,0 @@
+-import dotenv from 'dotenv';
+-import mysql from 'mysql2/promise';
+-import { fileURLToPath } from 'node:url';
+-
+-const envPath = fileURLToPath(new URL('../../.env', import.meta.url));
+-dotenv.config({ path: envPath });
+-
+-const execute = process.argv.includes('--execute');
+-
+-const preservedTables = new Set([
+-  'schema_migrations',
+-  'departments',
+-  'users',
+-  'roles',
+-  'permissions',
+-  'role_permissions',
+-  'user_roles',
+-  'user_permissions',
+-  'google_email_connection',
+-  'google_email_messages',
+-  'application_settings',
+-  'procurement_committee_members'
+-]);
+-
+-const pool = mysql.createPool({
+-  host: process.env.DB_HOST,
+-  port: Number(process.env.DB_PORT || 3307),
+-  user: process.env.DB_USER,
+-  password: process.env.DB_PASSWORD || '',
+-  database: process.env.DB_NAME,
+-  waitForConnections: true,
+-  connectionLimit: 5
+-});
+-
+-function quoteIdentifier(identifier) {
+-  return `\`${String(identifier).replaceAll('`', '``')}\``;
+-}
+-
+-try {
+-  const [tableRows] = await pool.query(
+-    `SELECT TABLE_NAME AS tableName
+-       FROM information_schema.TABLES
+-      WHERE TABLE_SCHEMA = DATABASE()
+-        AND TABLE_TYPE = 'BASE TABLE'
+-      ORDER BY TABLE_NAME`
+-  );
+-
+-  const removableTables = tableRows
+-    .map((row) => row.tableName)
+-    .filter((tableName) => !preservedTables.has(tableName));
+-
+-  const counts = [];
+-  for (const tableName of removableTables) {
+-    const [rows] = await pool.query(
+-      `SELECT COUNT(*) AS total FROM ${quoteIdentifier(tableName)}`
+-    );
+-    counts.push({ tableName, total: Number(rows[0].total) });
+-  }
+-
+-  const populated = counts.filter((row) => row.total > 0);
+-  console.log(execute ? 'Removing user-entered data...' : 'Dry run: no data will be changed.');
+-  console.log(`Preserved account/system tables: ${[...preservedTables].sort().join(', ')}`);
+-  console.log(`Operational tables found: ${removableTables.length}`);
+-  console.log(`Populated operational tables: ${populated.length}`);
+-
+-  for (const row of populated) {
+-    console.log(`  ${row.tableName}: ${row.total} row(s)`);
+-  }
+-
+-  if (!execute) {
+-    console.log('Run again with --execute to apply the cleanup.');
+-  } else {
+-    const connection = await pool.getConnection();
+-    try {
+-      await connection.beginTransaction();
+-      await connection.query('SET FOREIGN_KEY_CHECKS = 0');
+-
+-      for (const { tableName } of counts) {
+-        await connection.query(`DELETE FROM ${quoteIdentifier(tableName)}`);
+-      }
+-
+-      await connection.query('SET FOREIGN_KEY_CHECKS = 1');
+-      await connection.commit();
+-      console.log('Cleanup completed successfully.');
+-    } catch (error) {
+-      await connection.rollback();
+-      await connection.query('SET FOREIGN_KEY_CHECKS = 1');
+-      throw error;
+-    } finally {
+-      connection.release();
+-    }
+-  }
+-} finally {
+-  await pool.end();
+-}
+diff --git a/backend/src/services/notification-service.js b/backend/src/services/notification-service.js
+index 6fc01df..6233515 100644
+--- a/backend/src/services/notification-service.js
++++ b/backend/src/services/notification-service.js
+@@ -135,7 +135,8 @@ export async function getNotification(connection, id, userId) {
+   const [rows] = await connection.execute(
+     `SELECT ${NOTIFICATION_COLUMNS}
+       ${NOTIFICATION_JOIN}
+-      WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)`,
++      WHERE n.id = ? AND (n.user_id = ? OR n.user_id IS NULL)
++        AND (n.user_id IS NOT NULL OR nr.dismissed_at IS NULL)`,
+     [userId, id, userId]
+   );
+   return normalizeNotificationRow(rows[0]);
+@@ -213,6 +214,7 @@ export async function listNotifications(connection, userId, options = {}) {
+     `SELECT ${NOTIFICATION_COLUMNS}
+       ${NOTIFICATION_JOIN}
+       WHERE (n.user_id = ? OR n.user_id IS NULL)
++        AND (n.user_id IS NOT NULL OR nr.dismissed_at IS NULL)
+         AND ${VALID_NOTIFICATION_SQL}
+         AND (${condition})
+       ORDER BY n.created_at DESC, n.id DESC
+@@ -233,7 +235,9 @@ export async function countNotifications(connection, userId) {
+        COALESCE(SUM(CASE WHEN n.notification_type = 'information' THEN 1 ELSE 0 END), 0) AS information,
+        COALESCE(SUM(CASE WHEN n.notification_type = 'stock_issuance' THEN 1 ELSE 0 END), 0) AS stock_issuance
+       ${NOTIFICATION_JOIN}
+-      WHERE (n.user_id = ? OR n.user_id IS NULL) AND ${VALID_NOTIFICATION_SQL}`,
++      WHERE (n.user_id = ? OR n.user_id IS NULL)
++        AND (n.user_id IS NOT NULL OR nr.dismissed_at IS NULL)
++        AND ${VALID_NOTIFICATION_SQL}`,
+     [userId, userId, userId]
+   );
+   return {
+@@ -258,11 +262,23 @@ export async function dismissNotification(connection, userId, id) {
+     await connection.execute('DELETE FROM notifications WHERE id = ? AND user_id = ?', [id, userId]);
+     return { id, dismissed: true };
+   }
+-  // A shared row cannot be deleted for everyone. Dismissing it records this
+-  // reader's receipt so the notice stays available to other recipients.
+   await connection.execute(
+-    'INSERT IGNORE INTO notification_read_receipts (notification_id, user_id) VALUES (?, ?)',
++    `INSERT INTO notification_read_receipts (notification_id, user_id, dismissed_at)
++      VALUES (?, ?, UTC_TIMESTAMP())
++      ON DUPLICATE KEY UPDATE dismissed_at = UTC_TIMESTAMP()`,
+     [id, userId]
+   );
+   return { id, dismissed: false, read: true };
+ }
++
++export async function dismissAllNotifications(connection, userId) {
++  await connection.execute(
++    `INSERT INTO notification_read_receipts (notification_id, user_id, dismissed_at)
++      SELECT n.id, ?, UTC_TIMESTAMP()
++      FROM notifications n
++      WHERE n.user_id IS NULL AND ${VALID_NOTIFICATION_SQL}
++      ON DUPLICATE KEY UPDATE dismissed_at = UTC_TIMESTAMP()`,
++    [userId]
++  );
++  await connection.execute('DELETE FROM notifications WHERE user_id = ?', [userId]);
++}
+diff --git a/backend/test/export-security.test.js b/backend/test/export-security.test.js
+index cd6b6ab..75a8045 100644
+--- a/backend/test/export-security.test.js
++++ b/backend/test/export-security.test.js
+@@ -85,10 +85,6 @@ test('emergency request exports require EmergencyPayment read access', () => {
+ });
+ 
+ test('report downloads render genuine PDF, Excel and BOM/CRLF CSV formats', async () => {
+-<<<<<<< HEAD
+-
+-=======
+->>>>>>> 409b859824df785262400447895be3779b527a61
+   const report = {
+     label: 'QA Register',
+     filters: 'None',
+diff --git a/backend/test/notification-service.test.js b/backend/test/notification-service.test.js
+new file mode 100644
+index 0000000..c5ffbd8
+--- /dev/null
++++ b/backend/test/notification-service.test.js
+@@ -0,0 +1,23 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { dismissAllNotifications } from '../src/services/notification-service.js';
++
++test('delete all removes personal notices and dismisses broadcasts for this user only', async () => {
++  const calls = [];
++  const connection = {
++    async execute(sql, params) {
++      calls.push({ sql, params });
++      return [{ affectedRows: 1 }, []];
++    }
++  };
++
++  await dismissAllNotifications(connection, 27);
++
++  assert.equal(calls.length, 2);
++  assert.match(calls[0].sql, /INSERT INTO notification_read_receipts/);
++  assert.match(calls[0].sql, /n\.user_id IS NULL/);
++  assert.match(calls[0].sql, /ON DUPLICATE KEY UPDATE dismissed_at/);
++  assert.deepEqual(calls[0].params, [27]);
++  assert.match(calls[1].sql, /DELETE FROM notifications WHERE user_id = \?/);
++  assert.deepEqual(calls[1].params, [27]);
++});
+diff --git a/backend/test/procurement-goods-review.test.js b/backend/test/procurement-goods-review.test.js
+index 9e14b09..9a7d868 100644
+--- a/backend/test/procurement-goods-review.test.js
++++ b/backend/test/procurement-goods-review.test.js
+@@ -345,4 +345,3 @@ test('Procurement-only users see a restricted Finance payment stage', async () =
+   assert.equal(financeStage.documents[0].status, 'Restricted');
+   assert.match(financeStage.documents[0].message, /permissions do not allow access/i);
+ });
+-
+diff --git a/backend/test/procurement-review.test.js b/backend/test/procurement-review.test.js
+index ed2dc88..9bf4cc8 100644
+--- a/backend/test/procurement-review.test.js
++++ b/backend/test/procurement-review.test.js
+@@ -246,4 +246,3 @@ test('Procurement users retain the existing generic review for Finance-routed Se
+   assert.equal(result.review.stages.length, 6);
+   assert.equal(result.review.stages[0].key, 'request');
+ });
+-
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index a273456..a7e101a 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -18,12 +18,14 @@ import PortalMessages from './components/portals/PortalMessages.jsx';
+ import PortalNotifications from './components/portals/PortalNotifications.jsx';
+ import PortalProfile from './components/portals/PortalProfile.jsx';
+ import PaymentWorkspace from './components/portals/PaymentWorkspace.jsx';
++import FinancePaymentDocumentsPage from './pages/FinancePaymentDocumentsPage.jsx';
+ import DocumentArchivePage from './components/portals/DocumentArchivePage.jsx';
+ import SupervisorOverview from './components/portals/SupervisorOverview.jsx';
+ import SupervisorRequesters from './components/portals/SupervisorRequesters.jsx';
+ import SupervisorRequests from './components/portals/SupervisorRequests.jsx';
+ import SupervisorApprovals from './components/portals/SupervisorApprovals.jsx';
+ import SupervisorStock from './components/portals/SupervisorStock.jsx';
++import SupervisorGoodsReceipts from './components/portals/SupervisorGoodsReceipts.jsx';
+ import StockKeeperDashboard from './components/portals/StockKeeperDashboard.jsx';
+ import StockKeeperNotifications from './components/portals/StockKeeperNotifications.jsx';
+ import StockKeeperBinCards from './components/portals/StockKeeperBinCards.jsx';
+@@ -50,7 +52,7 @@ import {
+   ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, canAccessPermission, canonicalPage, defaultPageForPortal,
+   defaultPageForUser, portalForPage, portalForRole, portalsForUser, recoveryTargetForUser,
+   resolvePageForUser, roleLabelForUser,
+-  PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
++  PAYMENT_DOCUMENTS_PAGE, PORTALS, PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE, rolesForUser,
+   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE
+ } from './utils/access.js';
+ import { buildRoute, parseRoute, readRouteFromLocation } from './utils/routes.js';
+@@ -75,7 +77,7 @@ const initialData = {
+   rfqs: [],
+   quotations: [],
+   purchaseOrders: [],
+-  goodsReceipts: [], grnSuppliers: [],
++  goodsReceipts: [], grnSuppliers: [], pendingProcurementSignatures: [],
+   invoices: [],
+   storeRequests: [],
+   users: [],
+@@ -200,8 +202,7 @@ async function loadPortalExtras(portal, page, user = null) {
+       ]);
+       return { approvalRequests, requesters: users };
+     }
+-    if (page === 'My Procurement Requests' || page === 'My Request History'
+-      || page === 'Create Purchase Request') {
++    if (page === 'My Procurement Requests' || page === 'Create Purchase Request') {
+       return { requesterRequests: await api(`/portal/requester/requisitions${toQuery({ page: 1, limit: 10 })}`) };
+     }
+     if (page === 'Stock Overview') {
+@@ -218,6 +219,7 @@ export default function App() {
+   const [route, setRoute] = useState(readRoute);
+   const [data, setData] = useState(initialData);
+   const [search, setSearch] = useState('');
++  const [headerRequestReference, setHeaderRequestReference] = useState({ requestId: '', reference: '' });
+   const [loading, setLoading] = useState(false);
+   const [error, setError] = useState('');
+   const [mobileNav, setMobileNav] = useState(false);
+@@ -259,6 +261,15 @@ export default function App() {
+     setMobileNav(false);
+   }
+ 
++  const onRequestReferenceChange = useCallback((requestId, reference) => {
++    const normalizedId = String(requestId || '');
++    const normalizedReference = String(reference || '');
++    setHeaderRequestReference((current) =>
++      current.requestId === normalizedId && current.reference === normalizedReference
++        ? current
++        : { requestId: normalizedId, reference: normalizedReference });
++  }, []);
++
+   useEffect(() => {
+     const onHashChange = () => setRoute(readRoute());
+     window.addEventListener('hashchange', onHashChange);
+@@ -461,7 +472,8 @@ export default function App() {
+         const empty = {
+           requisitions: [], receivedRequests: [], inventory: { items: [] }, suppliers: { suppliers: [] },
+           rfqs: { rfqs: [] }, purchaseOrders: { purchaseOrders: [] }, goodsReceipts: { goodsReceipts: [] },
+-          grnSuppliers: { sentSuppliers: [] }, invoices: { invoices: [] }, storeRequests: { storeRequests: [] },
++          grnSuppliers: { sentSuppliers: [] }, pendingProcurementSignatures: { goodsReceipts: [] },
++          invoices: { invoices: [] }, storeRequests: { storeRequests: [] },
+           notifications: { notifications: [] }, committee: { members: [] }
+         };
+         const needsRequisitions = may('Requisitions') || may('Approvals')
+@@ -471,7 +483,7 @@ export default function App() {
+           .includes(activePage);
+         const [
+           dashboard, requisitions, receivedRequests, inventory, suppliers, rfqs, purchaseOrders,
+-          goodsReceipts, grnSuppliers, invoices, storeRequests, notifications, committee,
++          goodsReceipts, grnSuppliers, pendingProcurementSignatures, invoices, storeRequests, notifications, committee,
+           receivedRequestStats, rfqStats
+         ] = await Promise.all([
+           activePage === 'Overview' && may('Overview') ? api('/dashboard') : Promise.resolve(null),
+@@ -497,6 +509,9 @@ export default function App() {
+           may('Goods receipts')
+             ? api('/goods-receipts/sent-suppliers')
+             : Promise.resolve(empty.grnSuppliers),
++          may('Goods receipts') && ['admin', 'procurement'].includes(user.role)
++            ? api('/goods-receipts/pending-procurement-signatures')
++            : Promise.resolve(empty.pendingProcurementSignatures),
+           Promise.resolve(empty.invoices),
+           may('Store requests') ? api(filtered('/store-requests')) : Promise.resolve(empty.storeRequests),
+           may('Notifications') ? api('/notifications') : Promise.resolve(empty.notifications),
+@@ -543,6 +558,7 @@ export default function App() {
+           purchaseOrders: purchaseOrders.purchaseOrders || [],
+           goodsReceipts: goodsReceipts.goodsReceipts || [],
+           grnSuppliers: grnSuppliers.sentSuppliers || [],
++          pendingProcurementSignatures: pendingProcurementSignatures.goodsReceipts || [],
+           invoices: invoices.invoices || [],
+           storeRequests: storeRequests.storeRequests || [], notifications: notifications.notifications || [],
+           committeeMembers: committee.members || [],
+@@ -723,6 +739,11 @@ export default function App() {
+       resubmitRequesterRequest: (id, payload = {}) => post(`/portal/requester/requisitions/${id}/resubmit`, payload),
+       getSupervisorRequests: (params = {}) => api(`/portal/supervisor/requisitions${toQuery(params)}`),
+       getSupervisorRequest: (id) => api(`/portal/supervisor/requisitions/${id}`),
++      getSupervisorGoodsReceipts: () => api('/portal/supervisor/goods-receipts'),
++      signSupervisorGoodsReceipt: (id, signature) =>
++        post(`/portal/supervisor/goods-receipts/${id}/signature`, { signature }),
++      getPendingProcurementSignatures: () => api('/goods-receipts/pending-procurement-signatures'),
++      getReceiptsAwaitingReviewerForward: () => api('/goods-receipts/pending-reviewer-forward'),
+       decideRequest: (id, payload) => post(`/portal/supervisor/requisitions/${id}/decision`, payload),
+       getHodRequests: (params = {}) => api(`/portal/hod/requisitions${toQuery(params)}`),
+       getHodRequest: (id) => api(`/portal/hod/requisitions/${id}`),
+@@ -822,6 +843,11 @@ export default function App() {
+         await refreshSidebarCounts();
+         return result;
+       },
++      deleteAllNotifications: async () => {
++        const result = await api('/notifications', { method: 'DELETE' });
++        await refreshSidebarCounts();
++        return result;
++      },
+       getStockItems: (params = {}) => api(`/portal/stockkeeper/items${toQuery(params)}`),
+       getBinCard: (id) => api(`/portal/stockkeeper/items/${id}`),
+       getStockOverview: (params = {}) => api(`/portal/stockkeeper/stock-overview${toQuery(params)}`),
+@@ -1071,6 +1097,8 @@ export default function App() {
+     onRequisitionDecision: (id, decision) => mutate(`/requisitions/${id}/decision`, { decision }, 'PATCH'),
+     onAddItem: (form) => mutate('/inventory/items', form),
+     onCreateSupplierGRN: (form) => mutate('/goods-receipts/from-supplier', form),
++    onSignProcurementGRN: (id, signature) =>
++      mutate(`/goods-receipts/${id}/procurement-signature`, { signature }, 'PATCH'),
+     onSupplierDecision: (purchaseOrderId, decision, reason) =>
+       mutate('/goods-receipts/supplier-decision', { purchaseOrderId, decision, reason }),
+     onCreateSupplier: (form) => mutate('/suppliers', form),
+@@ -1132,6 +1160,7 @@ export default function App() {
+     onStoreDecision: (id, decision) => mutate(`/store-requests/${id}/decision`, { decision }, 'PATCH'),
+     onIssueStoreRequest: (id) => mutate(`/store-requests/${id}/issue`, {}, 'PATCH'),
+     onCreateUser: (form) => mutate('/admin/users', form),
++    onImportCommitteeMembers: (form) => mutate('/admin/users/import-committee-members', form),
+     onToggleUser: (id, active) => mutate(`/admin/users/${id}/status`, { active }, 'PATCH'),
+     onCreateDepartment: (form) => mutate('/admin/departments', form),
+     onDepartmentUsers: (id) => api(`/admin/departments/${id}/users`),
+@@ -1145,12 +1174,26 @@ export default function App() {
+     onUserActivity: (id) => api(`/admin/users/${id}/activity`),
+     onGetRbacRoles: () => api('/admin/rbac/roles'),
+     onGetAssignableRoles: () => api('/admin/users/assignable-roles'),
++    onGetUserPermissions: () => api('/admin/rbac/users/permissions'),
+     onGetRbacPermissions: () => api('/admin/rbac/permissions'),
+     onCreateRbacRole: (form) => mutate('/admin/rbac/roles', form),
+     onUpdateRbacRole: (slug, form) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, form, 'PUT'),
+     onDeleteRbacRole: (slug) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}`, {}, 'DELETE'),
+     onUpdateUserRoles: (id, roleSlugs) => mutate(`/admin/rbac/users/${id}/roles`, { roleSlugs }, 'PUT'),
+-    onUpdateUserPermissions: (id, permissionSlugs) => mutate(`/admin/rbac/users/${id}/permissions`, { permissionSlugs }, 'PUT'),
++    onUpdateUserPermissions: async (id, permissionSlugs) => {
++      const result = await mutate(`/admin/rbac/users/${id}/permissions`, { permissionSlugs }, 'PUT');
++      if (Number(id) === Number(user?.id)) {
++        setData((current) => ({
++          ...current,
++          users: current.users.map((person) => Number(person.id) === Number(id)
++            ? { ...person, permissionSlugs: result.permissionSlugs }
++            : person)
++        }));
++      } else {
++        await loadData();
++      }
++      return result;
++    },
+     onUpdateRolePermissions: (slug, permissionSlugs) => mutate(`/admin/rbac/roles/${encodeURIComponent(slug)}/permissions`, { permissionSlugs }, 'PUT'),
+     onCreateRbacPermission: (form) => mutate('/admin/rbac/permissions', form),
+     onUpdateRbacPermission: (id, form) => mutate(`/admin/rbac/permissions/${id}`, form, 'PATCH'),
+@@ -1166,16 +1209,40 @@ export default function App() {
+     : portal === 'finance' ? 'Finance Dashboard'
+       : portal === 'hod' ? 'HOD Dashboard'
+         : portal === 'petty-cash' ? 'Petty Cash Dashboard' : 'Dashboard';
++  const isProcessingPage = activePage === PROCUREMENT_PROCESSING_PAGE;
++  const isReceivedRequestsPage = activePage === RECEIVED_REQUESTS_PAGE;
++  const headerRequestId = isReceivedRequestsPage
++    ? route.query?.view || route.query?.request || ''
++    : isProcessingPage ? route.query?.request || route.query?.view || '' : '';
++  const headerReference = headerRequestReference.requestId === String(headerRequestId)
++    ? headerRequestReference.reference : '';
++  const headerBreadcrumbs = isProcessingPage || isReceivedRequestsPage
++    ? [
++      { label: 'Dashboard', onClick: () => go('admin', 'Overview') },
++      {
++        label: 'Request received',
++        ...(isProcessingPage || (isReceivedRequestsPage && headerRequestId)
++          ? { onClick: () => go('admin', RECEIVED_REQUESTS_PAGE) } : {})
++      },
++      ...(headerRequestId ? [{
++        label: headerReference || 'Request details',
++        ...(isProcessingPage ? {
++          onClick: () => go('admin', RECEIVED_REQUESTS_PAGE, { view: headerRequestId })
++        } : {})
++      }] : []),
++      ...(isProcessingPage ? [{ label: 'Continue processing' }] : [])
++    ]
++    : null;
+   const shellProps = {
+     user: displayUser,
+     portal: activePortal,
+     page: activePage,
++    headerBreadcrumbs,
+     hidePageHeading: (portal === 'supervisor' && (
+       activePage === 'My Department'
+       || activePage === 'Procurement Requests'
+       || activePage === 'Stock Overview'
+       || activePage === 'My Procurement Requests'
+-      || activePage === 'My Request History'
+       || activePage === 'Create Purchase Request'
+     )),
+     counts: sidebarCounts,
+@@ -1235,6 +1302,7 @@ export default function App() {
+           loading={loading}
+           counts={sidebarCounts}
+           onOpenNotification={openNotification}
++          onRequestReferenceChange={onRequestReferenceChange}
+           navigate={(nextPage, nextQuery) => go('admin', nextPage, nextQuery)}
+           dateFilter={activeFilter}
+           onDateFilterChange={setDateFilter}
+@@ -1308,6 +1376,8 @@ export default function App() {
+       />;
+     } else if (activePage === PROFILE_PAGE) {
+       portalContent = <PortalProfile user={displayUser} summary={data.portalSummary} portal={portal} onUpdated={applyProfileUpdate} />;
++    } else if (portal === 'finance' && activePage === PAYMENT_DOCUMENTS_PAGE) {
++      portalContent = <FinancePaymentDocumentsPage />;
+     } else if (portal === 'hod' && activePage === 'PO Approvals') {
+       portalContent = <Suspense fallback={<div role="status" className="p-8 text-sm text-black">Loading purchase order approvalsÔÇª</div>}>
+         <PurchaseOrderApprovalsPage portalApi={portalApi} initial={extras.poApprovals} query={route.query || {}} user={displayUser} />
+@@ -1400,14 +1470,13 @@ export default function App() {
+       portalContent = <SupervisorRequests portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.supervisorRequests} user={displayUser} />;
+     } else if (activePage === 'Approvals') {
+       portalContent = <SupervisorApprovals portalApi={portalApi} query={route.query || {}} navigate={navigatePage} initial={extras.approvalRequests} user={displayUser} />;
+-    } else if (activePage === 'My Procurement Requests' || activePage === 'My Request History') {
++    } else if (activePage === 'My Procurement Requests') {
+       portalContent = <RequesterRequests
+         key={activePage}
+         portalApi={portalApi}
+         query={route.query || {}}
+         navigate={navigatePage}
+-        history={activePage === 'My Request History'}
+-        initial={activePage === 'My Request History' ? null : extras.requesterRequests}
++        initial={extras.requesterRequests}
+         user={displayUser}
+         summary={data.portalSummary}
+       />;
+@@ -1415,6 +1484,8 @@ export default function App() {
+       portalContent = <CreatePurchaseRequestModal portalApi={portalApi} query={route.query || {}} navigate={navigatePage} user={displayUser} />;
+     } else if (activePage === 'Stock Overview') {
+       portalContent = <SupervisorStock portalApi={portalApi} initial={extras.stock} user={displayUser} />;
++    } else if (activePage === 'Good Received Notes') {
++      portalContent = <SupervisorGoodsReceipts portalApi={portalApi} />;
+     } else if (activePage === 'Department Messages') {
+       portalContent = <PortalMessages
+         portal="supervisor"
+diff --git a/frontend/src/components/layout/Sidebar.jsx b/frontend/src/components/layout/Sidebar.jsx
+index b82b7ef..3f5394c 100644
+--- a/frontend/src/components/layout/Sidebar.jsx
++++ b/frontend/src/components/layout/Sidebar.jsx
+@@ -1,13 +1,13 @@
+ import {
+   Activity, Archive, ArrowDownToLine, Bell, Boxes, Building2, ChevronLeft, ChevronRight,
+-  ClipboardCheck, ClipboardList, FileBarChart, FileText, History, Inbox, KeyRound,
++  ClipboardCheck, ClipboardList, FileBarChart, FileText, Inbox, KeyRound,
+   LayoutDashboard, Mail, MessageSquare, PackageCheck, PackagePlus, PackageSearch, ShoppingCart,
+   Siren, Truck, UserRound, Users, Video, Wallet
+ } from 'lucide-react';
+ import BrandLogo from '../ui/BrandLogo.jsx';
+ import SidebarBadge from '../ui/SidebarBadge.jsx';
+ import {
+-  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROCUREMENT_COMMITTEE_PAGE, PROFILE_PAGE,
++  ACCESS_CONTROL_PAGE, DOCUMENT_ARCHIVE_PAGE, canAccessPage, PROFILE_PAGE,
+   PURCHASE_ORDERS_PAGE, RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, workspacePageGroupsForUser
+ } from '../../utils/access.js';
+ import { roleNavigationGroupsForUser } from '../../utils/roleNavigation.js';
+@@ -22,19 +22,19 @@ const groups = [
+     { name: INTERNAL_MEETINGS_PAGE, icon: Video },
+     { name: 'Notifications', icon: Bell },
+     { name: PURCHASE_ORDERS_PAGE, icon: ShoppingCart },
+-    { name: 'Goods receipts', icon: ArrowDownToLine },
++    { name: 'Documents for payment', icon: FileText },
+     { name: 'Suppliers', icon: Truck }
+   ] },
+   { section: 'INVENTORY', links: [
+     { name: 'Stock overview', icon: Boxes },
+     { name: 'Stock movements', icon: Activity },
++    { name: 'Goods receipts', icon: ArrowDownToLine },
+     { name: 'Store requests', icon: ArrowDownToLine }
+   ] },
+   { section: 'ADMINISTRATION', links: [
+     { name: 'Users', icon: Users },
+     { name: ACCESS_CONTROL_PAGE, icon: KeyRound },
+     { name: 'Audit logs', icon: Activity },
+-    { name: PROCUREMENT_COMMITTEE_PAGE, icon: Users },
+     { name: PROFILE_PAGE, icon: UserRound }
+   ] }
+ ];
+@@ -49,7 +49,6 @@ const pageIcons = {
+   'Stock Overview': Boxes,
+   'Requester Dashboard': LayoutDashboard,
+   'My Procurement Requests': ClipboardList,
+-  'My Request History': History,
+   'Create Purchase Request': ClipboardList,
+   Dashboard: LayoutDashboard,
+   'Requests from Supervisors': ClipboardCheck,
+@@ -60,6 +59,7 @@ const pageIcons = {
+   'Inventory Reports': FileBarChart,
+   'Finance Dashboard': LayoutDashboard,
+   'Payment Requests': Wallet,
++  'Documents for payment': FileText,
+   'All Documents': Archive,
+   'HOD Dashboard': LayoutDashboard,
+   'Petty Cash Dashboard': LayoutDashboard,
+diff --git a/frontend/src/components/portals/PaymentWorkspace.jsx b/frontend/src/components/portals/PaymentWorkspace.jsx
+index 02216d9..52613a4 100644
+--- a/frontend/src/components/portals/PaymentWorkspace.jsx
++++ b/frontend/src/components/portals/PaymentWorkspace.jsx
+@@ -739,8 +739,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
+ 
+           <section className="space-y-4">
+             <div>
+-              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Request details</p>
+-              <p className="mt-1 text-xs text-black/70">Enter the emergency request information.</p>
++              <p className="text-[10px] font-bold uppercase tracking-widest text-black">Request details</p>
++              <p className="mt-1 text-xs text-black">Enter the emergency request information.</p>
+             </div>
+             <label className="block text-xs font-bold">Request title
+               <input required maxLength={180} value={emergencyForm.title}
+@@ -778,8 +778,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
+           {emergencyForm.requestType === 'GOODS' && <section className="space-y-4 border-t border-subtle pt-4">
+             <div className="flex flex-wrap items-start justify-between gap-3">
+               <div>
+-                <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Items</p>
+-                <p className="mt-1 text-xs text-black/70">Add the items needed for this goods request.</p>
++                <p className="text-[10px] font-bold uppercase tracking-widest text-black">Items</p>
++                <p className="mt-1 text-xs text-black">Add the items needed for this goods request.</p>
+               </div>
+               <button type="button" onClick={() => setEmergencyForm((current) => ({
+                 ...current,
+@@ -796,7 +796,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
+                         ...current,
+                         items: current.items.filter((_, i) => i !== index)
+                       }))}
+-                      className="text-xs font-semibold text-red-600 hover:underline">Remove</button>}
++                      className="text-xs font-semibold text-black hover:underline">Remove</button>}
+                   </div>
+                   <div className="grid gap-3 sm:grid-cols-2">
+                     <label className="block text-xs font-bold">Item name
+@@ -839,8 +839,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
+ 
+           <section className="space-y-4 border-t border-subtle pt-4">
+             <div>
+-              <p className="text-[10px] font-bold uppercase tracking-widest text-black/60">Approver &amp; payment</p>
+-              <p className="mt-1 text-xs text-black/70">Select the approver and the payment method for this emergency request.</p>
++              <p className="text-[10px] font-bold uppercase tracking-widest text-black">Approver &amp; payment</p>
++              <p className="mt-1 text-xs text-black">Select the approver and the payment method for this emergency request.</p>
+             </div>
+             <div className="grid gap-4 sm:grid-cols-2">
+               <label className="block text-xs font-bold">Approver name
+diff --git a/frontend/src/components/portals/PortalPlaceholder.jsx b/frontend/src/components/portals/PortalPlaceholder.jsx
+index 30e9832..0c6ad73 100644
+--- a/frontend/src/components/portals/PortalPlaceholder.jsx
++++ b/frontend/src/components/portals/PortalPlaceholder.jsx
+@@ -1,6 +1,6 @@
+ import {
+   Bell, Building2, ClipboardCheck, ClipboardList,
+-  FilePlus2, History, UserRound, UsersRound
++  FilePlus2, UserRound, UsersRound
+ } from 'lucide-react';
+ import SharedUserProfile from './SharedUserProfile.jsx';
+ import Breadcrumbs from '../ui/Breadcrumbs.jsx';
+@@ -14,8 +14,7 @@ const pageMeta = {
+   'Procurement Requests': { icon: ClipboardList, description: 'Procurement requests raised within your Department.' },
+   Approvals: { icon: ClipboardCheck, description: 'Department-level approval review area.' },
+   'My Procurement Requests': { icon: ClipboardList, description: 'Purchase requests you have submitted.' },
+-  'Create Purchase Request': { icon: FilePlus2, description: 'The purchase request builder for your Department.' },
+-  'My Request History': { icon: History, description: 'A history of your submitted procurement requests.' }
++  'Create Purchase Request': { icon: FilePlus2, description: 'The purchase request builder for your Department.' }
+ };
+ 
+ export default function PortalPlaceholder({ portal, page, user, summary, notifications = [], onNavigate }) {
+diff --git a/frontend/src/components/portals/RequestDetail.jsx b/frontend/src/components/portals/RequestDetail.jsx
+index 582d92b..640c3d6 100644
+--- a/frontend/src/components/portals/RequestDetail.jsx
++++ b/frontend/src/components/portals/RequestDetail.jsx
+@@ -1,11 +1,8 @@
+ import { useEffect, useState } from 'react';
+-import { FileText, Info, MessageSquare, Pencil, Send } from 'lucide-react';
++import { Info, MessageSquare, Pencil, Send } from 'lucide-react';
+ import Modal from '../ui/Modal.jsx';
+-import MaterialRequestDocument from '../documents/MaterialRequestDocument.jsx';
+ import StatusBadge from '../ui/StatusBadge.jsx';
+ import DownloadButton from '../ui/DownloadButton.jsx';
+-import PrintButton from '../ui/PrintButton.jsx';
+-import PrintHeader from '../ui/PrintHeader.jsx';
+ import {
+   AttachmentPicker, KeyValue,
+   PageHeader, PortalBadge, TableScroll, primaryButtonClass, secondaryButtonClass
+@@ -47,7 +44,6 @@ export default function RequestDetail({
+   const [response, setResponse] = useState('');
+   const [files, setFiles] = useState([]);
+   const [pendingDecision, setPendingDecision] = useState('');
+-  const [showOfficial, setShowOfficial] = useState(false);
+   const [routingComments, setRoutingComments] = useState('');
+   const [confirmForwardDestination, setConfirmForwardDestination] = useState('');
+   const [clarificationResponse, setClarificationResponse] = useState('');
+@@ -157,11 +153,6 @@ export default function RequestDetail({
+   }
+ 
+   return <Modal title={`Request ┬À ${displayReference}`} size="xl" onClose={onClose}>
+-    <PrintHeader
+-      title={requisition.title || displayReference}
+-      reference={displayReference}
+-      dates={`Requested ${dateTimeLabel(requestedAt)}`}
+-    />
+     <PageHeader
+       eyebrow={requisition.department || 'Department'}
+       title={requisition.title || displayReference}
+@@ -169,13 +160,9 @@ export default function RequestDetail({
+       actions={<div className="flex flex-wrap items-center gap-2">
+         <StatusBadge value={status} />
+         {isSupervisor && <PortalBadge tone="slate">Supervisor routing only</PortalBadge>}
+-        <button type="button" onClick={() => setShowOfficial(true)} className={secondaryButtonClass()}>
+-          <FileText size={14} />Official form
+-        </button>
+         {onEdit && canEditRequisition(requisition, user) && <button type="button" onClick={onEdit} className={secondaryButtonClass()}>
+           <Pencil size={14} />{isDraft(status) ? 'Edit official form' : 'Correct request'}
+         </button>}
+-        <PrintButton label="Print Request" />
+         <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download PDF" />
+         <DownloadButton type="requisition" id={requisition.id} format="xlsx" label="Download Excel" />
+       </div>}
+@@ -443,22 +430,6 @@ export default function RequestDetail({
+       </div>}
+     </DetailSection>}
+ 
+-    {isSupervisor && (requisition.routingDestination || requisition.routedAt || requisition.forwardedBySupervisor) &&
+-      <DetailSection title="Forwarding history">
+-        <dl className="grid gap-3 text-xs sm:grid-cols-2">
+-          <div><dt className="font-bold">Destination</dt>
+-            <dd>{requisition.routingDestination === 'Procurement' ? 'Procurement Office'
+-              : requisition.routingDestination || (requisition.forwardedBySupervisor ? 'Procurement Office' : 'ÔÇö')}</dd>
+-          </div>
+-          <div><dt className="font-bold">Forwarded by</dt><dd>{requisition.routedByName || requisition.forwardedByName || requisition.supervisorName || 'ÔÇö'}</dd></div>
+-          <div><dt className="font-bold">Date and time</dt><dd>{dateTimeLabel(requisition.routedAt || requisition.forwardedAt) || 'ÔÇö'}</dd></div>
+-          <div><dt className="font-bold">Status</dt><dd>{status}</dd></div>
+-          {requisition.routingComments && <div className="sm:col-span-2">
+-            <dt className="font-bold">Forwarding comments</dt><dd>{requisition.routingComments}</dd>
+-          </div>}
+-        </dl>
+-      </DetailSection>}
+-
+     {stockIssuances.length > 0 && <DetailSection title="Stock Issuance Details">
+       <div className="space-y-3">
+         {stockIssuances.map((entry) => {
+@@ -510,15 +481,5 @@ export default function RequestDetail({
+         </div>)}
+       </div>
+     </DetailSection>}
+-
+-    {showOfficial && <Modal title="Official material request form" size="xl" onClose={() => setShowOfficial(false)}>
+-      <div className="no-print mb-4 flex flex-wrap justify-end gap-2">
+-        <PrintButton label="Print official form" />
+-        <DownloadButton type="requisition" id={requisition.id} format="pdf" label="Download PDF" />
+-      </div>
+-      <div className="max-h-[65vh] overflow-auto rounded-lg border border-brand bg-white p-3">
+-        <MaterialRequestDocument requisition={requisition} />
+-      </div>
+-    </Modal>}
+   </Modal>;
+ }
+diff --git a/frontend/src/components/portals/RequesterDashboard.jsx b/frontend/src/components/portals/RequesterDashboard.jsx
+index d744977..5fe07e0 100644
+--- a/frontend/src/components/portals/RequesterDashboard.jsx
++++ b/frontend/src/components/portals/RequesterDashboard.jsx
+@@ -7,7 +7,6 @@ import { requisitionDisplayReference } from '../../utils/requisitionDisplay.js';
+ import { secondaryButtonClass } from './PortalUi.jsx';
+ 
+ const REQUESTS_PAGE = 'My Procurement Requests';
+-const HISTORY_PAGE = 'My Request History';
+ const CREATE_PAGE = 'Create Purchase Request';
+ 
+ function WorkspaceCard({ label, value, note, icon: Icon, onClick, testId }) {
+@@ -40,8 +39,7 @@ export default function RequesterDashboard({
+   const quickLinks = [
+     { page: 'Requester Dashboard', label: 'Requester Dashboard', icon: ClipboardList },
+     { page: REQUESTS_PAGE, label: REQUESTS_PAGE, icon: Inbox },
+-    { page: CREATE_PAGE, label: CREATE_PAGE, icon: FilePlus2 },
+-    { page: HISTORY_PAGE, label: HISTORY_PAGE, icon: Clock3 }
++    { page: CREATE_PAGE, label: CREATE_PAGE, icon: FilePlus2 }
+   ];
+ 
+   const cards = [
+diff --git a/frontend/src/components/portals/RequesterRequests.jsx b/frontend/src/components/portals/RequesterRequests.jsx
+index 9eca5a2..7a7ac79 100644
+--- a/frontend/src/components/portals/RequesterRequests.jsx
++++ b/frontend/src/components/portals/RequesterRequests.jsx
+@@ -76,9 +76,9 @@ function filterSummary(filters, rangeError = '') {
+ }
+ 
+ export default function RequesterRequests({
+-  portalApi, query = {}, navigate, history = false, initial = null, user = null, summary = null
++  portalApi, query = {}, navigate, initial = null, user = null, summary = null
+ }) {
+-  const pageName = history ? 'My Request History' : 'My Procurement Requests';
++  const pageName = 'My Procurement Requests';
+   const departmentName = summary?.department?.name || user?.department || 'No Department assigned';
+   const requesterName = user?.name || 'Requester';
+   const requestedStatus = normalizeStatus(query.status);
+@@ -257,10 +257,9 @@ export default function RequesterRequests({
+           </select>
+         </label>
+         <div className="flex items-end gap-2">
+-          {!history && <button type="button" onClick={() => navigate('Create Purchase Request')} className={primaryButtonClass('min-h-10')}>
++          <button type="button" onClick={() => navigate('Create Purchase Request')} className={primaryButtonClass('min-h-10')}>
+             <FilePlus2 size={15} aria-hidden="true" />New Request
+           </button>
+-          }
+           {hasFilters && <button type="button" onClick={clearFilters}
+             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-brand bg-white px-3 text-[11px] font-bold text-black">
+             <X size={12} aria-hidden="true" />Clear filters
+@@ -314,8 +313,8 @@ export default function RequesterRequests({
+       </div>
+       <ErrorState message={error} onRetry={load} />
+       {loading && !result ? <LoadingState label="Loading your requestsÔÇª" /> : !requisitions.length ?
+-        <EmptyState title={history ? 'No request history yet' : 'No requests found'}
+-          description={history ? 'Requests you created will appear here as they move through the workflow.' : 'Use New Request to create your first purchase request.'} /> :
++        <EmptyState title="No requests found"
++          description="Use New Request to create your first purchase request." /> :
+         <>
+           <div className="overflow-hidden rounded-xl border border-brand bg-white">
+             <TableScroll minWidth={1080} label="My procurement requests table" className="scrollbar-hide">
+@@ -377,7 +376,7 @@ export default function RequesterRequests({
+                       <td className={`${CELL_CLASS} sticky right-0 z-10 whitespace-nowrap border-l border-subtle bg-white`}>
+                         <span className="inline-flex max-w-full items-center gap-1">
+                           <ViewButton onClick={() => openRequest(request.id)} title={`View ${displayReference}`} />
+-                          {!history && canEditRequisition(request, user) && <button
++                          {canEditRequisition(request, user) && <button
+                             type="button"
+                             title={`${isDraft(request.status) ? 'Edit' : 'Correct'} ${displayReference}`}
+                             aria-label={`${isDraft(request.status) ? 'Edit' : 'Correct'} ${displayReference}`}
+@@ -428,7 +427,7 @@ export default function RequesterRequests({
+       user={user}
+       onClose={closeRequest}
+       onMessage={(userId, request) => navigate('Messages', { userId, request })}
+-      onEdit={!history && canEditRequisition(detail, user)
++      onEdit={canEditRequisition(detail, user)
+         ? () => navigate('Create Purchase Request', { request: detail.id })
+         : undefined}
+       onChanged={async () => { await loadDetail(); await load(); }}
+diff --git a/frontend/src/components/portals/RoleBasedDashboard.jsx b/frontend/src/components/portals/RoleBasedDashboard.jsx
+index eb6fcb5..032bab0 100644
+--- a/frontend/src/components/portals/RoleBasedDashboard.jsx
++++ b/frontend/src/components/portals/RoleBasedDashboard.jsx
+@@ -1,7 +1,7 @@
+ import { useEffect, useState } from 'react';
+ import {
+   ArrowRight, Bell, Boxes, CheckCircle2, ClipboardCheck, ClipboardList,
+-  Clock3, History, Inbox, MessageSquare, Plus, UsersRound, XCircle
++  Clock3, Inbox, MessageSquare, Plus, UsersRound, XCircle
+ } from 'lucide-react';
+ import StatusBadge from '../ui/StatusBadge.jsx';
+ import {
+@@ -123,9 +123,6 @@ export default function RoleBasedDashboard({
+         {canAccessPage(user, 'Create Purchase Request') && <button type="button" onClick={() => onNavigate('Create Purchase Request')} className={primaryButtonClass()}>
+           <Plus size={14} />Create purchase request
+         </button>}
+-        {canAccessPage(user, 'My Request History') && <button type="button" onClick={() => onNavigate('My Request History')} className={secondaryButtonClass()}>
+-          <History size={14} />View history
+-        </button>}
+         {canAccessPage(user, messagesPage) && <button type="button" onClick={() => onNavigate(messagesPage)} className={secondaryButtonClass()}>
+           <MessageSquare size={14} />Messages{unreadMessages > 0 ? ` (${unreadMessages})` : ''}
+         </button>}
+diff --git a/frontend/src/components/portals/SupervisorGoodsReceipts.jsx b/frontend/src/components/portals/SupervisorGoodsReceipts.jsx
+index 6622efa..e9f295e 100644
+--- a/frontend/src/components/portals/SupervisorGoodsReceipts.jsx
++++ b/frontend/src/components/portals/SupervisorGoodsReceipts.jsx
+@@ -1,5 +1,7 @@
+ import { useEffect, useState } from 'react';
+ import { Check, ClipboardList, RotateCw } from 'lucide-react';
++import Modal from '../ui/Modal.jsx';
++import ViewButton from '../ui/ViewButton.jsx';
+ import PageCard, { EmptyState, ErrorMessage } from '../ui/PageCard.jsx';
+ import SignatureUpload from '../ui/SignatureUpload.jsx';
+ import {
+@@ -22,6 +24,7 @@ export default function SupervisorGoodsReceipts({ portalApi }) {
+   const [loading, setLoading] = useState(true);
+   const [busyId, setBusyId] = useState(null);
+   const [error, setError] = useState('');
++  const [selectedReceiptId, setSelectedReceiptId] = useState(null);
+ 
+   async function loadReceipts() {
+     setError('');
+@@ -37,6 +40,8 @@ export default function SupervisorGoodsReceipts({ portalApi }) {
+ 
+   useEffect(() => { void loadReceipts(); }, []);
+ 
++  const selectedReceipt = receipts.find((receipt) => receipt.id === selectedReceiptId);
++
+   async function returnReceipt(receipt) {
+     const signature = signatures[receipt.id];
+     if (!signature) {
+@@ -64,78 +69,25 @@ export default function SupervisorGoodsReceipts({ portalApi }) {
+       <RotateCw size={14} aria-hidden="true" />Refresh
+     </button>}
+   >
+-    <ErrorMessage>{error}</ErrorMessage>
++    {!selectedReceipt && <ErrorMessage>{error}</ErrorMessage>}
+     {loading ? <p role="status" className="p-6 text-sm text-black">Loading Good Received NotesÔÇª</p>
+-      : receipts.length ? <div className="space-y-4">
++      : receipts.length ? <div className="divide-y divide-subtle">
+         {receipts.map((receipt) => {
+-          const awaitingSignature = receipt.signatureWorkflowStatus === 'Pending supervisor';
+-          return <div key={receipt.id} className="space-y-4">
+-            <article className="official-document business-document">
+-              <DocumentHeader meta={[receipt.reference, receipt.receivingDepartment, 'Goods receipt']} />
+-              <DocumentTitle>GOOD RECEIVED NOTE</DocumentTitle>
+-
+-              <DocumentInfo>
+-                <DocumentField label="GRN reference" value={receipt.reference} />
+-                <DocumentField label="Status" value={signatureStatusLabel(receipt.signatureWorkflowStatus)} />
+-                <DocumentField label="Purchase order" value={receipt.purchaseOrder || 'ÔÇö'} />
+-                <DocumentField label="Supplier" value={receipt.supplier || receipt.suppliedBy || 'Supplier not recorded'} wide />
+-                <DocumentField label="Receiving Department" value={receipt.receivingDepartment || 'Department not recorded'} />
+-                <DocumentField label="GRN date" value={receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'} />
+-              </DocumentInfo>
+-
+-              <div className="overflow-x-auto">
+-                <table className="official-table">
+-                  <colgroup>
+-                    <col style={{ width: '34%' }} />
+-                    <col style={{ width: '14%' }} />
+-                    <col style={{ width: '16%' }} />
+-                    <col style={{ width: '36%' }} />
+-                  </colgroup>
+-                  <thead>
+-                    <tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
+-                      <th key={heading}>{heading}</th>)}</tr>
+-                  </thead>
+-                  <tbody>
+-                    {receipt.items.map((item, index) => <tr key={`${receipt.id}-${index}`}>
+-                      <td className="official-strong">{item.itemName}</td>
+-                      <td>{item.quantity}</td>
+-                      <td>{item.unit || 'unit'}</td>
+-                      <td>{item.comment || 'ÔÇö'}</td>
+-                    </tr>)}
+-                  </tbody>
+-                </table>
+-              </div>
+-
+-              {receipt.receivedSignature || receipt.verifiedSignature ? <DocumentSection title="Recorded signatures">
+-                <div className="grid gap-3 sm:grid-cols-2">
+-                  {receipt.receivedSignature && <div>
+-                    <h3 className="official-label">Received by ┬À {receipt.receivedByName || 'Name not recorded'}</h3>
+-                    <img src={receipt.receivedSignature} alt="Received by signature" className="max-h-16 max-w-full object-contain" />
+-                  </div>}
+-                  {receipt.verifiedSignature && <div>
+-                    <h3 className="official-label">Verified by ┬À {receipt.verifiedByName || 'Name not recorded'}</h3>
+-                    <img src={receipt.verifiedSignature} alt="Verified by signature" className="max-h-16 max-w-full object-contain" />
+-                  </div>}
+-                </div>
+-              </DocumentSection> : null}
+-
+-              {awaitingSignature && <DocumentSection title="Verified by signature">
+-                <SignatureUpload label="Upload signature image" value={signatures[receipt.id] || null}
+-                  onChange={(value) => setSignatures((current) => ({ ...current, [receipt.id]: value }))}
+-                  disabled={busyId === receipt.id} />
+-              </DocumentSection>}
+-            </article>
+-
+-            {awaitingSignature ? <div className="mx-auto flex max-w-[210mm] justify-end border-t border-subtle pt-4">
+-              <button type="button" onClick={() => void returnReceipt(receipt)}
+-                disabled={!signatures[receipt.id] || busyId === receipt.id} className={buttonClass}>
+-                <Check size={14} aria-hidden="true" />
+-                {busyId === receipt.id ? 'ReturningÔÇª' : 'Sign as Verified by and return to Procurement'}
+-              </button>
+-            </div> : receipt.signatureWorkflowStatus === 'Pending procurement'
+-              ? <p className="mx-auto max-w-[210mm] text-xs font-semibold text-black">Your Verified by signature was returned. Procurement will add the Received by signature next.</p>
+-              : <p className="mx-auto max-w-[210mm] text-xs font-semibold text-black">The Received by and Verified by signatures are complete.</p>}
+-          </div>;
++          return <article key={receipt.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
++            <div className="min-w-0">
++              <h2 className="truncate text-sm font-bold">{receipt.reference}</h2>
++              <p className="mt-1 text-xs text-black">
++                {receipt.purchaseOrder || 'No purchase order'} ┬À {receipt.supplier || receipt.suppliedBy || 'Supplier not recorded'}
++              </p>
++              <p className="mt-1 text-[11px] text-black">
++                {receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'} ┬À {signatureStatusLabel(receipt.signatureWorkflowStatus)}
++              </p>
++            </div>
++            <ViewButton onClick={() => {
++              setError('');
++              setSelectedReceiptId(receipt.id);
++            }} aria-label={`View Good Received Note ${receipt.reference}`} />
++          </article>;
+         })}
+       </div> : <EmptyState>
+         <div className="flex min-h-[220px] flex-col items-center justify-center px-6 py-10 text-center">
+@@ -148,5 +100,79 @@ export default function SupervisorGoodsReceipts({ portalApi }) {
+           </p>
+         </div>
+       </EmptyState>}
++    {selectedReceipt && <Modal
++      title={`Good Received Note ┬À ${selectedReceipt.reference}`}
++      size="xl"
++      onClose={() => setSelectedReceiptId(null)}
++    >
++      <ErrorMessage>{error}</ErrorMessage>
++      <article className="official-document business-document mx-auto max-w-[210mm]">
++        <DocumentHeader meta={[selectedReceipt.reference, selectedReceipt.receivingDepartment, 'Goods receipt']} />
++        <DocumentTitle>GOOD RECEIVED NOTE</DocumentTitle>
++
++        <DocumentInfo>
++          <DocumentField label="GRN reference" value={selectedReceipt.reference} />
++          <DocumentField label="Status" value={signatureStatusLabel(selectedReceipt.signatureWorkflowStatus)} />
++          <DocumentField label="Purchase order" value={selectedReceipt.purchaseOrder || 'ÔÇö'} />
++          <DocumentField label="Supplier" value={selectedReceipt.supplier || selectedReceipt.suppliedBy || 'Supplier not recorded'} wide />
++          <DocumentField label="Receiving Department" value={selectedReceipt.receivingDepartment || 'Department not recorded'} />
++          <DocumentField label="GRN date" value={selectedReceipt.grnDate ? dateLabel(selectedReceipt.grnDate) : 'Date not recorded'} />
++        </DocumentInfo>
++
++        <div className="overflow-x-auto">
++          <table className="official-table">
++            <colgroup>
++              <col style={{ width: '34%' }} />
++              <col style={{ width: '14%' }} />
++              <col style={{ width: '16%' }} />
++              <col style={{ width: '36%' }} />
++            </colgroup>
++            <thead>
++              <tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
++                <th key={heading}>{heading}</th>)}</tr>
++            </thead>
++            <tbody>
++              {selectedReceipt.items.map((item, index) => <tr key={`${selectedReceipt.id}-${index}`}>
++                <td className="official-strong">{item.itemName}</td>
++                <td>{item.quantity}</td>
++                <td>{item.unit || 'unit'}</td>
++                <td>{item.comment || 'ÔÇö'}</td>
++              </tr>)}
++            </tbody>
++          </table>
++        </div>
++
++        {selectedReceipt.receivedSignature || selectedReceipt.verifiedSignature ? <DocumentSection title="Recorded signatures">
++          <div className="grid gap-3 sm:grid-cols-2">
++            {selectedReceipt.receivedSignature && <div>
++              <h3 className="official-label">Received by ┬À {selectedReceipt.receivedByName || 'Name not recorded'}</h3>
++              <img src={selectedReceipt.receivedSignature} alt="Received by signature" className="max-h-16 max-w-full object-contain" />
++            </div>}
++            {selectedReceipt.verifiedSignature && <div>
++              <h3 className="official-label">Verified by ┬À {selectedReceipt.verifiedByName || 'Name not recorded'}</h3>
++              <img src={selectedReceipt.verifiedSignature} alt="Verified by signature" className="max-h-16 max-w-full object-contain" />
++            </div>}
++          </div>
++        </DocumentSection> : null}
++
++        {selectedReceipt.signatureWorkflowStatus === 'Pending supervisor' && <DocumentSection title="Verified by signature">
++          <SignatureUpload label="Upload signature image" value={signatures[selectedReceipt.id] || null}
++            onChange={(value) => setSignatures((current) => ({ ...current, [selectedReceipt.id]: value }))}
++            disabled={busyId === selectedReceipt.id} />
++        </DocumentSection>}
++      </article>
++
++      {selectedReceipt.signatureWorkflowStatus === 'Pending supervisor'
++        ? <div className="mx-auto flex max-w-[210mm] justify-end border-t border-subtle pt-4">
++          <button type="button" onClick={() => void returnReceipt(selectedReceipt)}
++            disabled={!signatures[selectedReceipt.id] || busyId === selectedReceipt.id} className={buttonClass}>
++            <Check size={14} aria-hidden="true" />
++            {busyId === selectedReceipt.id ? 'ReturningÔÇª' : 'Sign as Verified by and return to Procurement'}
++          </button>
++        </div>
++        : selectedReceipt.signatureWorkflowStatus === 'Pending procurement'
++          ? <p className="mx-auto max-w-[210mm] text-xs font-semibold text-black">Your Verified by signature was returned. Procurement will add the Received by signature next.</p>
++          : <p className="mx-auto max-w-[210mm] text-xs font-semibold text-black">The Received by and Verified by signatures are complete.</p>}
++    </Modal>}
+   </PageCard>;
+ }
+diff --git a/frontend/src/components/ui/Breadcrumbs.jsx b/frontend/src/components/ui/Breadcrumbs.jsx
+index 5318975..8506c9e 100644
+--- a/frontend/src/components/ui/Breadcrumbs.jsx
++++ b/frontend/src/components/ui/Breadcrumbs.jsx
+@@ -23,7 +23,7 @@ export default function Breadcrumbs({ items = [], className = '', wrap = true, i
+   return <nav aria-label="Breadcrumb" className={`no-print ${className}`.trim()}>
+     <ol className={`flex ${wrap ? 'flex-wrap' : 'flex-nowrap whitespace-nowrap'} items-center gap-x-2 gap-y-1 text-xs`}>
+       {items.map((item, index) => <li key={`${item.label}-${index}`} className="inline-flex items-center gap-2">
+-        {index > 0 && <span aria-hidden="true" className="text-black/50">&gt;</span>}
++        {index > 0 && <span aria-hidden="true" className="text-black">&gt;</span>}
+         {item.onClick
+           ? <button type="button" onClick={item.onClick}
+             className="rounded-sm font-semibold text-black hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
+diff --git a/frontend/src/notifications/NotificationsPage.jsx b/frontend/src/notifications/NotificationsPage.jsx
+index f83a678..23c2a82 100644
+--- a/frontend/src/notifications/NotificationsPage.jsx
++++ b/frontend/src/notifications/NotificationsPage.jsx
+@@ -47,6 +47,7 @@ export default function NotificationsPage({
+ 
+   const backendCounts = counts?.notificationCounts || {};
+   const unread = Number(counts?.notificationUnread ?? items.filter((item) => !item.isRead).length) || 0;
++  const totalCount = Number(backendCounts.total) || items.length;
+   const readCount = Math.max(0, (Number(backendCounts.total) || items.length) - unread);
+   const filterCount = (value) => value === 'read' ? readCount : Number(
+     value === 'all' ? backendCounts.total : value === 'unread' ? unread : backendCounts[value]
+@@ -105,6 +106,20 @@ export default function NotificationsPage({
+     }
+   }
+ 
++  async function removeAll() {
++    if (!totalCount) return;
++    setBusyAll(true); setError('');
++    try {
++      await portalApi.deleteAllNotifications();
++      setItems([]);
++      await portalApi.reload?.();
++    } catch (exception) {
++      setError(exception.message || 'Could not delete all notifications.');
++    } finally {
++      setBusyAll(false);
++    }
++  }
++
+   return <div className="space-y-5">
+     <Breadcrumbs items={[
+       { label: 'Dashboard', onClick: () => navigate(dashboardPage) },
+@@ -117,6 +132,10 @@ export default function NotificationsPage({
+         {unread > 0 && <button type="button" disabled={busyAll} onClick={markAllRead} className={primaryButtonClass()}>
+           <CheckCheck size={14} />Mark all as read
+         </button>}
++        {totalCount > 0 && <button type="button" disabled={busyAll || busyId !== null} onClick={removeAll}
++          className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-black transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">
++          <Trash2 size={14} />Delete all
++        </button>}
+       </div>}>
+       <div id={id} className="flex flex-wrap items-center gap-3 border-b border-subtle bg-white px-5 py-3">
+         <label className="flex items-center gap-2 text-xs font-bold text-black">
+diff --git a/frontend/src/pages/AdminPages.jsx b/frontend/src/pages/AdminPages.jsx
+index 9e60733..33adb60 100644
+--- a/frontend/src/pages/AdminPages.jsx
++++ b/frontend/src/pages/AdminPages.jsx
+@@ -686,7 +686,7 @@ function UserPermissionsDialog({ person, onLoadPermissions, onSave, onClose }) {
+         <input value={search} onChange={(event) => setSearch(event.target.value)}
+           className="field pl-9" placeholder="Search permissionsÔÇª" aria-label="Search permissions" />
+       </label>
+-      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
++      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-black">{error}</div>}
+       {loading ? <p role="status" className="py-6 text-center text-xs text-black">Loading permissionsÔÇª</p>
+         : <PermissionGroups permissions={permissions} selectedSlugs={selectedSlugs}
+           search={search}
+diff --git a/frontend/src/pages/FinancePaymentDocumentsPage.jsx b/frontend/src/pages/FinancePaymentDocumentsPage.jsx
+index 86dfc21..ff18afd 100644
+--- a/frontend/src/pages/FinancePaymentDocumentsPage.jsx
++++ b/frontend/src/pages/FinancePaymentDocumentsPage.jsx
+@@ -63,9 +63,9 @@ export default function FinancePaymentDocumentsPage() {
+     {loading && <p role="status" className="py-6 text-center text-xs font-semibold text-black">Loading supplier payment documents...</p>}
+     {!loading && !error && !packages.length && <EmptyState>
+       <div className="flex min-h-[180px] flex-col items-center justify-center px-6 py-8">
+-        <FileText size={24} aria-hidden="true" className="text-black/60" />
++        <FileText size={24} aria-hidden="true" className="text-black" />
+         <h3 className="mt-3 text-sm font-bold text-black">No supplier documents sent yet</h3>
+-        <p className="mt-1 max-w-sm text-center text-xs leading-5 text-black/70">
++        <p className="mt-1 max-w-sm text-center text-xs leading-5 text-black">
+           Purchase orders sent to Finance by Procurement will appear here.
+         </p>
+       </div>
+diff --git a/frontend/src/pages/RfqsPage.jsx b/frontend/src/pages/RfqsPage.jsx
+index 741f0ff..10f768e 100644
+--- a/frontend/src/pages/RfqsPage.jsx
++++ b/frontend/src/pages/RfqsPage.jsx
+@@ -1,6 +1,6 @@
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+ import {
+-  Archive, Check, CheckCircle2, ChevronDown, Clock3, FileEdit, FileText,
++  Archive, Check, ChevronDown, Clock3, FileEdit, FileText,
+   Plus, RefreshCw, Search, Send, X as XIcon
+ } from 'lucide-react';
+ import PageCard, { EmptyState, ErrorMessage, FormActions } from '../components/ui/PageCard.jsx';
+@@ -8,6 +8,7 @@ import Modal from '../components/ui/Modal.jsx';
+ import DownloadButton from '../components/ui/DownloadButton.jsx';
+ import PrintButton from '../components/ui/PrintButton.jsx';
+ import ReportToolbar from '../components/ui/ReportToolbar.jsx';
++import ViewButton from '../components/ui/ViewButton.jsx';
+ import CommitteeReviewModal from './CommitteeReviewModal.jsx';
+ import SignatureUpload from '../components/ui/SignatureUpload.jsx';
+ import {
+@@ -212,6 +213,8 @@ function CommitteeReviewsPanel({ portalApi, user }) {
+   const [savingId, setSavingId] = useState(null);
+   const [drafts, setDrafts] = useState({});
+   const [selectedReviewId, setSelectedReviewId] = useState(null);
++  const [titleSearch, setTitleSearch] = useState('');
++  const [reviewFilter, setReviewFilter] = useState('pending');
+ 
+   const load = useCallback(async () => {
+     if (!portalApi?.getMyCommitteeReviews) return;
+@@ -240,8 +243,11 @@ function CommitteeReviewsPanel({ portalApi, user }) {
+     if (!reason) return setError('Please give a reason for your decision.');
+     setSavingId(review.id); setError('');
+     try {
+-      await portalApi.submitMyCommitteeDecision(review.id, { decision, reason });
+-      await load();
++      const result = await portalApi.submitMyCommitteeDecision(review.id, { decision, reason });
++      setReviews((current) => current.map((entry) => Number(entry.id) === Number(review.id)
++        ? { ...entry, ...(result?.review || {}), decisionSubmitted: true, responded: true }
++        : entry));
++      setSelectedReviewId(null);
+     } catch (e) {
+       setError(e.message || 'Could not save your decision.');
+     } finally {
+@@ -250,25 +256,57 @@ function CommitteeReviewsPanel({ portalApi, user }) {
+   }
+ 
+   if (!portalApi?.getMyCommitteeReviews) return null;
++  const searchTerm = titleSearch.trim().toLowerCase();
+   const pendingReviews = reviews.filter((review) => !review.decisionSubmitted);
+-  const selectedReview = pendingReviews.find((review) => Number(review.id) === Number(selectedReviewId));
++  const submittedReviews = reviews.filter((review) => review.decisionSubmitted);
++  const matchesTitle = (review) => !searchTerm || (review.title || '').toLowerCase().includes(searchTerm);
++  const filteredPendingReviews = pendingReviews.filter(matchesTitle);
++  const filteredSubmittedReviews = submittedReviews.filter(matchesTitle);
++  const filteredReviews = reviewFilter === 'pending' ? filteredPendingReviews : filteredSubmittedReviews;
++  const selectedReview = reviews.find((review) => Number(review.id) === Number(selectedReviewId));
++  const reviewSummary = (review) => <span>
++    <span className="block text-[10px] font-bold uppercase text-black">RFQ {review.reference} ┬À {review.requisitionDisplayReference || 'ÔÇö'}</span>
++    <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
++    <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || 'ÔÇö'}</strong> ┬À {review.department || 'Department not specified'}</span>
++  </span>;
+ 
+   return <>
+-    <PageCard title="Quotations Awaiting Committee Decision" description="Open a review to see the request and all supplier quotations, then accept or deny ProcurementÔÇÖs recommendation.">
+-    {loading ? <p className="text-sm text-black">Loading reviews...</p>
+-      : error ? <ErrorMessage>{error}</ErrorMessage>
+-      : pendingReviews.length ? <div className="divide-y divide-slate-100">
+-        {pendingReviews.map((review) => <button key={review.id} type="button"
+-          onClick={() => { setSelectedReviewId(review.id); setError(''); }}
+-          className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left hover:bg-slate-50">
+-          <span>
+-            <span className="block text-[10px] font-bold uppercase text-black">RFQ {review.reference} ┬À {review.requisitionDisplayReference || 'ÔÇö'}</span>
+-            <span className="mt-1 block text-sm font-extrabold">{review.title || 'Supplier quotation review'}</span>
+-            <span className="mt-1 block text-xs text-black">Recommended supplier: <strong>{review.recommendation?.supplierName || 'ÔÇö'}</strong> ┬À {review.department || 'Department not specified'}</span>
+-          </span>
+-          <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-black">Awaiting your decision</span>
+-        </button>)}
+-      </div> : <EmptyState>No quotations are currently waiting for your decision.</EmptyState>}
++    <PageCard title="Committee Quotations" description="Search by title and filter pending reviews or submitted decisions.">
++      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
++        <select value={reviewFilter} onChange={(event) => setReviewFilter(event.target.value)}
++          aria-label="Filter committee quotations" className="field max-w-xs bg-white">
++          <option value="pending">Pending ({pendingReviews.length})</option>
++          <option value="submitted">Submitted ({submittedReviews.length})</option>
++        </select>
++        <label className="flex min-w-[220px] max-w-md flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3">
++          <Search size={14} aria-hidden="true" className="text-black" />
++          <input type="search" value={titleSearch} onChange={(event) => setTitleSearch(event.target.value)}
++            aria-label="Search committee reviews by title" placeholder="Search by titleÔÇª"
++            className="w-full py-2 text-xs outline-none" />
++        </label>
++      </div>
++      {loading ? <p className="px-5 py-4 text-sm text-black">Loading reviews...</p>
++        : error ? <div className="px-5 py-4"><ErrorMessage>{error}</ErrorMessage></div>
++        : filteredReviews.length ? <div className="divide-y divide-slate-100">
++          {filteredReviews.map((review) => review.decisionSubmitted
++            ? <div key={review.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
++              {reviewSummary(review)}
++              <div className="flex items-center gap-2">
++                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-black">Submitted</span>
++                <ViewButton onClick={() => { setSelectedReviewId(review.id); setError(''); }} />
++              </div>
++            </div>
++            : <div key={review.id}
++              className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
++              {reviewSummary(review)}
++              <div className="flex items-center gap-2">
++                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-black">Pending</span>
++                <ViewButton onClick={() => { setSelectedReviewId(review.id); setError(''); }} />
++              </div>
++            </div>)}
++        </div> : <EmptyState>{reviewFilter === 'pending'
++          ? pendingReviews.length ? 'No pending reviews match this title.' : 'No quotations are currently waiting for your decision.'
++          : submittedReviews.length ? 'No submitted reviews match this title.' : 'No decisions have been submitted yet.'}</EmptyState>}
+     </PageCard>
+     {selectedReview && (() => {
+       const review = selectedReview;
+@@ -348,7 +386,18 @@ function CommitteeReviewsPanel({ portalApi, user }) {
+               <p className="mt-1 text-xs"><strong>Quoted amount:</strong> {currency(recommendation.amount)}</p>}
+             {recommendation.reason && <p className="mt-2 whitespace-pre-wrap text-xs text-black">{recommendation.reason}</p>}
+           </section>
+-          <section className="border-t border-slate-200 pt-4">
++          {review.decisionSubmitted ? <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
++            <h3 className="text-sm font-extrabold">Your submitted decision</h3>
++            <p className="mt-2 text-xs"><strong>Status:</strong> Submitted</p>
++            <p className="mt-1 text-xs"><strong>Decision:</strong> {
++              review.overallDecision?.decision === 'Accepted' ? 'Accept'
++                : review.overallDecision?.decision === 'Rejected' ? 'Deny' : 'ÔÇö'
++            }</p>
++            <p className="mt-1 whitespace-pre-wrap text-xs"><strong>Reason:</strong> {review.overallDecision?.reason || 'ÔÇö'}</p>
++            {review.overallDecision?.responderName && <p className="mt-1 text-xs">
++              <strong>Submitted by:</strong> {review.overallDecision.responderName}
++            </p>}
++          </section> : <section className="border-t border-slate-200 pt-4">
+             <h3 className="text-xs font-extrabold">Your decision on the recommendation</h3>
+             <div className="mt-3 flex flex-wrap gap-4 text-xs font-bold">
+               <label className="inline-flex items-center gap-2"><input type="radio" name={`rfq-review-${review.id}`} checked={decision === 'Accept'} onChange={() => setDraft(review.id, { decision: 'Accept' })} />Accept</label>
+@@ -366,7 +415,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
+                 {savingId === review.id ? 'Saving...' : 'Submit decision'}
+               </button>
+             </div>
+-          </section>
++          </section>}
+         </div>
+       </Modal>;
+     })()}
+@@ -374,7 +423,7 @@ function CommitteeReviewsPanel({ portalApi, user }) {
+ }
+ export default function RfqsPage({
+   rfqs = [], requisitions = [], suppliers = [], quotations = [], user = {}, query = {},
+-  committeeMembers = [], initialRequisitionId, autoOpenCreate = false,
++  initialRequisitionId, autoOpenCreate = false,
+   onCreate, onLoadQuotes, onAward, onLoadEmailDeliveries,
+   onRetryFailedEmails, onResendRfqEmail, onSendToCommittee, onPreviewCommittee,
+   onLoadCommitteeReviews, onResendCommitteeReview,
+@@ -642,7 +691,7 @@ export default function RfqsPage({
+           <span className="block text-[10px] font-bold uppercase leading-4 tracking-[.08em] text-black">RFQ status</span>
+           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="field mt-0">
+             <option value="">All statuses</option>
+-            {['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed'].map((status) =>
++            {['Draft', 'Sent', 'Evaluating', 'Awarded', 'Completed', 'Closed'].map((status) =>
+               <option key={status} value={status}>{status}</option>)}
+           </select>
+         </label>
+@@ -668,12 +717,10 @@ export default function RfqsPage({
+             className="inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-xs font-bold text-black hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50">
+             <Send size={14} />{committeeBusy ? 'SendingÔÇª' : `Send to Committee${selectedRfqIds.length ? ` (${selectedRfqIds.length})` : ''}`}
+           </button>}
+-          {canSendToCommittee && <button type="button" onClick={viewCommitteeResults}
++          {canSendToCommittee && <ViewButton onClick={viewCommitteeResults}
+             disabled={!selectedRfq || committeeBusy}
+             title={!selectedRfq ? 'Select exactly one RFQ to view committee results' : 'View committee results for the selected RFQ'}
+-            className="inline-flex items-center gap-2 rounded-lg border border-accent-border bg-accent-tint px-3 py-2 text-xs font-bold text-black hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50">
+-            <CheckCircle2 size={14} />View Commit Results
+-          </button>}
++          >View Commit Results</ViewButton>}
+         </div>}>
+       {visibleRfqs.length ? <div className="overflow-x-auto"><table className="w-full min-w-[1160px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-black"><tr>
+         {canSendToCommittee && <th className="px-3 py-3">
+@@ -708,9 +755,9 @@ export default function RfqsPage({
+         </td>
+         <td className="px-5 py-4">{rfq.status}{rfq.selectedSupplier && <div className="text-[10px] text-black">{rfq.selectedSupplier}</div>}</td>
+         <td className="px-5 py-4"><button onClick={() => viewEmailStatus(rfq)} className="font-bold text-black">Email status</button></td>
+-        <td className="px-5 py-4"><button type="button" onClick={() => viewQuotes(rfq)} className="font-bold text-black">
++        <td className="px-5 py-4"><ViewButton onClick={() => viewQuotes(rfq)}>
+           {(rfq.responses || []).length ? `View responses (${rfq.responses.length})` : 'View RFQ details'}
+-        </button></td>
++        </ViewButton></td>
+       </tr>)}</tbody></table></div> : <EmptyState>{rfqs.length ? 'No RFQs match this response filter.' : 'No RFQs have been created.'}</EmptyState>}
+     </PageCard>
+ 
+@@ -762,26 +809,26 @@ export default function RfqsPage({
+ 
+               <DocumentSection title={`Supplier responses (${loadedResponseDetails.quotations.length})`}>
+                 {loadedResponseDetails.quotations.length ? <div className="space-y-3">
+-                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle">
+-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle bg-white px-3 py-2">
+-                      <div>
+-                        <h4 className="text-sm font-extrabold">{quote.supplier}{quote.company ? <span className="ml-2 font-bold text-black">┬À {quote.company}</span> : null}{quote.selected && <span className="ml-2 text-black">Selected</span>}</h4>
+-
+-                        <p className="mt-1 text-xs text-black">
+-                          {quote.supplierContact ? `${quote.supplierContact} ┬À ` : ''}{quote.supplierEmail || 'No email on file'}
+-                          {quote.supplierPhone ? ` ┬À ${quote.supplierPhone}` : ''}
+-                        </p>
+-                        <p className="mt-1 text-[11px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</p>
+-                      </div>
+-                      <div className="text-right">
+-                        <div className="text-lg font-extrabold text-black">{currency(quote.amount)}</div>
+-                        {(quote.deliveryDate || Number(quote.deliveryDays) > 0) && <div className="text-xs text-black">Delivery: {quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : `${quote.deliveryDays} days`}</div>}
+-                        {(quote.qualityScore !== null || quote.ratingScore !== null) && <div className="mt-1 text-[10px] text-black">
+-                          Evaluation scores: quality {Number(quote.qualityScore) || 0}/5 ┬À rating {Number(quote.ratingScore) || 0}/5
+-                        </div>}
+-                      </div>
++                  {loadedResponseDetails.quotations.map((quote) => <div key={quote.id} className="border border-subtle bg-white p-3">
++                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-2">
++                      <h4 className="text-sm font-extrabold">Supplier response ┬À {quote.supplier}</h4>
++                      <span className="text-[10px] text-black">Submitted {dateTimeLabel(quote.submittedAt)}</span>
+                     </div>
+-                    <div className="px-3 py-3">
++                    <DocumentInfo>
++                      <DocumentField label="Supplier contact" value={quote.supplierContact || 'ÔÇö'} />
++                      <DocumentField label="Supplier email" value={quote.supplierEmail || 'No email on file'} />
++                      <DocumentField label="Supplier phone" value={quote.supplierPhone || 'ÔÇö'} />
++                      <DocumentField label="Amount" value={currency(quote.amount)} />
++                      <DocumentField label="Delivery days" value={quote.deliveryDays ?? 'ÔÇö'} />
++                      <DocumentField label="Delivery date" value={quote.deliveryDate ? dateTimeLabel(quote.deliveryDate) : 'ÔÇö'} />
++                      <DocumentField label="Company" value={quote.company || 'ÔÇö'} />
++                      <DocumentField label="Quality score" value={`${Number(quote.qualityScore) || 0}/5`} />
++                      <DocumentField label="Rating score" value={`${Number(quote.ratingScore) || 0}/5`} />
++                      <DocumentField label="Notes" value={quote.notes || 'N/A'} wide />
++                      <DocumentField label="Submitted" value={dateTimeLabel(quote.submittedAt)} />
++                      <DocumentField label="Status" value={quote.selected ? 'Selected supplier' : 'Submitted'} />
++                    </DocumentInfo>
++                    <DocumentSection title="Supplier itemized prices">
+                       {quote.items.length ? <div className="overflow-x-auto">
+                         <table className="official-table" style={{ minWidth: '860px' }}>
+                           <colgroup>
+@@ -794,15 +841,12 @@ export default function RfqsPage({
+                             <td>{item.quantity} {item.unit}</td>
+                             <td>{stackedAmount(item.unitPrice)}</td>
+                             <td className="font-bold">{stackedAmount(item.lineTotal)}</td>
+-                            {/* A supplier who left no per-item note still has their overall remark shown here. */}
+-                            <td className="whitespace-pre-wrap">{item.comment || quote.notes || 'ÔÇö'}</td>
++                            <td className="whitespace-pre-wrap">{item.comment || 'ÔÇö'}</td>
+                           </tr>)}</tbody>
+                         </table>
+                       </div> : <p className="text-xs text-black">No itemized prices were submitted.</p>}
+-                      <div className="mt-3 border border-subtle bg-white p-3 text-xs">
+-                        <div className="font-bold">Overall supplier comment</div>
+-                        <p className="mt-1 whitespace-pre-wrap text-black">{quote.notes || 'No additional comment.'}</p>
+-                      </div>
++                    </DocumentSection>
++                    <div className="no-print">
+                       {canAward && <div className="mt-3 flex justify-end">
+                         <button disabled={quote.selected || !['Sent', 'Evaluating'].includes(detailRfq.status)} onClick={() => award(quote.id)} className="no-print rounded-lg border border-brand bg-white px-3 py-2 text-xs font-bold text-black disabled:opacity-40">
+                           {quote.selected ? 'Selected supplier' : 'Select supplier'}
+@@ -880,7 +924,6 @@ export default function RfqsPage({
+ 
+     {reviewOpen && <CommitteeReviewModal
+       rfqIds={reviewRfqIds}
+-      members={committeeMembers}
+       onClose={() => setReviewOpen(false)}
+       onPreview={onPreviewCommittee}
+       onSend={sendCommitteeReview}
+diff --git a/frontend/src/utils/access.js b/frontend/src/utils/access.js
+index 8771733..e09ce38 100644
+--- a/frontend/src/utils/access.js
++++ b/frontend/src/utils/access.js
+@@ -61,8 +61,8 @@ export const SUPERVISOR_PAGES = [
+   // track their own procurement requests on the same portal.
+   'My Procurement Requests',
+   'Create Purchase Request',
+-  'My Request History',
+   'Stock Overview',
++  'Good Received Notes',
+   'Department Messages',
+   INTERNAL_MEETINGS_PAGE,
+   'Notifications',
+@@ -76,8 +76,8 @@ export const SUPERVISOR_PAGES = [
+ export const SUPERVISOR_NAV_PAGES = [
+   'Supervisor Dashboard',
+   'My Procurement Requests',
+-  'My Request History',
+   'Stock Overview',
++  'Good Received Notes',
+   INTERNAL_MEETINGS_PAGE,
+   'Notifications',
+   DOCUMENT_ARCHIVE_PAGE,
+@@ -91,7 +91,6 @@ export const REQUESTER_PAGES = [
+   'Requester Dashboard',
+   'My Procurement Requests',
+   'Create Purchase Request',
+-  'My Request History',
+   'Messages',
+   INTERNAL_MEETINGS_PAGE,
+   'Notifications',
+@@ -101,6 +100,7 @@ export const REQUESTER_PAGES = [
+ export const FINANCE_PAGES = [
+   'Finance Dashboard',
+   'Payment Requests',
++  'Documents for payment',
+   'Reports',
+   'Messages',
+   INTERNAL_MEETINGS_PAGE,
+@@ -146,6 +146,7 @@ export const PROCUREMENT_COMMITTEE_PAGE = 'Procurement Committee';
+ // Existing global purchase-order workspace. It is reachable from Overview so the
+ // dashboard's View All action has a real destination without inventing a route.
+ export const PURCHASE_ORDERS_PAGE = 'Purchase orders';
++export const PAYMENT_DOCUMENTS_PAGE = 'Documents for payment';
+ export const SETTINGS_PAGE = 'Settings';
+ 
+ // These pages remain in the code for their own portals/history, but are no
+@@ -184,6 +185,7 @@ export const PROCUREMENT_PAGES = [
+   INTERNAL_MEETINGS_PAGE,
+   'Notifications',
+   PURCHASE_ORDERS_PAGE,
++  PAYMENT_DOCUMENTS_PAGE,
+   'Goods receipts',
+   'Suppliers',
+   'Stock overview',
+@@ -233,6 +235,7 @@ const restrictedPages = {
+   [INTERNAL_MEETINGS_PAGE]: ['admin', 'procurement', 'committee', 'approver', 'finance', 'supervisor', 'storekeeper', 'petty_cash'],
+   [PROCUREMENT_COMMITTEE_PAGE]: ['admin', 'procurement', 'committee', 'finance'],
+   [PURCHASE_ORDERS_PAGE]: ['admin', 'procurement'],
++  [PAYMENT_DOCUMENTS_PAGE]: ['admin', 'procurement'],
+   Users: ['admin'],
+   [ACCESS_CONTROL_PAGE]: ['admin'],
+   'Audit logs': ['auditor']
+@@ -326,6 +329,7 @@ const PAGE_PERMISSIONS = {
+   [INTERNAL_MEETINGS_PAGE]: [['read', 'Meeting']],
+   Notifications: [['read', 'Notification', 'own']],
+   [PURCHASE_ORDERS_PAGE]: [['manage', 'PurchaseOrder']],
++  [PAYMENT_DOCUMENTS_PAGE]: [['manage', 'PurchaseOrder'], ['read', 'Payment']],
+   'Goods receipts': [['manage', 'GoodsReceipt'], ['manage', 'Inventory']],
+   Suppliers: [['read', 'Supplier']],
+   'Stock overview': [['read', 'Inventory']],
+@@ -339,7 +343,6 @@ const PAGE_PERMISSIONS = {
+   Approvals: [['review', 'Requisition']],
+   'Requester Dashboard': [['read', 'Requisition', 'own']],
+   'My Procurement Requests': [['read', 'Requisition', 'own']],
+-  'My Request History': [['read', 'Requisition', 'own']],
+   'Create Purchase Request': [['create', 'Requisition', 'own']],
+   'Supervisor Dashboard': [['review', 'Requisition']],
+   'Department Overview': [['read', 'DepartmentUser']],
+@@ -348,6 +351,7 @@ const PAGE_PERMISSIONS = {
+   Requesters: [['read', 'DepartmentUser']],
+   'Procurement Requests': [['review', 'Requisition']],
+   'Stock Overview': [['read', 'Inventory']],
++  'Good Received Notes': [['review', 'GoodsReceipt']],
+   'Stock In': [['read', 'Inventory']],
+   'Stock Out': [['read', 'Inventory']],
+   'Requests from Supervisors': [['review', 'Requisition'], ['read', 'Inventory']],
+@@ -385,10 +389,10 @@ const WORKSPACE_PAGE_GROUPS = [
+     pages: [
+       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE, PROCUREMENT_COMMITTEE_PAGE,
+       'RFQs', 'Email Inbox', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications', PURCHASE_ORDERS_PAGE,
+-      'Goods receipts', 'Suppliers'
++      PAYMENT_DOCUMENTS_PAGE, 'Goods receipts', 'Suppliers'
+     ]
+   },
+-  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Store requests'] },
++  { section: 'INVENTORY', pages: ['Stock overview', 'Stock movements', 'Goods receipts', 'Store requests'] },
+   { section: 'ADMINISTRATION', pages: ['Users', ACCESS_CONTROL_PAGE, 'Audit logs', PROFILE_PAGE] },
+   { section: 'SUPERVISOR', pages: SUPERVISOR_NAV_PAGES },
+   { section: 'STOCK KEEPER', pages: STOCKKEEPER_PAGES },
+@@ -427,7 +431,7 @@ export function portalForPage(user, page, currentPortal = null) {
+     [PORTALS.ADMIN, [
+       'Overview', RECEIVED_REQUESTS_PAGE, PROCUREMENT_PROCESSING_PAGE,
+       PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Email Inbox', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications',
+-      PURCHASE_ORDERS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
++      PURCHASE_ORDERS_PAGE, PAYMENT_DOCUMENTS_PAGE, 'Goods receipts', 'Suppliers', 'Stock overview',
+       'Stock movements', 'Store requests', 'Users', ACCESS_CONTROL_PAGE, 'Audit logs', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE
+     ]],
+     [PORTALS.SUPERVISOR, SUPERVISOR_PAGES],
+diff --git a/frontend/src/utils/roleNavigation.js b/frontend/src/utils/roleNavigation.js
+index ed0bc4e..8ed995f 100644
+--- a/frontend/src/utils/roleNavigation.js
++++ b/frontend/src/utils/roleNavigation.js
+@@ -7,8 +7,8 @@ import {
+ } from 'lucide-react';
+ import {
+   ACCESS_CONTROL_PAGE, canAccessPage, hasPaymentApprovalPermission, DOCUMENT_ARCHIVE_PAGE,
+-  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PROCUREMENT_COMMITTEE_PAGE,
+-  PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
++  FINANCE_PAGES, HOD_PAGES, PETTY_CASH_PAGES, portalForRole, PORTALS, PAYMENT_DOCUMENTS_PAGE,
++  PROCUREMENT_COMMITTEE_PAGE, PROCUREMENT_PAGES, PROCUREMENT_PROCESSING_PAGE, PROFILE_PAGE,
+   RECEIVED_REQUESTS_PAGE, INTERNAL_MEETINGS_PAGE, rolesForUser, STOCKKEEPER_PAGES
+ } from './access.js';
+ 
+@@ -31,6 +31,7 @@ const procurementIcons = {
+   Notifications: Bell,
+   [PROFILE_PAGE]: UserRound,
+   'Purchase orders': ShoppingCart,
++  [PAYMENT_DOCUMENTS_PAGE]: FileText,
+   'Goods receipts': ArrowDownToLine,
+   Suppliers: Truck,
+   'Stock overview': Boxes,
+@@ -43,8 +44,8 @@ const ROLE_NAVIGATION = {
+     { section: 'SUPERVISOR WORKSPACE', links: links(
+       ['Supervisor Dashboard', LayoutDashboard],
+       ['My Procurement Requests', ClipboardList, 'My Requests'],
+-      ['My Request History', History],
+       ['Stock Overview', Boxes],
++      ['Good Received Notes', ClipboardCheck],
+       [INTERNAL_MEETINGS_PAGE, Video],
+       ['Notifications', Bell],
+       [DOCUMENT_ARCHIVE_PAGE, Archive],
+@@ -80,13 +81,14 @@ const ROLE_NAVIGATION = {
+     { section: 'FINANCE WORKSPACE', links: links(
+       [FINANCE_PAGES[0], LayoutDashboard],
+       [FINANCE_PAGES[1], Wallet],
++      [PAYMENT_DOCUMENTS_PAGE, FileText],
+       [PROCUREMENT_COMMITTEE_PAGE, Users],
+-      [FINANCE_PAGES[3], MessageSquare],
++      [FINANCE_PAGES[4], MessageSquare],
+       [INTERNAL_MEETINGS_PAGE, Video],
+-      [FINANCE_PAGES[5], Bell],
+-      [FINANCE_PAGES[6], Archive],
+-      [FINANCE_PAGES[7], UserRound],
+-      [FINANCE_PAGES[2], FileText]
++      [FINANCE_PAGES[6], Bell],
++      [FINANCE_PAGES[7], Archive],
++      [FINANCE_PAGES[8], UserRound],
++      [FINANCE_PAGES[3], FileText]
+     ) }
+   ],
+   petty_cash: [
+@@ -109,7 +111,7 @@ const ROLE_NAVIGATION = {
+       [INTERNAL_MEETINGS_PAGE, Video],
+       ['Notifications', Bell],
+       ['Purchase orders', ShoppingCart],
+-      ['Goods receipts', ArrowDownToLine],
++      ['Documents for payment', FileText],
+       ['Suppliers', Truck],
+       [PROCUREMENT_PROCESSING_PAGE, ClipboardCheck]
+     ) },
+@@ -117,6 +119,7 @@ const ROLE_NAVIGATION = {
+     { section: 'INVENTORY', links: links(
+       ['Stock overview', Boxes],
+       ['Stock movements', Activity],
++      ['Goods receipts', ArrowDownToLine],
+       ['Store requests', ArrowDownToLine]
+     ) },
+     { section: 'ADMINISTRATION', links: links(
+@@ -129,13 +132,20 @@ const ROLE_NAVIGATION = {
+   ],
+   procurement: [
+     { section: 'PROCUREMENT WORKSPACE', links: [
+-      ...PROCUREMENT_PAGES.map((name) => ({
++      ...PROCUREMENT_PAGES.filter((name) => name !== 'Goods receipts').map((name) => ({
+         name,
+         label: name === 'Overview' ? 'Dashboard' : undefined,
+         icon: procurementIcons[name] || ClipboardCheck
+       })),
+       { name: PROFILE_PAGE, icon: UserRound }
+-    ] }
++    ] },
++    { section: 'INVENTORY', links: links(
++      ['Stock overview', Boxes],
++      ['Stock movements', Activity],
++      ['Goods receipts', ArrowDownToLine],
++      ['Store requests', ArrowDownToLine]
++    ) },
++    { section: 'ADMINISTRATION', links: links(['Users', Users]) }
+   ],
+   committee: [
+     { section: 'COMMITTEE WORKSPACE', links: links(
+@@ -166,6 +176,8 @@ export function roleNavigationGroupsForUser(user) {
+     const portal = portalForRole(role);
+     const roleGroups = role === 'auditor' ? ROLE_NAVIGATION.admin : ROLE_NAVIGATION[role] || [];
+     for (const group of roleGroups) {
++      if (role === 'procurement' && group.section === 'ADMINISTRATION'
++        && (assignedRoles.has('admin') || assignedRoles.has('auditor'))) continue;
+       const visibleLinks = group.links
+         .filter((link) => canAccessPage(user, link.name))
+         .map((link) => ({ ...link, portal }));
+diff --git a/frontend/test/access.test.js b/frontend/test/access.test.js
+index 61340ae..5eec74d 100644
+--- a/frontend/test/access.test.js
++++ b/frontend/test/access.test.js
+@@ -245,7 +245,7 @@ test('Finance and Petty Cash multi-role navigation excludes every unassigned por
+   });
+   assert.deepEqual(groups.map(({ section }) => section), ['FINANCE WORKSPACE', 'PETTY CASH WORKSPACE']);
+   assert.deepEqual(groups.map(({ links }) => links.map(({ name }) => name)), [
+-    ['Finance Dashboard', 'Payment Requests', 'Messages', 'Notifications', 'Profile', 'Reports'],
++    ['Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Messages', 'Notifications', 'Profile', 'Reports'],
+     ['Petty Cash Dashboard', 'Instructions', 'Notifications', 'Profile', 'Reports']
+   ]);
+   assert.deepEqual(groups.map(({ portal }) => portal), ['finance', 'petty-cash']);
+@@ -510,7 +510,7 @@ test('Finance sidebar lists its workspace pages, Messages, Notifications, archiv
+   const finance = ROLE_NAVIGATION.finance[0];
+   const menuItems = finance.links.map(({ name }) => name);
+   assert.deepEqual(menuItems, [
+-    'Finance Dashboard', 'Payment Requests', 'Procurement Committee', 'Messages',
++    'Finance Dashboard', 'Payment Requests', 'Documents for payment', 'Procurement Committee', 'Messages',
+     INTERNAL_MEETINGS_PAGE, 'Notifications', 'Document Archive', 'Profile', 'Reports'
+   ]);
+   assert.equal(finance.section, 'FINANCE WORKSPACE');
+diff --git a/frontend/test/dashboard-layout.test.js b/frontend/test/dashboard-layout.test.js
+index 016cb36..57a5588 100644
+--- a/frontend/test/dashboard-layout.test.js
++++ b/frontend/test/dashboard-layout.test.js
+@@ -52,7 +52,7 @@ test('Requester quick access contains no management or cross-department pages',
+   assert.match(quickLinks, /Requester Dashboard/);
+   assert.match(quickLinks, /REQUESTS_PAGE/);
+   assert.match(quickLinks, /CREATE_PAGE/);
+-  assert.match(quickLinks, /HISTORY_PAGE/);
++  assert.doesNotMatch(quickLinks, /HISTORY_PAGE|My Request History/);
+   for (const removed of ['Finance', 'Petty Cash', 'Stock Keeper', 'Administrator', 'Reports']) {
+     assert.doesNotMatch(quickLinks, new RegExp(removed.replace(/[?*+()]/g, '\\$&')), `${removed} must not appear in requester quick access`);
+   }
+diff --git a/frontend/test/form-popup.test.js b/frontend/test/form-popup.test.js
+index c80edc5..37a01c6 100644
+--- a/frontend/test/form-popup.test.js
++++ b/frontend/test/form-popup.test.js
+@@ -18,7 +18,7 @@ test('requester form opens as a popup instead of a full page', () => {
+   assert.match(modal, /<CreatePurchaseRequest[\s\S]*inModal/);
+ 
+   assert.match(form, /inModal = false/);
+-  assert.match(form, /\{!inModal && <button/);
++  assert.match(form, /\{!inModal && <Breadcrumbs/);
+ });
+ 
+ test('profile renders as a normal page (not a popup) in every portal', () => {
+diff --git a/frontend/test/multi-role-navigation.test.js b/frontend/test/multi-role-navigation.test.js
+index b5f73f1..747e2b6 100644
+--- a/frontend/test/multi-role-navigation.test.js
++++ b/frontend/test/multi-role-navigation.test.js
+@@ -71,7 +71,7 @@ const approved = {
+     section: 'SUPERVISOR WORKSPACE',
+     portal: 'supervisor',
+     links: [
+-      'Supervisor Dashboard', 'My Procurement Requests', 'My Request History',
++      'Supervisor Dashboard', 'My Procurement Requests',
+       'Stock Overview', 'Notifications', 'Document Archive', 'Profile'
+     ]
+   },
+diff --git a/frontend/test/notification-system.test.js b/frontend/test/notification-system.test.js
+index 417dda5..82df843 100644
+--- a/frontend/test/notification-system.test.js
++++ b/frontend/test/notification-system.test.js
+@@ -223,6 +223,8 @@ test('stock issuance notifications have a distinct filter, transaction details a
+ test('one notification page is reachable and actionable in every authenticated portal', () => {
+   assert.ok(page.includes('title="All notifications"'));
+   assert.ok(page.includes('>Mark all as read'));
++  assert.ok(page.includes('Delete all'));
++  assert.ok(page.includes('portalApi.deleteAllNotifications()'));
+   assert.ok(page.includes('portalApi.markNotificationRead(notification.id)'));
+   assert.ok(page.includes('portalApi.markAllNotificationsRead()'));
+   assert.ok(page.includes('portalApi.deleteNotification(notification.id)'));
+@@ -290,7 +292,8 @@ test('notification actions render busy state and refresh authoritative counts',
+   for (const action of [
+     'markNotificationRead: async',
+     'markAllNotificationsRead: async',
+-    'deleteNotification: async'
++    'deleteNotification: async',
++    'deleteAllNotifications: async'
+   ]) {
+     assert.ok(app.includes(action), `missing ${action}`);
+   }
+diff --git a/frontend/test/procurement-ui.test.js b/frontend/test/procurement-ui.test.js
+index 505cbec..2f2da6c 100644
+--- a/frontend/test/procurement-ui.test.js
++++ b/frontend/test/procurement-ui.test.js
+@@ -655,6 +655,16 @@ test('request view hides attachments and activity history in every portal', () =
+   assert.match(detail, /AttachmentPicker/);
+ });
+ 
++test('request details hide forwarding history and official-form/print actions', () => {
++  const detail = source('../src/components/portals/RequestDetail.jsx');
++
++  assert.doesNotMatch(detail, /Forwarding history/);
++  assert.doesNotMatch(detail, /Official form<\/button>/);
++  assert.doesNotMatch(detail, /PrintButton|PrintHeader|showOfficial/);
++  assert.match(detail, /label="Download PDF"/);
++  assert.match(detail, /label="Download Excel"/);
++});
++
+ test('Supervisor details provide stock visibility without approval or rejection controls', () => {
+   const detail = source('../src/components/portals/RequestDetail.jsx');
+   const official = source('../src/components/documents/MaterialRequestDocument.jsx');
+@@ -979,7 +989,8 @@ test('all signature uploads require removal before a replacement', () => {
+   assert.match(upload, /<button type="button" disabled=\{disabled \|\| busy\}/);
+   assert.match(upload, /className="mt-2 inline-flex items-center gap-1\.5 rounded-lg border border-brand/);
+   assert.doesNotMatch(upload, /ml-auto/);
+-  for (const [name, source] of Object.entries({ receipts, rfqs, publicApproval })) {
++  assert.match(receipts, /signatureWorkflowStatus/);
++  for (const [name, source] of Object.entries({ rfqs, publicApproval })) {
+     assert.match(source, /<SignatureUpload/, `${name} must use the shared removal-guarded signature uploader`);
+   }
+ });
+diff --git a/frontend/test/supplier-grn.test.js b/frontend/test/supplier-grn.test.js
+index 3518662..9b67690 100644
+--- a/frontend/test/supplier-grn.test.js
++++ b/frontend/test/supplier-grn.test.js
+@@ -76,7 +76,14 @@ test('Reviewer Goods Received Note signing remains available in the Reviewer por
+   assert.match(app, /activePage === 'Good Received Notes'/);
+   assert.match(reviewerPage, /portalApi\.getSupervisorGoodsReceipts\(\)/);
+   assert.match(reviewerPage, /portalApi\.signSupervisorGoodsReceipt\(receipt\.id, signature\)/);
+-  assert.match(reviewerPage, /<DocumentHeader meta=\{\[receipt\.reference, receipt\.receivingDepartment, 'Goods receipt'\]\} \/>/);
++  assert.match(reviewerPage, /\{selectedReceipt && <Modal/);
++  assert.match(reviewerPage, /<ViewButton onClick=\{\(\) => \{/);
++  const listStart = reviewerPage.indexOf('receipts.map((receipt) => {');
++  const listEnd = reviewerPage.indexOf(': <EmptyState>', listStart);
++  assert.ok(listStart >= 0 && listEnd > listStart, 'receipt summaries should render in the list');
++  assert.doesNotMatch(reviewerPage.slice(listStart, listEnd), /DocumentHeader|DocumentTitle|SignatureUpload/,
++    'the full note and signature controls should appear only after choosing View');
++  assert.match(reviewerPage, /<DocumentHeader meta=\{\[selectedReceipt\.reference, selectedReceipt\.receivingDepartment, 'Goods receipt'\]\} \/>/);
+   assert.match(reviewerPage, /<DocumentTitle>GOOD RECEIVED NOTE<\/DocumentTitle>/);
+   assert.match(reviewerPage, /\['Item', 'Quantity', 'Unit', 'Receiving remarks'\]/);
+   assert.match(reviewerPage, /className="official-table"/);

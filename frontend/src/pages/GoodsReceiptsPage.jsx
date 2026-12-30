@@ -1,6 +1,6 @@
 import ViewButton from '../components/ui/ViewButton.jsx';
 import { useState } from 'react';
-import { Building2, Check, Plus, X } from 'lucide-react';
+import { Building2, Check, PackageCheck, Plus, X } from 'lucide-react';
 import PageCard, { EmptyState, ErrorMessage } from '../components/ui/PageCard.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import SupplierGRNForm from '../components/ui/SupplierGRNForm.jsx';
@@ -49,7 +49,7 @@ function receivableLines(order) {
 }
 
 export default function GoodsReceiptsPage({
-  user, onCreateSupplierGRN, onSupplierDecision, onSignProcurementGRN,
+  user, onCreateSupplierGRN, onSupplierDecision, onSignProcurementGRN, onSendGrnToStockkeeper,
   sentSuppliers = [], pendingProcurementSignatures = []
 }) {
   const [selectedSupplier, setSelectedSupplier] = useState(null);
@@ -58,6 +58,8 @@ export default function GoodsReceiptsPage({
   const [signatureByReceipt, setSignatureByReceipt] = useState({});
   const [signingReceiptId, setSigningReceiptId] = useState(null);
   const [signatureResult, setSignatureResult] = useState(null);
+  const [sendResult, setSendResult] = useState('');
+  const [sendingReceiptId, setSendingReceiptId] = useState(null);
   const [viewingCompletedReceipt, setViewingCompletedReceipt] = useState(false);
   const [error, setError] = useState('');
   const canCreate = ['admin', 'storekeeper', 'procurement'].includes(user?.role);
@@ -112,7 +114,25 @@ export default function GoodsReceiptsPage({
     }
   }
 
+  async function sendToStockkeeper(receipt) {
+    setSendingReceiptId(receipt.id);
+    setError('');
+    setSendResult('');
+    try {
+      const result = await onSendGrnToStockkeeper(receipt.id);
+      setSendResult(result.message || `${receipt.reference} sent to the assigned Stock Keepers.`);
+      setSelectedSupplier(null);
+    } catch (exception) {
+      setError(exception.message || 'Could not send this Good Received Note to Stock Keepers.');
+    } finally {
+      setSendingReceiptId(null);
+    }
+  }
+
   return <>
+    {sendResult && <p role="status" className="mb-4 rounded-lg border border-brand bg-hover px-4 py-3 text-center text-xs font-semibold text-black">
+      {sendResult}
+    </p>}
     <PageCard
       title="Sent suppliers"
       description={`${sentSuppliers.length} ${sentSuppliers.length === 1 ? 'supplier' : 'suppliers'} with purchase orders sent for delivery`}
@@ -435,15 +455,17 @@ export default function GoodsReceiptsPage({
             <DocumentInfo>
               <DocumentField label="Status" value={signatureStatusLabel(receipt.signatureWorkflowStatus)} />
               <DocumentField label="GRN date" value={receipt.grnDate ? dateLabel(receipt.grnDate) : 'Date not recorded'} />
+              <DocumentField label="Stock Keeper" value={receipt.stockkeeperSubmittedAt ? 'Sent for physical receipt' : 'Not yet sent'} />
             </DocumentInfo>
             <div className="overflow-x-auto">
               <table className="official-table">
-                <thead><tr>{['Item', 'Quantity', 'Unit', 'Receiving remarks'].map((heading) =>
+                <thead><tr>{['Item', 'Supplier-reported', 'Accepted into stock', 'Unit', 'Receiving remarks'].map((heading) =>
                   <th key={heading}>{heading}</th>)}</tr></thead>
                 <tbody>
                   {receipt.items.map((item, index) => <tr key={`${receipt.id}-${index}`}>
                     <td className="official-strong">{item.itemName}</td>
                     <td>{item.quantity}</td>
+                    <td>{item.acceptedQuantity}</td>
                     <td>{item.unit || 'unit'}</td>
                     <td>{item.comment || '—'}</td>
                   </tr>)}
@@ -470,7 +492,20 @@ export default function GoodsReceiptsPage({
                 </p>
               </div>
             </div>
-            {receipt.signatureWorkflowStatus === 'Completed' && <div className="no-print mt-4 flex justify-end">
+            {receipt.signatureWorkflowStatus === 'Completed' && <div className="no-print mt-4 flex flex-wrap items-center justify-end gap-2">
+              {canSignProcurement && (receipt.stockkeeperSubmittedAt
+                ? <span className="inline-flex items-center gap-1.5 rounded-lg border border-brand bg-white px-3 py-2 text-[10px] font-bold text-black">
+                  <PackageCheck size={13} aria-hidden="true" />Sent to Stock Keepers
+                </span>
+                : <button
+                  type="button"
+                  disabled={sendingReceiptId === receipt.id}
+                  onClick={() => sendToStockkeeper(receipt)}
+                  className={decisionButtonClass}
+                >
+                  <PackageCheck size={13} aria-hidden="true" />
+                  {sendingReceiptId === receipt.id ? 'Sending…' : 'Send to Stock Keeper'}
+                </button>)}
               <DownloadButton type="goodsReceipt" id={receipt.id} />
             </div>}
           </DocumentSection>)}

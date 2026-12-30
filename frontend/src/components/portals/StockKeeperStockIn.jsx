@@ -17,6 +17,9 @@ import {
 
 const transactionKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const number = (value) => Number(value) || 0;
+const receiptMethodLabel = (method) => method === 'manual'
+  ? 'Manual'
+  : method === 'supplier_grn' ? 'Supplier GRN' : 'Procurement';
 const stockInReport = {
   exportKey: 'stockkeeperStockIn',
   title: 'Stock In history',
@@ -108,6 +111,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
         itemId: line.itemId,
         itemName: line.itemName,
         sku: line.itemCode || '—',
+        subStockName: line.subStockName || '',
         unit: line.unit,
         outstanding: number(line.outstandingQuantity),
         acceptedQuantity: String(all ? number(line.outstandingQuantity) : Math.min(number(line.outstandingQuantity), number(line.outstandingQuantity))),
@@ -128,7 +132,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
     try {
       const lines = receipt.lines.map((line) => ({
         purchaseOrderItemId: line.purchaseOrderItemId,
-        itemId: line.itemId,
+        itemId: line.itemId ? Number(line.itemId) : null,
         deliveredQuantity: number(line.acceptedQuantity) + number(line.rejectedQuantity),
         acceptedQuantity: number(line.acceptedQuantity),
         rejectedQuantity: number(line.rejectedQuantity),
@@ -416,13 +420,14 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
             <option value="">All methods</option>
             <option value="manual">Manual</option>
             <option value="procurement">Procurement</option>
+            <option value="supplier_grn">Supplier GRN</option>
           </select>
         </label>
         <div className="flex flex-wrap items-end gap-1">
           <button type="button" onClick={() => loadHistory(historyFilters)} className={secondaryButtonClass()}>Apply filters</button>
           <ReportToolbar report={stockInReport} showDateFilter={false} reference="Stock In history" params={{
             ...historyFilters,
-            receiptMethod: historyFilters.receiptMethod ? historyFilters.receiptMethod[0].toUpperCase() + historyFilters.receiptMethod.slice(1) : '',
+            receiptMethod: historyFilters.receiptMethod ? receiptMethodLabel(historyFilters.receiptMethod) : '',
             transactionType: 'Receipt'
           }} />
         </div>
@@ -440,7 +445,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
                 const itemCount = history.filter((line) => line.receiptReference === entry.receiptReference).length;
                 return <tr key={entry.receiptReference}>
                   <td className="px-3 py-3 font-bold">{entry.receiptReference}</td>
-                  <td className="px-3 py-3"><PortalBadge tone={entry.receiptMethod === 'manual' ? 'blue' : 'amber'}>{entry.receiptMethod === 'manual' ? 'Manual' : 'Procurement'}</PortalBadge></td>
+                  <td className="px-3 py-3"><PortalBadge tone={entry.receiptMethod === 'manual' ? 'blue' : 'amber'}>{receiptMethodLabel(entry.receiptMethod)}</PortalBadge></td>
                   <td className="px-3 py-3">{entry.source}</td>
                   <td className="px-3 py-3">{dateTimeLabel(entry.receivedAt)}</td>
                   <td className="px-3 py-3">{itemCount} item line(s)</td>
@@ -461,7 +466,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
           reference: receipt.receiptReference,
           date: receipt.receivedAt,
           department: receipt.receivingDepartment,
-          status: receipt.receiptMethod === 'manual' ? 'Manual receipt' : 'Goods receipt',
+          status: receipt.receiptMethod === 'manual' ? 'Manual receipt' : receiptMethodLabel(receipt.receiptMethod),
           receivedBy: receipt.receivedBy,
           items: historyDetail.items || []
         },
@@ -471,7 +476,7 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
             { label: 'Source', value: receipt.source },
             { label: 'Receiving location', value: receipt.deliveryLocation },
             { label: 'Recorded by', value: receipt.receivedBy },
-            { label: 'Method', value: receipt.receiptMethod === 'manual' ? 'Manual Stock In' : 'Procurement delivery' },
+            { label: 'Method', value: receipt.receiptMethod === 'manual' ? 'Manual Stock In' : receiptMethodLabel(receipt.receiptMethod) },
             { label: 'Remarks', value: receipt.remarks, wide: true }
           ],
           columns: [
@@ -522,11 +527,26 @@ export default function StockKeeperStockIn({ portalApi, query = {}, initial = nu
             <TableScroll minWidth={1000}>
               <table className="official-table">
                 <thead>
-                  <tr>{['Item', 'Outstanding', 'Accepted', 'Damaged/rejected', 'Delivered', 'Condition', 'Storage location'].map((name) => <th key={name}>{name}</th>)}</tr>
+                  <tr>{['Item', 'Sub-Stock item', 'Outstanding', 'Accepted', 'Damaged/rejected', 'Delivered', 'Condition', 'Storage location'].map((name) => <th key={name}>{name}</th>)}</tr>
                 </thead>
                 <tbody>
                   {receipt.lines.map((line, index) => <tr key={`${line.itemId}-${index}`}>
                     <td className="font-bold">{line.itemName}<span className="block text-[10px] font-normal">{line.sku}</span></td>
+                    <td>{line.itemId
+                      ? <span>{line.subStockName || 'Assigned Sub-Stock'}</span>
+                      : <select required value={line.itemId || ''} onChange={(event) => {
+                        const selectedItem = inventoryItems.find((item) => String(item.id) === event.target.value);
+                        setReceipt({
+                          ...receipt,
+                          lines: receipt.lines.map((item, itemIndex) => itemIndex === index
+                            ? { ...line, itemId: selectedItem?.id || '', sku: selectedItem?.sku || '—', subStockName: selectedItem?.subStockName || '' }
+                            : item)
+                        });
+                      }} className="field min-w-48">
+                        <option value="">Select assigned inventory item</option>
+                        {inventoryItems.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.sku} · {item.subStockName}</option>)}
+                      </select>}
+                    </td>
                     <td>{line.outstanding} {line.unit}</td>
                     <td><input type="number" min="0" max={line.outstanding} required disabled={receipt.all}
                       value={line.acceptedQuantity} onChange={(event) => setReceipt({

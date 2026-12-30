@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  canAccessPage, defaultPageForUser, portalForPage, recoveryTargetForUser, rolesForUser
+  canAccessPage, defaultPageForUser, INTERNAL_CONFERENCING_PERMISSION_SUBJECT,
+  INTERNAL_MEETINGS_PAGE, portalForPage, recoveryTargetForUser, rolesForUser
 } from '../src/utils/access.js';
 import { roleNavigationGroupsForUser } from '../src/utils/roleNavigation.js';
 
@@ -12,6 +13,19 @@ test('Overview navigation entries display as Dashboard', () => {
   assert.match(sidebar, /\{\s*name:\s*'Overview',\s*label:\s*'Dashboard'/);
   assert.match(roleNavigation, /\['Overview', LayoutDashboard, 'Dashboard'\]/);
   assert.match(roleNavigation, /name\s*===\s*'Overview'\s*\?\s*'Dashboard'\s*:/);
+});
+
+test('Stock Keeper navigation exposes the signed GRN receipt queue and existing stock operations', () => {
+  const user = {
+    role: 'storekeeper',
+    roles: ['storekeeper'],
+    permissions: [{ action: 'read', subject: 'Inventory', ownUserOnly: false }]
+  };
+  const names = roleNavigationGroupsForUser(user).flatMap((group) => group.links.map((link) => link.name));
+  assert.ok(names.includes('Pending GRNs'));
+  assert.ok(names.includes('Stock In'));
+  assert.ok(names.includes('Stock Out'));
+  assert.ok(names.includes('Inventory Reports'));
 });
 
 // These grants mirror the role permissions in backend/src/seeds/permissions.js
@@ -132,10 +146,12 @@ for (const scenario of scenarios) {
     assert.deepEqual(groups.map((group) => group.role), navigationRoles);
     assert.deepEqual(groups.map((group) => group.section), expectedGroups.map((group) => group.section));
     assert.deepEqual(groups.map((group) => group.portal), expectedGroups.map((group) => group.portal));
-    assert.deepEqual(
-      groups.map((group) => group.links.map((link) => link.name)),
-      expectedGroups.map((group) => group.links)
-    );
+    const expectedLinks = expectedGroups.map((group) => [...group.links]);
+    const reviewerIndex = navigationRoles.indexOf('approver');
+    const reviewerHasInventory = permissionsFor(...scenario.roles)
+      .some((permission) => permission.action === 'read' && permission.subject === 'Inventory');
+    if (reviewerIndex >= 0 && reviewerHasInventory) expectedLinks[reviewerIndex].splice(1, 0, 'Stock Overview');
+    assert.deepEqual(groups.map((group) => group.links.map((link) => link.name)), expectedLinks);
 
     for (const group of groups) {
       assert.ok(navigationRoles.includes(group.role), `${group.section} belongs to an assigned role`);
@@ -194,4 +210,42 @@ test('a removed portal recovers to a portal the account still owns', () => {
   assert.deepEqual(recoveryTargetForUser({ role: null, roles: [], permissions: [] }, 'finance'), {
     portal: null, page: null
   });
+});
+
+test('only an explicitly granted Stock Manager sees the central workspace link', () => {
+  const user = userFor('admin');
+  assert.equal(roleNavigationGroupsForUser(user)
+    .some((group) => group.links.some((link) => link.name === 'Stock Management')), false);
+
+  const manager = {
+    ...user,
+    permissions: [
+      ...user.permissions,
+      { action: 'manage', subject: 'Stock Management', ownUserOnly: false }
+    ]
+  };
+  assert.equal(roleNavigationGroupsForUser(manager)
+    .some((group) => group.links.some((link) => link.name === 'Stock Management')), true);
+});
+
+test('multi-role conferencing links appear only in assigned portals with the dedicated permission', () => {
+  const user = userFor('supervisor', 'finance');
+  const meetingPermissions = [
+    { action: 'read', subject: 'Meeting', ownUserOnly: false },
+    { action: 'read', subject: INTERNAL_CONFERENCING_PERMISSION_SUBJECT, ownUserOnly: false }
+  ];
+  const withoutGrant = roleNavigationGroupsForUser(user)
+    .flatMap((group) => group.links)
+    .filter((link) => link.name === INTERNAL_MEETINGS_PAGE);
+  assert.deepEqual(withoutGrant, []);
+
+  const permittedUser = {
+    ...user,
+    permissions: [...user.permissions, ...meetingPermissions]
+  };
+  const conferencingLinks = roleNavigationGroupsForUser(permittedUser)
+    .flatMap((group) => group.links)
+    .filter((link) => link.name === INTERNAL_MEETINGS_PAGE);
+  assert.deepEqual(conferencingLinks.map((link) => link.portal), ['supervisor', 'finance']);
+  assert.ok(conferencingLinks.every((link) => canAccessPage(permittedUser, link.name)));
 });

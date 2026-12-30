@@ -79,7 +79,7 @@ export default function OverviewPage({ dashboard, user, loading, onNavigate }) {
   const canViewReceived = canAccessPage(user, RECEIVED_REQUESTS_PAGE);
   const canViewRfqs = canAccessPage(user, 'RFQs');
   const canViewSuppliers = canAccessPage(user, 'Suppliers');
-  const canViewStock = canAccessPage(user, 'Stock overview');
+  const canViewStock = canAccessPage(user, 'Stock Overview');
   const canViewPurchaseOrders = canAccessPage(user, PURCHASE_ORDERS_PAGE);
   const requisitions = dashboard?.requisitions || {};
   const received = dashboard?.receivedRequests || {};
@@ -149,8 +149,8 @@ export default function OverviewPage({ dashboard, user, loading, onNavigate }) {
       title: 'Stock Overview',
       description: 'Inventory catalogue and replenishment needs.',
       metrics: [
-        { label: 'Total Stock Items', value: inventory.items, icon: Boxes, onClick: canViewStock ? () => onNavigate('Stock overview') : undefined },
-        { label: 'Low Stock Items', value: inventory.lowStock, icon: AlertTriangle, onClick: canViewStock ? () => onNavigate('Stock overview', { lowStock: 'true' }) : undefined }
+        { label: 'Total Stock Items', value: inventory.items, icon: Boxes, onClick: canViewStock ? () => onNavigate('Stock Overview') : undefined },
+        { label: 'Low Stock Items', value: inventory.lowStock, icon: AlertTriangle, onClick: canViewStock ? () => onNavigate('Stock Overview', { lowStock: 'true' }) : undefined }
       ]
     }
   ];

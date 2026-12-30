@@ -43,7 +43,7 @@ function baseReportParams(page, query = {}, data = {}) {
     if (query.request) params.requisitionId = query.request;
     if (query.rfq) params.rfqId = query.rfq;
   }
-  if (page === 'Stock overview') {
+  if (page === 'Stock Overview') {
     if (data.search) params.search = data.search;
     if (query.lowStock) params.lowStock = query.lowStock;
   }
@@ -168,7 +168,7 @@ export default function PageContent({
           initial={data.receivedRequests ? { requisitions: data.receivedRequests } : null}
           dateFilter={dateFilter} onDateFilterChange={onDateFilterChange}
         />;
-  } else if (page === 'Stock overview' || page === 'Stock movements') {
+  } else if (page === 'Stock Overview' || page === 'Stock movements') {
     content = <InventoryPage page={page} items={data.items} movements={data.movements} user={data.user} search={data.search} query={query} onAddItem={actions.onAddItem} />;
   } else if (page === 'Suppliers') {
     content = <SuppliersPage
@@ -229,6 +229,7 @@ export default function PageContent({
       pendingProcurementSignatures={data.pendingProcurementSignatures}
       onCreateSupplierGRN={actions.onCreateSupplierGRN}
       onSignProcurementGRN={actions.onSignProcurementGRN}
+      onSendGrnToStockkeeper={actions.onSendGrnToStockkeeper}
       onSupplierDecision={actions.onSupplierDecision}
     />;
   } else if (page === 'Store requests') {

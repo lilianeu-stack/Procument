@@ -32,13 +32,17 @@ export const PETTY_CASH_PAYMENT_CONFIRMATION_PAGES = ['Payment Confirmation'];
 // One canonical personal Profile route is shared by every authenticated portal.
 export const PROFILE_PAGE = 'Profile';
 export const INTERNAL_MEETINGS_PAGE = 'Internal Video & Audio Conferencing';
+export const INTERNAL_CONFERENCING_PERMISSION_SUBJECT = INTERNAL_MEETINGS_PAGE;
+export const STOCK_MANAGEMENT_PAGE = 'Stock Management';
 export const ACCESS_CONTROL_PAGE = 'Access Control';
 export const DOCUMENT_ARCHIVE_PAGE = 'Document Archive';
 export const STOCKKEEPER_PAGES = [
   'Dashboard',
   'Requests from Supervisors',
   'Stock Overview',
+  STOCK_MANAGEMENT_PAGE,
   'Stock In',
+  'Pending GRNs',
   'Stock Out',
   'Display before delivery',
   'Bin Card',
@@ -62,6 +66,8 @@ export const SUPERVISOR_PAGES = [
   'My Procurement Requests',
   'Create Purchase Request',
   'Stock Overview',
+  'My Stock Requests',
+  STOCK_MANAGEMENT_PAGE,
   'Good Received Notes',
   'Department Messages',
   INTERNAL_MEETINGS_PAGE,
@@ -77,6 +83,8 @@ export const SUPERVISOR_NAV_PAGES = [
   'Supervisor Dashboard',
   'My Procurement Requests',
   'Stock Overview',
+  'My Stock Requests',
+  STOCK_MANAGEMENT_PAGE,
   'Good Received Notes',
   INTERNAL_MEETINGS_PAGE,
   'Notifications',
@@ -91,6 +99,7 @@ export const REQUESTER_PAGES = [
   'Requester Dashboard',
   'My Procurement Requests',
   'Create Purchase Request',
+  STOCK_MANAGEMENT_PAGE,
   'Messages',
   INTERNAL_MEETINGS_PAGE,
   'Notifications',
@@ -99,6 +108,7 @@ export const REQUESTER_PAGES = [
 
 export const FINANCE_PAGES = [
   'Finance Dashboard',
+  STOCK_MANAGEMENT_PAGE,
   'Payment Requests',
   'Documents for payment',
   'Reports',
@@ -111,6 +121,7 @@ export const FINANCE_PAGES = [
 
 export const HOD_PAGES = [
   'HOD Dashboard',
+  STOCK_MANAGEMENT_PAGE,
   'Requests from Supervisors',
   'Payment Requests',
   'PO Approvals',
@@ -118,11 +129,14 @@ export const HOD_PAGES = [
   INTERNAL_MEETINGS_PAGE,
   'Notifications',
   DOCUMENT_ARCHIVE_PAGE,
-  PROFILE_PAGE
+  PROFILE_PAGE,
+  'Stock Overview',
+  'My Stock Requests'
 ];
 
 export const PETTY_CASH_PAGES = [
   'Petty Cash Dashboard',
+  STOCK_MANAGEMENT_PAGE,
   'Instructions',
   'Emergency Requests',
   'Payment Records',
@@ -327,6 +341,7 @@ const PAGE_PERMISSIONS = {
   Messages: [['read', 'Message', 'own']],
   'Department Messages': [['read', 'Message', 'own']],
   [INTERNAL_MEETINGS_PAGE]: [['read', 'Meeting']],
+  [STOCK_MANAGEMENT_PAGE]: [['manage', 'Stock Management']],
   Notifications: [['read', 'Notification', 'own']],
   [PURCHASE_ORDERS_PAGE]: [['manage', 'PurchaseOrder']],
   [PAYMENT_DOCUMENTS_PAGE]: [['manage', 'PurchaseOrder'], ['read', 'Payment']],
@@ -351,8 +366,10 @@ const PAGE_PERMISSIONS = {
   Requesters: [['read', 'DepartmentUser']],
   'Procurement Requests': [['review', 'Requisition']],
   'Stock Overview': [['read', 'Inventory']],
+  'My Stock Requests': [['read', 'Inventory']],
   'Good Received Notes': [['review', 'GoodsReceipt']],
   'Stock In': [['read', 'Inventory']],
+  'Pending GRNs': [['read', 'Inventory']],
   'Stock Out': [['read', 'Inventory']],
   'Requests from Supervisors': [['review', 'Requisition'], ['read', 'Inventory']],
   'Display before delivery': [['read', 'Inventory']],
@@ -483,6 +500,10 @@ export function canAccessPage(roleOrUser, page) {
   const user = roleOrUser && typeof roleOrUser === 'object' ? roleOrUser : null;
   const role = user ? user.role : roleOrUser;
   const target = canonicalPage(page);
+  if (target === INTERNAL_MEETINGS_PAGE
+    && (!user || !canAccessPermission(user, 'read', INTERNAL_CONFERENCING_PERMISSION_SUBJECT))) {
+    return false;
+  }
   if (user) {
     const assignedRoles = rolesForUser(user);
     if (!assignedRoles.length) return false;
@@ -505,11 +526,12 @@ export function canAccessPage(roleOrUser, page) {
       const portal = portalForRole(assignedRole);
       if (assignedRole === 'admin') {
         return !ADMIN_HIDDEN_PAGES.has(target)
-          && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target));
+          && (!OTHER_PORTAL_PAGES.has(target) || PROCUREMENT_PAGES.includes(target)
+            || target === STOCK_MANAGEMENT_PAGE);
       }
       if (assignedRole === 'procurement') return PROCUREMENT_PAGES.includes(target);
       if (assignedRole === 'committee') {
-        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', INTERNAL_MEETINGS_PAGE, 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
+        const committeePages = [PROCUREMENT_COMMITTEE_PAGE, 'RFQs', 'Messages', INTERNAL_MEETINGS_PAGE, STOCK_MANAGEMENT_PAGE, 'Notifications', DOCUMENT_ARCHIVE_PAGE, PROFILE_PAGE];
         const paymentApprovalPages = hasPaymentApprovalPermission(user)
           && ['Finance Dashboard', 'Payment Requests'].includes(target);
         return committeePages.includes(target) || paymentApprovalPages;

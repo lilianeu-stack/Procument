@@ -11,6 +11,7 @@
     "admin:reset-password": "node src/scripts/reset-admin-password.js",
     "google:rotate-token-key": "node src/scripts/rotate-google-token-key.js",
     "committee:reconcile": "node src/scripts/reconcile-committee-majority.js",
+    "cleanup:user-data": "node src/scripts/cleanup-user-data.js",
     "test": "node --test --test-concurrency=1"
   },
   "dependencies": {

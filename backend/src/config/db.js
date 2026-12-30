@@ -345,12 +345,16 @@ export async function applySchemaMigrations() {
     { table: 'requisitions', column: 'finance_reviewed_at', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_reviewed_at DATETIME NULL AFTER finance_reviewed_by' },
     { table: 'requisitions', column: 'finance_notes', ddl: 'ALTER TABLE requisitions ADD COLUMN finance_notes TEXT NULL AFTER finance_reviewed_at' },
     { table: 'store_requests', column: 'requisition_id', ddl: 'ALTER TABLE store_requests ADD COLUMN requisition_id INT UNSIGNED NULL AFTER department_id' },
+    { table: 'store_requests', column: 'destination', ddl: 'ALTER TABLE store_requests ADD COLUMN destination VARCHAR(255) NULL AFTER purpose' },
+    { table: 'store_requests', column: 'request_comments', ddl: 'ALTER TABLE store_requests ADD COLUMN request_comments TEXT NULL AFTER destination' },
+    { table: 'store_requests', column: 'requester_response', ddl: 'ALTER TABLE store_requests ADD COLUMN requester_response TEXT NULL AFTER request_comments' },
+    { table: 'store_requests', column: 'idempotency_key', ddl: 'ALTER TABLE store_requests ADD COLUMN idempotency_key VARCHAR(80) NULL AFTER requester_response' },
     { table: 'store_requests', column: 'routed_by_supervisor', ddl: 'ALTER TABLE store_requests ADD COLUMN routed_by_supervisor INT UNSIGNED NULL AFTER reviewed_by' },
     { table: 'store_requests', column: 'routed_at', ddl: 'ALTER TABLE store_requests ADD COLUMN routed_at DATETIME NULL AFTER routed_by_supervisor' },
     // Stock Keeper decision is separate from the legacy approval status. A
     // Supervisor-routed request is authorized for preparation only after this
     // decision is Accepted; issuing stock remains a later physical transaction.
-    { table: 'store_requests', column: 'stockkeeper_decision', ddl: "ALTER TABLE store_requests ADD COLUMN stockkeeper_decision ENUM('Pending','Accepted','Rejected') NOT NULL DEFAULT 'Pending' AFTER status" },
+    { table: 'store_requests', column: 'stockkeeper_decision', ddl: "ALTER TABLE store_requests ADD COLUMN stockkeeper_decision ENUM('Pending','Accepted','Rejected','Clarification') NOT NULL DEFAULT 'Pending' AFTER status" },
     { table: 'store_requests', column: 'stockkeeper_decision_by', ddl: 'ALTER TABLE store_requests ADD COLUMN stockkeeper_decision_by INT UNSIGNED NULL AFTER stockkeeper_decision' },
     { table: 'store_requests', column: 'stockkeeper_decision_at', ddl: 'ALTER TABLE store_requests ADD COLUMN stockkeeper_decision_at DATETIME NULL AFTER stockkeeper_decision_by' },
     { table: 'store_requests', column: 'stockkeeper_comments', ddl: 'ALTER TABLE store_requests ADD COLUMN stockkeeper_comments TEXT NULL AFTER stockkeeper_decision_at' },
@@ -483,12 +487,21 @@ export async function applySchemaMigrations() {
     { table: 'goods_receipts', column: 'procurement_signed_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signed_by INT UNSIGNED NULL AFTER procurement_signature' },
     { table: 'goods_receipts', column: 'procurement_signed_at', ddl: 'ALTER TABLE goods_receipts ADD COLUMN procurement_signed_at DATETIME NULL AFTER procurement_signed_by' },
     { table: 'goods_receipts', column: 'signature_workflow_status', ddl: "ALTER TABLE goods_receipts ADD COLUMN signature_workflow_status ENUM('Not required','Pending forwarding','Pending supervisor','Pending procurement','Completed') NOT NULL DEFAULT 'Not required' AFTER procurement_signed_at" },
+    { table: 'goods_receipts', column: 'stockkeeper_submitted_by', ddl: 'ALTER TABLE goods_receipts ADD COLUMN stockkeeper_submitted_by INT UNSIGNED NULL AFTER signature_workflow_status' },
+    { table: 'goods_receipts', column: 'stockkeeper_submitted_at', ddl: 'ALTER TABLE goods_receipts ADD COLUMN stockkeeper_submitted_at DATETIME NULL AFTER stockkeeper_submitted_by' },
     { table: 'goods_receipt_items', column: 'comment', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN comment TEXT NULL AFTER quantity' },
+    { table: 'goods_receipt_items', column: 'reported_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN reported_quantity INT UNSIGNED NULL AFTER quantity' },
     { table: 'goods_receipts', column: 'comments', ddl: 'ALTER TABLE goods_receipts ADD COLUMN comments TEXT NULL AFTER updated_at' },
     { table: 'goods_receipts', column: 'idempotency_key', ddl: 'ALTER TABLE goods_receipts ADD COLUMN idempotency_key VARCHAR(80) NULL AFTER comments' },
     { table: 'goods_receipts', column: 'receipt_method', ddl: "ALTER TABLE goods_receipts ADD COLUMN receipt_method ENUM('supplier_grn','procurement','manual') NOT NULL DEFAULT 'supplier_grn' AFTER idempotency_key" },
     { table: 'goods_receipt_items', column: 'delivered_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN delivered_quantity INT UNSIGNED NULL AFTER quantity' },
     { table: 'goods_receipt_items', column: 'damaged_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN damaged_quantity INT UNSIGNED NOT NULL DEFAULT 0 AFTER delivered_quantity' },
+    { table: 'goods_receipt_items', column: 'accepted_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN accepted_quantity INT UNSIGNED NOT NULL DEFAULT 0 AFTER damaged_quantity' },
+    { table: 'goods_receipt_items', column: 'stockkeeper_rejected_quantity', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN stockkeeper_rejected_quantity INT UNSIGNED NOT NULL DEFAULT 0 AFTER accepted_quantity' },
+    { table: 'goods_receipt_items', column: 'stockkeeper_status', ddl: "ALTER TABLE goods_receipt_items ADD COLUMN stockkeeper_status ENUM('Pending','Partially accepted','Accepted','Rejected','Clarification') NOT NULL DEFAULT 'Pending' AFTER stockkeeper_rejected_quantity" },
+    { table: 'goods_receipt_items', column: 'stockkeeper_comments', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN stockkeeper_comments TEXT NULL AFTER stockkeeper_status' },
+    { table: 'goods_receipt_items', column: 'stockkeeper_user_id', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN stockkeeper_user_id INT UNSIGNED NULL AFTER stockkeeper_comments' },
+    { table: 'goods_receipt_items', column: 'stockkeeper_reviewed_at', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN stockkeeper_reviewed_at DATETIME NULL AFTER stockkeeper_user_id' },
     { table: 'goods_receipt_items', column: 'condition', ddl: "ALTER TABLE goods_receipt_items ADD COLUMN `condition` VARCHAR(40) NULL AFTER damaged_quantity" },
     { table: 'goods_receipt_items', column: 'comments', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN comments TEXT NULL AFTER `condition`' },
     { table: 'goods_receipt_items', column: 'department_id', ddl: 'ALTER TABLE goods_receipt_items ADD COLUMN department_id INT UNSIGNED NULL AFTER comments' },
@@ -527,6 +540,25 @@ export async function applySchemaMigrations() {
     if (!(await tableExists(migration.table))) continue;
     if (!(await columnExists(migration.table, migration.column))) await pool.query(migration.ddl);
   }
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS goods_receipt_item_decisions (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      goods_receipt_item_id INT UNSIGNED NOT NULL,
+      stockkeeper_user_id INT UNSIGNED NOT NULL,
+      decision ENUM('Accept','Reject','Clarification') NOT NULL,
+      accepted_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+      rejected_quantity INT UNSIGNED NOT NULL DEFAULT 0,
+      comments TEXT NULL,
+      idempotency_key VARCHAR(80) NOT NULL,
+      decided_at DATETIME NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_grn_item_decision_idempotency (idempotency_key),
+      INDEX idx_grn_item_decision_history (goods_receipt_item_id, decided_at),
+      CONSTRAINT fk_grn_item_decision_line FOREIGN KEY (goods_receipt_item_id) REFERENCES goods_receipt_items(id) ON DELETE CASCADE,
+      CONSTRAINT fk_grn_item_decision_user FOREIGN KEY (stockkeeper_user_id) REFERENCES users(id) ON DELETE RESTRICT
+    )
+  `);
 
   // Some conversions are deliberately one-time. Without a marker, a restart
   // would turn newly routed Pending requests into historical Accepted ones.
@@ -575,6 +607,36 @@ export async function applySchemaMigrations() {
        NOT NULL DEFAULT 'Not required'`
     );
     await pool.query("INSERT INTO schema_migrations (name) VALUES ('goods-receipt-signature-workflow-v2')");
+  }
+
+  if (!(await migrationApplied('goods-receipt-stockkeeper-intake-v1'))) {
+    await pool.query(
+      'UPDATE goods_receipt_items SET reported_quantity = quantity WHERE reported_quantity IS NULL'
+    );
+    await pool.query(
+      "INSERT INTO schema_migrations (name) VALUES ('goods-receipt-stockkeeper-intake-v1')"
+    );
+  }
+
+  if (!(await migrationApplied('goods-receipt-po-line-backfill-v1'))) {
+    await pool.query(
+      `UPDATE goods_receipt_items gri
+       JOIN goods_receipts gr ON gr.id = gri.goods_receipt_id
+       JOIN (
+         SELECT purchase_order_id, inventory_item_id,
+             MIN(purchase_order_item_id) AS purchase_order_item_id
+           FROM purchase_order_delivery_items
+          WHERE inventory_item_id IS NOT NULL
+          GROUP BY purchase_order_id, inventory_item_id
+         HAVING COUNT(*) = 1
+       ) delivery ON delivery.purchase_order_id = gr.purchase_order_id
+          AND delivery.inventory_item_id = gri.item_id
+          SET gri.purchase_order_item_id = delivery.purchase_order_item_id
+        WHERE gri.purchase_order_item_id IS NULL AND gr.purchase_order_id IS NOT NULL`
+    );
+    await pool.query(
+      "INSERT INTO schema_migrations (name) VALUES ('goods-receipt-po-line-backfill-v1')"
+    );
   }
 
   if (!(await migrationApplied('stock-issuance-notification-body-text'))) {
@@ -685,6 +747,8 @@ export async function applySchemaMigrations() {
     { table: 'store_requests', name: 'fk_store_request_decided_by', ddl: 'ALTER TABLE store_requests ADD CONSTRAINT fk_store_request_decided_by FOREIGN KEY (stockkeeper_decision_by) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'store_request_items', name: 'fk_store_item_requisition_line', ddl: 'ALTER TABLE store_request_items ADD CONSTRAINT fk_store_item_requisition_line FOREIGN KEY (requisition_item_id) REFERENCES requisition_items(id) ON DELETE SET NULL' },
     { table: 'goods_receipt_items', name: 'fk_grn_item_department', ddl: 'ALTER TABLE goods_receipt_items ADD CONSTRAINT fk_grn_item_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL' },
+    { table: 'goods_receipts', name: 'fk_grn_stockkeeper_submitter', ddl: 'ALTER TABLE goods_receipts ADD CONSTRAINT fk_grn_stockkeeper_submitter FOREIGN KEY (stockkeeper_submitted_by) REFERENCES users(id) ON DELETE SET NULL' },
+    { table: 'goods_receipt_items', name: 'fk_grn_item_stockkeeper', ddl: 'ALTER TABLE goods_receipt_items ADD CONSTRAINT fk_grn_item_stockkeeper FOREIGN KEY (stockkeeper_user_id) REFERENCES users(id) ON DELETE SET NULL' },
     { table: 'inventory_movements', name: 'fk_movement_purchase_order', ddl: 'ALTER TABLE inventory_movements ADD CONSTRAINT fk_movement_purchase_order FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE SET NULL' },
     { table: 'inventory_movements', name: 'fk_movement_goods_receipt', ddl: 'ALTER TABLE inventory_movements ADD CONSTRAINT fk_movement_goods_receipt FOREIGN KEY (goods_receipt_id) REFERENCES goods_receipts(id) ON DELETE SET NULL' },
     { table: 'inventory_movements', name: 'fk_movement_requester', ddl: 'ALTER TABLE inventory_movements ADD CONSTRAINT fk_movement_requester FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE SET NULL' },
@@ -715,10 +779,12 @@ export async function applySchemaMigrations() {
     { table: 'inventory_movements', name: 'idx_inventory_movement_receipt', ddl: 'CREATE INDEX idx_inventory_movement_receipt ON inventory_movements (goods_receipt_id)' },
     { table: 'goods_receipts', name: 'uq_goods_receipt_idempotency', ddl: 'CREATE UNIQUE INDEX uq_goods_receipt_idempotency ON goods_receipts (idempotency_key)' },
     { table: 'goods_receipt_items', name: 'idx_grn_item_receipt', ddl: 'CREATE INDEX idx_grn_item_receipt ON goods_receipt_items (goods_receipt_id, item_id)' },
+    { table: 'goods_receipt_items', name: 'idx_grn_item_stockkeeper_status', ddl: 'CREATE INDEX idx_grn_item_stockkeeper_status ON goods_receipt_items (stockkeeper_status, goods_receipt_id)' },
     { table: 'items', name: 'idx_items_department', ddl: 'CREATE INDEX idx_items_department ON items (department_id)' },
     // One authoritative Stock Keeper register per Supervisor-routed request.
     // Historical rows with NULL requisition_id remain unrestricted.
     { table: 'store_requests', name: 'uq_store_request_requisition', ddl: 'CREATE UNIQUE INDEX uq_store_request_requisition ON store_requests (requisition_id)' },
+    { table: 'store_requests', name: 'uq_store_request_idempotency', ddl: 'CREATE UNIQUE INDEX uq_store_request_idempotency ON store_requests (idempotency_key)' },
     { table: 'store_request_items', name: 'idx_store_item_requisition_line', ddl: 'CREATE INDEX idx_store_item_requisition_line ON store_request_items (requisition_item_id)' },
     { table: 'rfqs', name: 'uq_rfqs_idempotency', ddl: 'CREATE UNIQUE INDEX uq_rfqs_idempotency ON rfqs (idempotency_key)' }
   ];
@@ -742,6 +808,7 @@ export async function applySchemaMigrations() {
     { table: 'payment_requests', column: 'status', values: PAYMENT_REQUEST_STATUSES, required: "'Payment Completed'", definition: `ENUM(${PAYMENT_REQUEST_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending Finance Review'` },
     { table: 'petty_cash_instructions', column: 'status', values: PETTY_INSTRUCTION_STATUSES, required: "'Awaiting Payment Confirmation'", definition: `ENUM(${PETTY_INSTRUCTION_STATUSES.map((status) => `'${status}'`).join(', ')}) NOT NULL DEFAULT 'Pending'` },
     { table: 'requisitions', column: 'routing_destination', values: ['Procurement', 'Stock Keeper', 'Split', 'Head of Department'], required: "'Split'", definition: "ENUM('Procurement','Stock Keeper','Split','Head of Department') NULL" },
+    { table: 'store_requests', column: 'stockkeeper_decision', values: ['Pending', 'Accepted', 'Rejected', 'Clarification'], required: "'Clarification'", definition: "ENUM('Pending','Accepted','Rejected','Clarification') NOT NULL DEFAULT 'Pending'" },
     { table: 'requisitions', column: 'request_type', values: ['GOODS', 'SERVICE'], required: "'GOODS'", definition: "ENUM('GOODS','SERVICE') NULL" },
     { table: 'rfqs', column: 'status', values: ['Draft', 'Sent', 'Evaluating', 'Awarded', 'Closed', 'Completed'], required: "'Draft'", definition: "ENUM('Draft','Sent','Evaluating','Awarded','Closed','Completed') NOT NULL DEFAULT 'Sent'" }
   ];
@@ -2026,6 +2093,101 @@ export async function applySchemaMigrations() {
         WHERE LOWER(cm.email) = LOWER(u.email)
       )
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS sub_stocks (
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(150) NOT NULL,
+      code VARCHAR(40) NOT NULL,
+      department_id INT UNSIGNED NOT NULL,
+      description TEXT NULL,
+      status ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
+      created_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_sub_stocks_code (code),
+      INDEX idx_sub_stocks_department_status (department_id, status),
+      CONSTRAINT fk_sub_stocks_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_sub_stocks_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS sub_stock_assignments (
+      sub_stock_id INT UNSIGNED NOT NULL,
+      user_id INT UNSIGNED NOT NULL,
+      assignment_role ENUM('supervisor','storekeeper') NOT NULL,
+      assigned_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (sub_stock_id, user_id, assignment_role),
+      INDEX idx_sub_stock_assignments_user_role (user_id, assignment_role),
+      CONSTRAINT fk_sub_stock_assignments_sub_stock FOREIGN KEY (sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_sub_stock_assignments_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_sub_stock_assignments_assigned_by FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
+    )
+  `);
+
+  for (const [table, column, ddl] of [
+    ['items', 'sub_stock_id', 'ALTER TABLE items ADD COLUMN sub_stock_id INT UNSIGNED NULL AFTER department_id'],
+    ['inventory_movements', 'sub_stock_id', 'ALTER TABLE inventory_movements ADD COLUMN sub_stock_id INT UNSIGNED NULL AFTER item_id']
+  ]) {
+    if (await tableExists(table) && !(await columnExists(table, column))) await pool.query(ddl);
+  }
+  if (!(await constraintExists('items', 'fk_items_sub_stock'))) {
+    await pool.query('ALTER TABLE items ADD CONSTRAINT fk_items_sub_stock FOREIGN KEY (sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT');
+  }
+  if (!(await constraintExists('inventory_movements', 'fk_movement_sub_stock'))) {
+    await pool.query('ALTER TABLE inventory_movements ADD CONSTRAINT fk_movement_sub_stock FOREIGN KEY (sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT');
+  }
+  const [legacySkuIndex] = await pool.query(
+    `SELECT INDEX_NAME AS indexName
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items'
+        AND INDEX_NAME = 'sku' AND NON_UNIQUE = 0
+      LIMIT 1`
+  );
+  if (legacySkuIndex[0]) await pool.query('ALTER TABLE items DROP INDEX sku');
+  if (!(await indexExists('items', 'uq_items_sub_stock_sku'))) {
+    await pool.query('CREATE UNIQUE INDEX uq_items_sub_stock_sku ON items (sub_stock_id, sku)');
+  }
+  if (!(await indexExists('items', 'uq_items_id_sub_stock'))) {
+    await pool.query('CREATE UNIQUE INDEX uq_items_id_sub_stock ON items (id, sub_stock_id)');
+  }
+  if (!(await indexExists('items', 'idx_items_sub_stock'))) {
+    await pool.query('CREATE INDEX idx_items_sub_stock ON items (sub_stock_id)');
+  }
+  if (!(await indexExists('inventory_movements', 'idx_movements_sub_stock_date'))) {
+    await pool.query('CREATE INDEX idx_movements_sub_stock_date ON inventory_movements (sub_stock_id, created_at)');
+  }
+  if (!(await constraintExists('inventory_movements', 'fk_movement_item_sub_stock'))) {
+    await pool.query('ALTER TABLE inventory_movements ADD CONSTRAINT fk_movement_item_sub_stock FOREIGN KEY (item_id, sub_stock_id) REFERENCES items (id, sub_stock_id) ON DELETE RESTRICT');
+  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS inventory_transfers (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      reference VARCHAR(40) NOT NULL UNIQUE,
+      source_sub_stock_id INT UNSIGNED NOT NULL,
+      destination_sub_stock_id INT UNSIGNED NOT NULL,
+      source_item_id INT UNSIGNED NOT NULL,
+      destination_item_id INT UNSIGNED NOT NULL,
+      quantity INT UNSIGNED NOT NULL,
+      comments TEXT NULL,
+      created_by INT UNSIGNED NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_inventory_transfer_source_sub_stock FOREIGN KEY (source_sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_inventory_transfer_destination_sub_stock FOREIGN KEY (destination_sub_stock_id) REFERENCES sub_stocks(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_inventory_transfer_source_item FOREIGN KEY (source_item_id) REFERENCES items(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_inventory_transfer_destination_item FOREIGN KEY (destination_item_id) REFERENCES items(id) ON DELETE RESTRICT,
+      CONSTRAINT fk_inventory_transfer_source_item_stock FOREIGN KEY (source_item_id, source_sub_stock_id) REFERENCES items(id, sub_stock_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_inventory_transfer_destination_item_stock FOREIGN KEY (destination_item_id, destination_sub_stock_id) REFERENCES items(id, sub_stock_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_inventory_transfer_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    )
+  `);
+  if (!(await constraintExists('inventory_transfers', 'fk_inventory_transfer_source_item_stock'))) {
+    await pool.query('ALTER TABLE inventory_transfers ADD CONSTRAINT fk_inventory_transfer_source_item_stock FOREIGN KEY (source_item_id, source_sub_stock_id) REFERENCES items (id, sub_stock_id) ON DELETE RESTRICT');
+  }
+  if (!(await constraintExists('inventory_transfers', 'fk_inventory_transfer_destination_item_stock'))) {
+    await pool.query('ALTER TABLE inventory_transfers ADD CONSTRAINT fk_inventory_transfer_destination_item_stock FOREIGN KEY (destination_item_id, destination_sub_stock_id) REFERENCES items (id, sub_stock_id) ON DELETE RESTRICT');
+  }
   await migrateRbac(pool);
 }
 

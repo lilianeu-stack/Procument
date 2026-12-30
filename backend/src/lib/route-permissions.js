@@ -1,7 +1,11 @@
+import { INTERNAL_CONFERENCING_PERMISSION_SUBJECT } from './conference-access.js';
+
 const permission = (action, subject, scope = 'all') => ({ action, subject, scope });
 const has = (subject, scope = 'all') => permission('read', subject, scope);
 const manage = (subject) => permission('manage', subject);
 const review = (subject) => permission('review', subject);
+const internalConferencing = permission('read', INTERNAL_CONFERENCING_PERMISSION_SUBJECT);
+const stockManagement = manage('Stock Management');
 
 function isPath(path, prefix) {
   return path === prefix || path.startsWith(`${prefix}/`);
@@ -18,6 +22,12 @@ export function permissionsForApiRequest(method, requestPath) {
 
   if (path === '/auth/me') return null;
 
+  if (isPath(path, '/stock-management')) {
+    const stockReadRoute = path === '/stock-management/overview'
+      || /^\/stock-management\/sub-stocks\/\d+\/(items|movements)$/.test(path);
+    if (read && stockReadRoute) return [has('Inventory'), stockManagement];
+    return [stockManagement];
+  }
   if (isPath(path, '/admin/rbac/roles')) return [manage('Roles')];
   if (isPath(path, '/admin/rbac/permissions')) return [manage('Permissions')];
   if (isPath(path, '/admin/rbac/users')) return [manage('Users')];
@@ -157,6 +167,9 @@ export function permissionsForApiRequest(method, requestPath) {
       : [manage('PurchaseOrder')];
     return readRequirement;
   }
+  if (/^\/goods-receipts\/\d+\/send-to-stockkeeper$/.test(path)) {
+    return [manage('GoodsReceipt')];
+  }
   if (isPath(path, '/goods-receipts')) return [manage('GoodsReceipt'), manage('Inventory')];
 
   if (isPath(path, '/invoices')) {
@@ -184,6 +197,29 @@ export function hasApiPermission(permissions, requirements) {
 }
 
 export function enforceApiPermission(req, res, next) {
+  const path = String(req.path || '').replace(/\/+$/, '') || '/';
+  const method = String(req.method || 'GET').toUpperCase();
+  const assignedRoles = Array.isArray(req.user?.roles) && req.user.roles.length
+    ? req.user.roles : [req.user?.role].filter(Boolean);
+  const procurementOnly = assignedRoles.length === 1 && assignedRoles[0] === 'procurement';
+  const inventoryMutation = method !== 'GET' && method !== 'HEAD'
+    && (isPath(path, '/inventory') || isPath(path, '/stock-management')
+      || isPath(path, '/portal/stockkeeper'));
+  if (procurementOnly && inventoryMutation) {
+    const error = new Error('Procurement accounts have read-only access to inventory.');
+    error.status = 403;
+    error.code = 'FORBIDDEN';
+    return next(error);
+  }
+
+  if (isPath(path, '/meetings')
+    && !hasApiPermission(req.user?.permissions, [internalConferencing])) {
+    const error = new Error('You do not have permission to access this area.');
+    error.status = 403;
+    error.code = 'FORBIDDEN';
+    return next(error);
+  }
+
   const requirements = permissionsForApiRequest(req.method, req.path);
   if (!requirements) return next();
   if (!hasApiPermission(req.user?.permissions, requirements)) {

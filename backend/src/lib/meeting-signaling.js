@@ -3,6 +3,7 @@ import pool from '../config/db.js';
 import { log } from './logger.js';
 import { claimMeetingScreenShare, releaseMeetingScreenShare } from './meeting-screen-sharing.js';
 import { emailConfigStatus } from '../utils/email-config.js';
+import { hasInternalConferencingPermission } from './conference-access.js';
 
 function normalizeOrigin(value) {
   try { return new URL(value).origin; }
@@ -147,6 +148,39 @@ export function attachMeetingSignaling(httpServer) {
     });
     const activeScreenSharers = new Map();
     screenSharersByIo.set(io, activeScreenSharers);
+    const conferencePacketEvents = new Set([
+      'join-meeting', 'leave-meeting', 'meeting-media-state', 'meeting-signal',
+      'meeting-screen-share-start', 'meeting-screen-share-stop', 'meeting-screen-share-revoke'
+    ]);
+    let monitoringConferenceAccess = false;
+    const accessMonitor = setInterval(async () => {
+      if (monitoringConferenceAccess) return;
+      monitoringConferenceAccess = true;
+      try {
+        for (const socket of io.sockets.sockets.values()) {
+          if (!Number(socket.data.meetingId)) continue;
+          let permitted = false;
+          try {
+            permitted = await hasInternalConferencingPermission(pool, socket.data.user.id);
+          } catch (error) {
+            log('WARN', `Conference permission refresh failed: ${error.code || 'DB_ERROR'}`);
+          }
+          if (permitted) continue;
+          try {
+            await leaveMeetingRoom(socket, io, activeScreenSharers);
+          } catch (error) {
+            log('WARN', `Unauthorized conference room cleanup failed: ${error.code || 'DB_ERROR'}`);
+          }
+          socket.emit('conference-access-revoked');
+        }
+      } catch (error) {
+        log('WARN', `Conference access refresh failed: ${error.code || 'SOCKET_ERROR'}`);
+      } finally {
+        monitoringConferenceAccess = false;
+      }
+    }, 10000);
+    accessMonitor.unref?.();
+    httpServer.once('close', () => clearInterval(accessMonitor));
 
     io.use(async (socket, next) => {
       try {
@@ -167,6 +201,21 @@ export function attachMeetingSignaling(httpServer) {
 
     io.on('connection', (socket) => {
       socket.join(`user:${socket.data.user.id}`);
+      socket.use(async ([eventName], next) => {
+        if (!conferencePacketEvents.has(eventName)) return next();
+        try {
+          if (await hasInternalConferencingPermission(pool, socket.data.user.id)) return next();
+        } catch (error) {
+          log('WARN', `Conference permission check failed: ${error.code || 'DB_ERROR'}`);
+        }
+        try {
+          await leaveMeetingRoom(socket, io, activeScreenSharers);
+        } catch (error) {
+          log('WARN', `Unauthorized conference room cleanup failed: ${error.code || 'DB_ERROR'}`);
+        }
+        socket.emit('conference-access-revoked');
+        return next(new Error('Internal conferencing permission is required.'));
+      });
       socket.on('join-meeting', async (payload = {}, acknowledge) => {
         const respond = (result) => {
           if (typeof acknowledge === 'function') acknowledge(result);

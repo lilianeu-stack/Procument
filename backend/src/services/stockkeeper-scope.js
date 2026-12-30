@@ -12,7 +12,12 @@ export async function loadStockkeeperScope(connection, userId) {
   const [rows] = await connection.execute(
     `SELECT u.id, u.department_id AS departmentId, d.parent_id AS parentId
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
-      WHERE u.id = ? AND u.role = 'storekeeper' AND u.active = TRUE LIMIT 1`,
+      WHERE u.id = ? AND u.active = TRUE
+        AND (u.role = 'storekeeper' OR EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+           WHERE ur.user_id = u.id AND r.slug = 'storekeeper'
+        ))
+      LIMIT 1`,
     [userId]
   );
   if (!rows[0]) return null;
@@ -21,6 +26,19 @@ export async function loadStockkeeperScope(connection, userId) {
     departmentId: positiveId(rows[0].departmentId),
     parentId: positiveId(rows[0].parentId)
   };
+}
+
+export async function loadStockkeeperSubStockIds(connection, userId, includeInactive = false) {
+  const [rows] = await connection.execute(
+    `SELECT DISTINCT s.id
+       FROM sub_stock_assignments a
+       JOIN sub_stocks s ON s.id = a.sub_stock_id
+      WHERE a.user_id = ? AND a.assignment_role = 'storekeeper'
+        AND (? = TRUE OR s.status = 'Active')
+      ORDER BY s.id`,
+    [userId, includeInactive]
+  );
+  return rows.map((row) => Number(row.id));
 }
 
 export function scopeMatches(scope, departmentId, parentId) {
@@ -47,7 +65,11 @@ export async function eligibleStockkeepers(connection, departmentId) {
   const [users] = await connection.execute(
     `SELECT u.id, u.name, u.department_id AS departmentId, d.parent_id AS parentId
        FROM users u LEFT JOIN departments d ON d.id = u.department_id
-      WHERE u.role = 'storekeeper' AND u.active = TRUE
+      WHERE u.active = TRUE
+        AND (u.role = 'storekeeper' OR EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+           WHERE ur.user_id = u.id AND r.slug = 'storekeeper'
+        ))
       ORDER BY u.id`
   );
   const departmentStockkeepers = users
@@ -69,7 +91,11 @@ export async function eligibleStockkeepers(connection, departmentId) {
        FROM users u
        JOIN departments d ON d.id = u.department_id
        JOIN departments stores ON LOWER(stores.name) = 'stores'
-      WHERE u.role = 'storekeeper' AND u.active = TRUE
+       WHERE u.active = TRUE
+         AND (u.role = 'storekeeper' OR EXISTS (
+           SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+            WHERE ur.user_id = u.id AND r.slug = 'storekeeper'
+         ))
         AND (d.id = stores.id OR d.parent_id = stores.id)
       ORDER BY u.id`
   );

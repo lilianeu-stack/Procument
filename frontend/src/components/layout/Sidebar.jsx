@@ -26,7 +26,7 @@ const groups = [
     { name: 'Suppliers', icon: Truck }
   ] },
   { section: 'INVENTORY', links: [
-    { name: 'Stock overview', icon: Boxes },
+    { name: 'Stock overview', label: 'Stock Overview', icon: Boxes },
     { name: 'Stock movements', icon: Activity },
     { name: 'Goods receipts', icon: ArrowDownToLine },
     { name: 'Store requests', icon: ArrowDownToLine }
@@ -47,6 +47,7 @@ const pageIcons = {
   'Procurement Requests': ClipboardList,
   Approvals: ClipboardCheck,
   'Stock Overview': Boxes,
+  'My Stock Requests': ClipboardList,
   'Requester Dashboard': LayoutDashboard,
   'My Procurement Requests': ClipboardList,
   'Create Purchase Request': ClipboardList,

@@ -3,12 +3,16 @@ import { Router } from 'express';
 import pool from '../config/db.js';
 import { createNotification, writeAudit } from '../lib/events.js';
 import { UNREAD_NOTIFICATION_SQL, VALID_NOTIFICATION_SQL, markNotificationsRead } from '../lib/notification-reads.js';
-import { allowRoles } from '../middleware/auth.js';
+import { apiError } from '../middleware/auth.js';
 import { businessDate, isIsoDate, toUtcDateTime } from '../utils/dates.js';
 import { REQUISITION_DISPLAY_SQL, requisitionDisplayReference } from '../utils/requisition-display.js';
 import { REQUISITION_STATUS, statusLabel } from '../utils/requisition-status.js';
 import { fetchExportRows } from '../services/exports.js';
-import { loadStockkeeperScope, scopeMatches, stockkeeperScopeClause } from '../services/stockkeeper-scope.js';
+import {
+  loadStockkeeperScope, loadStockkeeperSubStockIds, scopeMatches, stockkeeperScopeClause
+} from '../services/stockkeeper-scope.js';
+import { grnStockkeeperLineStatus, parseGrnStockkeeperDecision } from '../services/grn-stockkeeper.js';
+import { notifyStockManagers } from '../services/stock-request-notifications.js';
 
 const router = Router();
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -27,7 +31,13 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/png', 'image/jpeg', 'image/webp'
 ]);
 
-router.use(allowRoles('storekeeper'));
+router.use((req, _res, next) => {
+  const roles = Array.isArray(req.user.roles) && req.user.roles.length ? req.user.roles : [req.user.role];
+  if (!roles.includes('storekeeper')) {
+    return next(apiError(403, 'Only assigned Stock Keepers can use this workspace.', 'FORBIDDEN'));
+  }
+  return next();
+});
 
 function text(value, max = 500) {
   return String(value ?? '').trim().slice(0, max);
@@ -75,6 +85,7 @@ function routedStatus(row) {
   if (row.requisitionStatus === REQUISITION_STATUS.COMPLETED) return 'Completed';
   if ((row.requestStatus === 'Issued' || remaining === 0) && issued > 0) return 'Issued';
   if (issued > 0 && remaining > 0) return 'Partially Issued';
+  if (decided === 'Clarification') return 'Returned for Clarification';
   if (row.verificationOutcome === 'Clarification Requested' && !row.verificationSupervisorResponse) {
     return 'Clarification Requested';
   }
@@ -88,11 +99,28 @@ function routedStatus(row) {
 function withRoutedStatus(rows) {
   return (rows || []).map((row) => ({
     ...row,
-    requisitionDisplayReference: row.requisitionReference
-      ? requisitionDisplayReference(row) : null,
+    requisitionDisplayReference: row.requisitionId == null
+      ? row.reference || row.storeReference
+      : row.requisitionReference ? requisitionDisplayReference(row) : null,
     isNew: Boolean(row.isNew),
     status: routedStatus(row)
   }));
+}
+
+function directRequestAssignmentSql() {
+  return `EXISTS (
+    SELECT 1 FROM store_request_assignments sra
+    JOIN store_request_items direct_sri ON direct_sri.store_request_id = sr.id
+    JOIN items direct_item ON direct_item.id = direct_sri.item_id
+    JOIN sub_stock_assignments live_assignment
+      ON live_assignment.user_id = sra.user_id
+     AND live_assignment.assignment_role = 'storekeeper'
+    JOIN sub_stocks assigned_stock
+      ON assigned_stock.id = live_assignment.sub_stock_id
+     AND assigned_stock.status = 'Active'
+    WHERE sra.store_request_id = sr.id AND sra.user_id = ?
+      AND live_assignment.user_id = ? AND live_assignment.sub_stock_id = direct_item.sub_stock_id
+  )`;
 }
 
 // Every routed action is checked against the same department/assignment scope
@@ -146,10 +174,22 @@ function parseAttachments(value) {
   });
 }
 
-async function notifyStorekeepers(connection, title, body, link, category) {
-  const [users] = await connection.execute(
-    "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
-  );
+async function notifyStorekeepers(connection, title, body, link, category, itemIds = null) {
+  const ids = Array.isArray(itemIds) ? [...new Set(itemIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))] : null;
+  const [users] = ids
+    ? ids.length
+      ? await connection.execute(
+        `SELECT DISTINCT u.id
+           FROM sub_stock_assignments a
+           JOIN items i ON i.sub_stock_id = a.sub_stock_id
+           JOIN users u ON u.id = a.user_id AND u.active = TRUE
+          WHERE a.assignment_role = 'storekeeper' AND i.id IN (${ids.map(() => '?').join(',')})`,
+        ids
+      )
+      : [[]]
+    : await connection.execute(
+      "SELECT id FROM users WHERE role = 'storekeeper' AND active = TRUE"
+    );
   for (const user of users) {
     await createNotification(connection, user.id, title, body, link, category);
   }
@@ -284,14 +324,35 @@ async function recordMovement(connection, {
   requesterId = null, receivedBy = null, departmentId = null, storeRequestId = null,
   idempotencyKey, balance, movementAt, purchaseOrderId = null, goodsReceiptId = null
 }) {
+  const [[stockItem]] = await connection.execute(
+    `SELECT i.sub_stock_id AS subStockId, s.status
+       FROM items i LEFT JOIN sub_stocks s ON s.id = i.sub_stock_id
+      WHERE i.id = ? LIMIT 1`,
+    [itemId]
+  );
+  if (!stockItem?.subStockId) {
+    throw httpError(409, 'Assign this inventory item to a Sub-Stock before recording stock movements.');
+  }
+  if (stockItem.status !== 'Active') {
+    throw httpError(409, 'Stock movements cannot be recorded for an inactive Sub-Stock.');
+  }
+  const [[assignment]] = await connection.execute(
+    `SELECT 1 FROM sub_stock_assignments
+      WHERE sub_stock_id = ? AND user_id = ? AND assignment_role = 'storekeeper'
+      LIMIT 1`,
+    [stockItem.subStockId, userId]
+  );
+  if (!assignment) {
+    throw httpError(403, 'You are not assigned to manage this Sub-Stock.');
+  }
   const [result] = await connection.execute(
     `INSERT INTO inventory_movements
-       (item_id, user_id, movement_type, direction, quantity, reference_no, source,
+       (item_id, sub_stock_id, user_id, movement_type, direction, quantity, reference_no, source,
         description, requester_id, received_by, department_id, store_request_id, idempotency_key,
         purchase_order_id, goods_receipt_id, balance_after, movement_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` ,
     [
-      itemId, userId, type, direction, quantity, referenceNo, source, description || null,
+      itemId, stockItem.subStockId, userId, type, direction, quantity, referenceNo, source, description || null,
       requesterId, receivedBy, departmentId, storeRequestId, idempotencyKey,
       purchaseOrderId, goodsReceiptId, balance, movementAt
     ]
@@ -589,15 +650,22 @@ router.get('/summary', async (req, res, next) => {
   try {
     const scope = await loadStockkeeperScope(pool, req.user.id);
     if (!scope) return res.status(403).json({ message: 'Your Stock Keeper assignment is no longer active.' });
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    const idList = subStockIds.join(',');
+    const itemScope = idList ? `sub_stock_id IN (${idList})` : '1 = 0';
+    const movementScope = idList ? `sub_stock_id IN (${idList})` : '1 = 0';
+    const movementAliasScope = idList ? `m.sub_stock_id IN (${idList})` : '1 = 0';
     const { clause: scopeClause, params: scopeParams } = stockkeeperScopeClause(scope, req.user.id);
     const [[stats]] = await pool.execute(
       `SELECT
-        (SELECT COUNT(*) FROM items) AS totalStockItems,
-        (SELECT COALESCE(SUM(quantity), 0) FROM inventory_movements WHERE direction = 'In') AS totalStockIn,
-        (SELECT COALESCE(SUM(quantity), 0) FROM inventory_movements WHERE direction = 'Out') AS totalStockOut,
-        (SELECT COALESCE(SUM(quantity), 0) FROM items) AS availableStockBalance,
-        (SELECT COUNT(*) FROM items WHERE quantity <= reorder_level) AS lowStockItems,
-        (SELECT COUNT(*) FROM items WHERE quantity = 0) AS zeroStockItems,
+        (SELECT COUNT(*) FROM items WHERE ${itemScope}) AS totalStockItems,
+        (SELECT COALESCE(SUM(quantity), 0) FROM inventory_movements
+          WHERE direction = 'In' AND ${movementScope}) AS totalStockIn,
+        (SELECT COALESCE(SUM(quantity), 0) FROM inventory_movements
+          WHERE direction = 'Out' AND ${movementScope}) AS totalStockOut,
+        (SELECT COALESCE(SUM(quantity), 0) FROM items WHERE ${itemScope}) AS availableStockBalance,
+        (SELECT COUNT(*) FROM items WHERE ${itemScope} AND quantity <= reorder_level) AS lowStockItems,
+        (SELECT COUNT(*) FROM items WHERE ${itemScope} AND quantity = 0) AS zeroStockItems,
         (SELECT COUNT(*) FROM notifications n
           WHERE ${UNREAD_NOTIFICATION_SQL} AND ${VALID_NOTIFICATION_SQL}
             AND n.user_id = ?) AS unreadNotifications,
@@ -612,32 +680,77 @@ router.get('/summary', async (req, res, next) => {
         (SELECT COUNT(DISTINCT p.id) FROM purchase_orders p
           JOIN purchase_order_delivery_items d ON d.purchase_order_id = p.id
           WHERE d.assigned_user_id = ? AND d.status IN ('Pending', 'Accepted', 'Partially received')
-            AND p.status IN ('Approved', 'Partially received')) AS expectedDeliveries,
+            AND p.status IN ('Approved', 'Partially received')
+            AND NOT EXISTS (
+              SELECT 1 FROM goods_receipts gr
+              JOIN goods_receipt_items gri ON gri.goods_receipt_id = gr.id
+              WHERE gr.purchase_order_id = d.purchase_order_id
+                AND gri.purchase_order_item_id = d.purchase_order_item_id
+                AND gr.receipt_method = 'supplier_grn'
+                AND gri.stockkeeper_status IN ('Pending','Partially accepted','Clarification')
+            )) AS expectedDeliveries,
         (SELECT COUNT(DISTINCT purchase_order_id) FROM purchase_order_delivery_items
-          WHERE assigned_user_id = ? AND status = 'Partially received') AS partiallyReceivedDeliveries`,
-      [req.user.id, req.user.id, req.user.id, req.user.id, ...scopeParams, req.user.id, req.user.id]
+          WHERE assigned_user_id = ? AND status = 'Partially received') AS partiallyReceivedDeliveries,
+        (SELECT COUNT(DISTINCT g.id)
+           FROM goods_receipts g
+           JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
+           JOIN items i ON i.id = gi.item_id
+           JOIN sub_stocks s ON s.id = i.sub_stock_id AND s.status = 'Active'
+          WHERE g.stockkeeper_submitted_at IS NOT NULL
+            AND g.signature_workflow_status = 'Completed'
+            AND gi.stockkeeper_status IN ('Pending','Partially accepted','Clarification')
+            AND EXISTS (
+              SELECT 1 FROM sub_stock_assignments a
+               WHERE a.sub_stock_id = s.id AND a.user_id = ? AND a.assignment_role = 'storekeeper'
+            )) AS pendingGrns`,
+      [
+        req.user.id, req.user.id, req.user.id, req.user.id,
+        ...scopeParams,
+        req.user.id, req.user.id, req.user.id
+      ]
+    );
+    const [subStocks] = await pool.execute(
+      `SELECT s.id, s.name, s.code, s.status,
+          subDepartment.name AS subDepartmentName, department.name AS departmentName,
+          COUNT(i.id) AS totalItems, COALESCE(SUM(i.quantity), 0) AS availableQuantity,
+          COALESCE(SUM(CASE WHEN i.id IS NOT NULL AND i.quantity > 0
+            AND i.quantity <= i.reorder_level THEN 1 ELSE 0 END), 0) AS lowStockItems,
+          COALESCE(SUM(CASE WHEN i.id IS NOT NULL AND i.quantity = 0 THEN 1 ELSE 0 END), 0) AS outOfStockItems
+       FROM sub_stock_assignments a
+       JOIN sub_stocks s ON s.id = a.sub_stock_id
+       LEFT JOIN departments subDepartment ON subDepartment.id = s.department_id
+       LEFT JOIN departments department ON department.id = subDepartment.parent_id
+       LEFT JOIN items i ON i.sub_stock_id = s.id
+       WHERE a.user_id = ? AND a.assignment_role = 'storekeeper'
+       GROUP BY s.id, s.name, s.code, s.status, subDepartment.name, department.name
+       ORDER BY s.status, department.name, subDepartment.name, s.name`,
+      [req.user.id]
     );
     const [recentActivities] = await pool.execute(
       `SELECT m.id, m.movement_type AS type, m.direction, m.quantity,
           m.reference_no AS referenceNo, m.source, m.description,
           m.balance_after AS balance, m.movement_at AS movementAt,
           i.id AS itemId, i.name AS itemName, i.sku, i.unit,
-          u.name AS updatedBy, r.name AS requester, d.name AS department
+          u.name AS updatedBy, r.name AS requester, d.name AS department,
+          s.name AS subStockName
        FROM inventory_movements m JOIN items i ON i.id = m.item_id
+       LEFT JOIN sub_stocks s ON s.id = m.sub_stock_id
        LEFT JOIN users u ON u.id = m.user_id
        LEFT JOIN users r ON r.id = m.requester_id
        LEFT JOIN departments d ON d.id = m.department_id
+       WHERE ${movementAliasScope}
        ORDER BY COALESCE(m.movement_at, m.created_at) DESC, m.id DESC LIMIT 8`
     );
     const [recentBinCards] = await pool.execute(
       `SELECT i.id, i.name, i.sku, i.category, i.unit, i.quantity AS balance,
           i.reorder_level AS minimumStock, i.updated_at AS updatedAt, d.name AS department
        FROM items i LEFT JOIN departments d ON d.id = i.department_id
+       WHERE ${itemScope}
        ORDER BY i.updated_at DESC, i.id DESC LIMIT 6`
     );
     const [lowStockItems] = await pool.execute(
       `SELECT id, name, sku, quantity AS balance, reorder_level AS minimumStock, unit
-       FROM items WHERE quantity <= reorder_level ORDER BY quantity ASC, name LIMIT 8`
+       FROM items WHERE ${itemScope} AND quantity <= reorder_level ORDER BY quantity ASC, name LIMIT 8`
     );
     const [requestsAwaitingAction] = await pool.execute(
       `SELECT sr.id, sr.reference, sr.stockkeeper_decision AS decision,
@@ -673,6 +786,14 @@ router.get('/summary', async (req, res, next) => {
        WHERE p.status IN ('Approved', 'Partially received')
          AND d.assigned_user_id = ?
          AND d.status IN ('Pending', 'Accepted', 'Partially received')
+         AND NOT EXISTS (
+           SELECT 1 FROM goods_receipts gr
+           JOIN goods_receipt_items gri ON gri.goods_receipt_id = gr.id
+           WHERE gr.purchase_order_id = d.purchase_order_id
+             AND gri.purchase_order_item_id = d.purchase_order_item_id
+             AND gr.receipt_method = 'supplier_grn'
+             AND gri.stockkeeper_status IN ('Pending','Partially accepted','Clarification')
+         )
        GROUP BY p.id ORDER BY p.delivery_date IS NULL, p.delivery_date, p.id LIMIT 8`,
       [req.user.id]
     );
@@ -690,7 +811,18 @@ router.get('/summary', async (req, res, next) => {
         userCount: Number(department.userCount),
         requesterCount: Number(department.requesterCount)
       } : null,
-      stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])),
+      stats: {
+        ...Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, Number(value) || 0])),
+        assignedSubStocks: subStocks.length
+      },
+      subStocks: subStocks.map((row) => ({
+        ...row,
+        id: Number(row.id),
+        totalItems: Number(row.totalItems) || 0,
+        availableQuantity: Number(row.availableQuantity) || 0,
+        lowStockItems: Number(row.lowStockItems) || 0,
+        outOfStockItems: Number(row.outOfStockItems) || 0
+      })),
       recentActivities,
       recentStockIn: recentActivities.filter((movement) => movement.direction === 'In').slice(0, 5),
       recentStockOut: recentActivities.filter((movement) => movement.direction === 'Out').slice(0, 5),
@@ -710,14 +842,20 @@ router.get('/summary', async (req, res, next) => {
 router.get('/items', async (req, res, next) => {
   const search = text(req.query.search, 100);
   try {
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    if (!subStockIds.length) return res.json({ items: [] });
     const [items] = await pool.execute(
-      `SELECT i.id, i.name, i.sku, i.category, i.unit, i.quantity AS balance,
+      `SELECT i.id, i.sub_stock_id AS subStockId, s.name AS subStockName,
+          i.name, i.sku, i.category, i.unit, i.quantity AS balance,
           i.reorder_level AS minimumStock, i.updated_at AS updatedAt,
           i.storage_location AS storageLocation, d.id AS departmentId, d.name AS department
-       FROM items i LEFT JOIN departments d ON d.id = i.department_id
-       WHERE (? = '' OR i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ? OR d.name LIKE ?)
+       FROM items i
+       JOIN sub_stocks s ON s.id = i.sub_stock_id AND s.status = 'Active'
+       LEFT JOIN departments d ON d.id = i.department_id
+       WHERE i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})
+         AND (? = '' OR i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ? OR d.name LIKE ?)
        ORDER BY i.name LIMIT 500`,
-      [search, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`]
+      [...subStockIds, search, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`]
     );
     return res.json({ items });
   } catch (error) {
@@ -732,13 +870,18 @@ router.get('/stock-overview', async (req, res, next) => {
     return res.status(400).json({ message: 'Invalid Department filter.' });
   }
   try {
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    if (!subStockIds.length) return res.json({ items: [], departments: [] });
     const filters = ["(? = '' OR i.name LIKE ? OR i.sku LIKE ? OR i.category LIKE ? OR i.storage_location LIKE ? OR d.name LIKE ?)"];
     const params = [search, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`];
+    filters.push(`i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`);
+    params.push(...subStockIds);
     if (departmentId) { filters.push('i.department_id = ?'); params.push(departmentId); }
     if (String(req.query.departmentId) === 'unassigned') filters.push('i.department_id IS NULL');
     const [items] = await pool.execute(
       `SELECT i.id, i.sku AS itemCode, i.name AS itemName, i.category,
           i.department_id AS departmentId, COALESCE(d.name, 'Unassigned') AS department,
+          i.sub_stock_id AS subStockId, s.name AS subStockName,
           COALESCE(NULLIF(i.storage_location, ''), 'General storage') AS storageLocation,
           i.unit AS unitOfMeasure, i.reorder_level AS minimumStock, i.updated_at AS updatedAt,
           i.quantity AS currentBalance,
@@ -746,8 +889,9 @@ router.get('/stock-overview', async (req, res, next) => {
           i.quantity - COALESCE(stockIn.total, 0) + COALESCE(stockOut.total, 0) AS openingBalance
        FROM items i
        LEFT JOIN departments d ON d.id = i.department_id
-       LEFT JOIN (SELECT item_id, SUM(quantity) AS total FROM inventory_movements WHERE direction = 'In' GROUP BY item_id) stockIn ON stockIn.item_id = i.id
-       LEFT JOIN (SELECT item_id, SUM(quantity) AS total FROM inventory_movements WHERE direction = 'Out' GROUP BY item_id) stockOut ON stockOut.item_id = i.id
+       JOIN sub_stocks s ON s.id = i.sub_stock_id AND s.status = 'Active'
+       LEFT JOIN (SELECT item_id, sub_stock_id, SUM(quantity) AS total FROM inventory_movements WHERE direction = 'In' GROUP BY item_id, sub_stock_id) stockIn ON stockIn.item_id = i.id AND stockIn.sub_stock_id = i.sub_stock_id
+       LEFT JOIN (SELECT item_id, sub_stock_id, SUM(quantity) AS total FROM inventory_movements WHERE direction = 'Out' GROUP BY item_id, sub_stock_id) stockOut ON stockOut.item_id = i.id AND stockOut.sub_stock_id = i.sub_stock_id
        WHERE ${filters.join(' AND ')}
        ORDER BY COALESCE(d.name, 'Unassigned'), i.storage_location, i.name`,
       params
@@ -755,7 +899,10 @@ router.get('/stock-overview', async (req, res, next) => {
     const [departments] = await pool.execute(
       `SELECT d.id, d.name, COUNT(i.id) AS itemCount
        FROM departments d JOIN items i ON i.department_id = d.id
-       GROUP BY d.id ORDER BY d.name`
+       JOIN sub_stocks s ON s.id = i.sub_stock_id AND s.status = 'Active'
+       WHERE i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})
+       GROUP BY d.id ORDER BY d.name`,
+      subStockIds
     );
     return res.json({
       items: items.map((item) => ({
@@ -780,16 +927,26 @@ router.patch('/items/:id/location', async (req, res, next) => {
     return res.status(400).json({ message: 'Choose a valid department.' });
   }
   try {
-    if (departmentId) {
-      const [[department]] = await pool.execute('SELECT id FROM departments WHERE id = ?', [departmentId]);
-      if (!department) return res.status(404).json({ message: 'Department not found.' });
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    const [[item]] = await pool.execute(
+      `SELECT sub_stock_id AS subStockId, department_id AS departmentId
+         FROM items WHERE id = ?`,
+      [itemId]
+    );
+    if (!item || !subStockIds.includes(Number(item.subStockId))) {
+      return res.status(404).json({ message: 'Inventory item not found in your assigned Sub-Stocks.' });
+    }
+    if (departmentId && departmentId !== Number(item.departmentId)) {
+      return res.status(400).json({ message: 'An inventory item must remain linked to its Sub-Stock Department.' });
     }
     await pool.execute(
-      'UPDATE items SET department_id = ?, storage_location = ? WHERE id = ?',
-      [departmentId, storageLocation, itemId]
+      'UPDATE items SET storage_location = ? WHERE id = ?',
+      [storageLocation, itemId]
     );
-    await writeAudit(pool, req.user.id, 'stock_location_updated', 'item', itemId, { departmentId, storageLocation });
-    return res.json({ message: 'Department and storage location updated.' });
+    await writeAudit(pool, req.user.id, 'stock_location_updated', 'item', itemId, {
+      subStockId: Number(item.subStockId), departmentId: Number(item.departmentId), storageLocation
+    });
+    return res.json({ message: 'Storage location updated.' });
   } catch (error) {
     return next(error);
   }
@@ -799,19 +956,24 @@ router.get('/items/:id', async (req, res, next) => {
   const itemId = parseId(req.params.id);
   if (!itemId) return res.status(400).json({ message: 'Invalid inventory item.' });
   try {
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    if (!subStockIds.length) return res.status(404).json({ message: 'Inventory item not found in your assigned Sub-Stocks.' });
     const [[item]] = await pool.execute(
-      `SELECT i.id, i.name, i.sku, i.category, i.unit, i.quantity AS balance,
+      `SELECT i.id, i.sub_stock_id AS subStockId, s.name AS subStockName,
+          i.name, i.sku, i.category, i.unit, i.quantity AS balance,
           i.reorder_level AS minimumStock, i.updated_at AS updatedAt,
           d.name AS department
-       FROM items i LEFT JOIN departments d ON d.id = i.department_id
-       WHERE i.id = ?`,
-      [itemId]
+       FROM items i
+       JOIN sub_stocks s ON s.id = i.sub_stock_id AND s.status = 'Active'
+       LEFT JOIN departments d ON d.id = i.department_id
+       WHERE i.id = ? AND i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`,
+      [itemId, ...subStockIds]
     );
     if (!item) return res.status(404).json({ message: 'Inventory item not found.' });
     const [[movementTotals]] = await pool.execute(
       `SELECT COALESCE(SUM(CASE WHEN direction = 'In' THEN quantity ELSE -quantity END), 0) AS netMovement
-       FROM inventory_movements WHERE item_id = ?`,
-      [itemId]
+       FROM inventory_movements WHERE item_id = ? AND sub_stock_id = ?`,
+      [itemId, Number(item.subStockId)]
     );
     const [movements] = await pool.execute(
       `SELECT m.id, m.movement_type AS type, m.direction, m.quantity,
@@ -823,9 +985,9 @@ router.get('/items/:id', async (req, res, next) => {
        LEFT JOIN users u ON u.id = m.user_id
        LEFT JOIN users r ON r.id = m.requester_id
        LEFT JOIN departments d ON d.id = m.department_id
-       WHERE m.item_id = ?
+       WHERE m.item_id = ? AND m.sub_stock_id = ?
        ORDER BY COALESCE(m.movement_at, m.created_at) DESC, m.id DESC LIMIT 250`,
-      [itemId]
+      [itemId, Number(item.subStockId)]
     );
     const movementIds = movements.map((movement) => Number(movement.id));
     if (movementIds.length) {
@@ -856,12 +1018,15 @@ router.get('/items/:id', async (req, res, next) => {
 router.get('/items/:itemId/movements/:movementId/attachments/:attachmentId', async (req, res, next) => {
   const { itemId, movementId, attachmentId } = req.params;
   try {
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    if (!subStockIds.length) return res.status(404).json({ message: 'Supporting document not found.' });
     const [[file]] = await pool.execute(
       `SELECT a.file_name AS fileName, a.mime_type AS mimeType, a.file_data AS fileData
        FROM inventory_movement_attachments a
        JOIN inventory_movements m ON m.id = a.movement_id
-       WHERE m.item_id = ? AND m.id = ? AND a.id = ?`,
-      [itemId, movementId, attachmentId]
+       WHERE m.item_id = ? AND m.id = ? AND a.id = ?
+         AND m.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`,
+      [itemId, movementId, attachmentId, ...subStockIds]
     );
     if (!file) return res.status(404).json({ message: 'Supporting document not found.' });
     const safeName = file.fileName.replace(/[\r\n"]/g, '_');
@@ -942,7 +1107,7 @@ router.post('/transactions/stock-in', async (req, res, next) => {
     });
     await notifyStorekeepers(
       connection, 'Stock received', `${input.quantity} ${item.name || 'units'} received · ${input.referenceNo}.`,
-      `#/stockkeeper/Bin%20Card?item=${item.id}`, 'stock_in'
+      `#/stockkeeper/Bin%20Card?item=${item.id}`, 'stock_in', [item.id]
     );
     await connection.commit();
     return res.status(201).json({
@@ -1082,7 +1247,7 @@ router.post('/transactions/stock-in/batch', async (req, res, next) => {
     });
     await notifyStorekeepers(connection, 'Manual stock receipt recorded',
       `${reference} recorded ${movements.length} item line(s) from ${source}.`,
-      '#/stockkeeper/Stock%20In', 'stock_in');
+      '#/stockkeeper/Stock%20In', 'stock_in', movements.map((movement) => movement.itemId));
     await connection.commit();
     return res.status(201).json({
       id: receiptId, reference, movements,
@@ -1106,11 +1271,21 @@ router.get('/stock-in-history', async (req, res, next) => {
     const category = text(req.query.category, 100);
     const location = text(req.query.location, 150);
     const receiptMethod = text(req.query.receiptMethod, 20);
-    if (receiptMethod && !['manual', 'procurement'].includes(receiptMethod)) {
-      return res.status(400).json({ message: 'Choose Manual or Procurement as the receipt method.' });
+    if (receiptMethod && !['manual', 'procurement', 'supplier_grn'].includes(receiptMethod)) {
+      return res.status(400).json({ message: 'Choose Manual, Procurement, or Supplier GRN as the receipt method.' });
     }
-    const filters = ["gr.received_by = ?", "gr.receipt_method IN ('manual', 'procurement')"];
-    const params = [req.user.id];
+    const filters = [
+      "((gr.received_by = ? AND gr.receipt_method IN ('manual', 'procurement')) OR " +
+      "(gr.receipt_method = 'supplier_grn' AND EXISTS (" +
+      "SELECT 1 FROM goods_receipt_item_decisions history_decision " +
+      "WHERE history_decision.goods_receipt_item_id = gri.id " +
+      "AND history_decision.decided_by = ? AND history_decision.action = 'accept')))"
+    ];
+    const params = [req.user.id, req.user.id];
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    if (!subStockIds.length) return res.json({ receipts: [] });
+    filters.push(`i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})`);
+    params.push(...subStockIds);
     if (from) { filters.push('DATE(gr.received_at) >= ?'); params.push(from); }
     if (to) { filters.push('DATE(gr.received_at) <= ?'); params.push(to); }
     if (category) { filters.push('i.category LIKE ?'); params.push(`%${category}%`); }
@@ -1125,7 +1300,15 @@ router.get('/stock-in-history', async (req, res, next) => {
       `SELECT gr.id AS receiptId, gr.reference AS receiptReference,
           gr.receipt_method AS receiptMethod, gr.source, gr.received_at AS receivedAt,
           gr.expected_at AS transactionDate, gr.comments AS remarks, gr.delivery_location AS deliveryLocation,
-          u.name AS receivedBy, gri.item_id AS itemId, i.name AS itemName, i.sku,
+          CASE WHEN gr.receipt_method = 'supplier_grn' THEN
+            (SELECT decision_user.name
+             FROM goods_receipt_item_decisions history_decision
+             JOIN users decision_user ON decision_user.id = history_decision.decided_by
+             WHERE history_decision.goods_receipt_item_id = gri.id
+               AND history_decision.decided_by = ? AND history_decision.action = 'accept'
+             ORDER BY history_decision.decided_at DESC LIMIT 1)
+            ELSE u.name END AS receivedBy,
+          gri.item_id AS itemId, i.name AS itemName, i.sku,
           i.category, i.unit, gri.quantity, gri.delivered_quantity AS deliveredQuantity,
           gri.damaged_quantity AS damagedQuantity, COALESCE(d.name, 'Unassigned') AS department,
           gri.storage_location AS storageLocation, gri.description AS itemDescription
@@ -1136,7 +1319,7 @@ router.get('/stock-in-history', async (req, res, next) => {
        LEFT JOIN departments d ON d.id = COALESCE(gri.department_id, i.department_id)
        WHERE ${filters.join(' AND ')}
        ORDER BY gr.received_at DESC, gr.id DESC, gri.id`,
-      params
+      [req.user.id, ...params]
     );
     return res.json({ receipts: rows });
   } catch (error) {
@@ -1148,12 +1331,22 @@ router.get('/stock-in-history/:reference', async (req, res, next) => {
   const reference = text(req.params.reference, 30);
   if (!reference) return res.status(400).json({ message: 'A receipt reference is required.' });
   try {
+    const subStockIds = await loadStockkeeperSubStockIds(pool, req.user.id);
+    if (!subStockIds.length) return res.status(404).json({ message: 'Stock-in receipt was not found or is not assigned to you.' });
     const [rows] = await pool.execute(
       `SELECT gr.id AS receiptId, gr.reference AS receiptReference,
           gr.receipt_method AS receiptMethod, gr.source, gr.received_at AS receivedAt,
           gr.expected_at AS transactionDate, gr.comments AS remarks, gr.receiving_department AS receivingDepartment,
           gr.delivery_location AS deliveryLocation,
-          u.name AS receivedBy, gri.item_id AS itemId, i.name AS itemName, i.sku,
+          CASE WHEN gr.receipt_method = 'supplier_grn' THEN
+            (SELECT decision_user.name
+             FROM goods_receipt_item_decisions history_decision
+             JOIN users decision_user ON decision_user.id = history_decision.decided_by
+             WHERE history_decision.goods_receipt_item_id = gri.id
+               AND history_decision.decided_by = ? AND history_decision.action = 'accept'
+             ORDER BY history_decision.decided_at DESC LIMIT 1)
+            ELSE u.name END AS receivedBy,
+          gri.item_id AS itemId, i.name AS itemName, i.sku,
           i.category, i.unit, gri.quantity, gri.delivered_quantity AS deliveredQuantity,
           gri.damaged_quantity AS damagedQuantity, COALESCE(d.name, 'Unassigned') AS department,
           gri.storage_location AS storageLocation, gri.description AS itemDescription
@@ -1162,8 +1355,17 @@ router.get('/stock-in-history/:reference', async (req, res, next) => {
        JOIN items i ON i.id = gri.item_id
        LEFT JOIN users u ON u.id = gr.received_by
        LEFT JOIN departments d ON d.id = COALESCE(gri.department_id, i.department_id)
-       WHERE gr.reference = ? AND gr.received_by = ? ORDER BY gri.id`,
-      [reference, req.user.id]
+         WHERE gr.reference = ? AND (
+             (gr.received_by = ? AND gr.receipt_method IN ('manual', 'procurement'))
+             OR (gr.receipt_method = 'supplier_grn' AND EXISTS (
+               SELECT 1 FROM goods_receipt_item_decisions history_decision
+               WHERE history_decision.goods_receipt_item_id = gri.id
+                 AND history_decision.decided_by = ? AND history_decision.action = 'accept'
+             ))
+           )
+         AND i.sub_stock_id IN (${subStockIds.map(() => '?').join(',')})
+       ORDER BY gri.id`,
+      [req.user.id, reference, req.user.id, req.user.id, ...subStockIds]
     );
     if (!rows.length) return res.status(404).json({ message: 'Stock-in receipt was not found or is not assigned to you.' });
     return res.json({ receipt: rows[0], items: rows });
@@ -1173,6 +1375,7 @@ router.get('/stock-in-history/:reference', async (req, res, next) => {
 });
 
 async function loadExpectedDelivery(connection, purchaseOrderId, userId, lock = false) {
+  const subStockIds = await loadStockkeeperSubStockIds(connection, userId);
   const [orders] = await connection.execute(
     `SELECT p.id, p.reference, p.delivery_date AS expectedDate, p.status,
         p.supplier_contact AS supplierContact, p.supplier_address AS supplierAddress,
@@ -1206,25 +1409,51 @@ async function loadExpectedDelivery(connection, purchaseOrderId, userId, lock = 
      JOIN purchase_order_items poi ON poi.id = d.purchase_order_item_id
      WHERE d.purchase_order_id = ? AND d.assigned_user_id = ?
        AND d.status IN ('Accepted', 'Partially received')
+       AND NOT EXISTS (
+         SELECT 1 FROM goods_receipts gr
+         JOIN goods_receipt_items gri ON gri.goods_receipt_id = gr.id
+        WHERE gr.purchase_order_id = d.purchase_order_id
+          AND gri.purchase_order_item_id = d.purchase_order_item_id
+          AND gr.receipt_method = 'supplier_grn'
+          AND gri.stockkeeper_status IN ('Pending','Partially accepted','Clarification')
+       )
      ORDER BY d.id${lock ? ' FOR UPDATE' : ''}`,
     [purchaseOrderId, userId]
   );
   const items = [];
   for (const line of lines) {
-    const [[catalog]] = line.inventoryItemId
-      ? await connection.execute(
-        'SELECT id, name, sku, category, unit, quantity, department_id AS departmentId, storage_location AS storageLocation FROM items WHERE id = ? LIMIT 1',
-        [line.inventoryItemId]
-      )
-      : await connection.execute(
-        'SELECT id, name, sku, category, unit, quantity, department_id AS departmentId, storage_location AS storageLocation FROM items WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1',
-        [line.itemName]
-      );
+    let catalog = null;
+    if (subStockIds.length) {
+      const placeholders = subStockIds.map(() => '?').join(',');
+      const [catalogRows] = line.inventoryItemId
+        ? await connection.execute(
+          `SELECT i.id, i.sub_stock_id AS subStockId, s.name AS subStockName,
+              i.name, i.sku, i.category, i.unit, i.quantity,
+              i.department_id AS departmentId, i.storage_location AS storageLocation
+             FROM items i JOIN sub_stocks s ON s.id = i.sub_stock_id
+            WHERE i.id = ? AND i.sub_stock_id IN (${placeholders}) AND s.status = 'Active'
+            LIMIT 1`,
+          [line.inventoryItemId, ...subStockIds]
+        )
+        : await connection.execute(
+          `SELECT i.id, i.sub_stock_id AS subStockId, s.name AS subStockName,
+              i.name, i.sku, i.category, i.unit, i.quantity,
+              i.department_id AS departmentId, i.storage_location AS storageLocation
+             FROM items i JOIN sub_stocks s ON s.id = i.sub_stock_id
+            WHERE LOWER(i.name) = LOWER(?) AND i.sub_stock_id IN (${placeholders})
+              AND s.status = 'Active'
+            ORDER BY i.id LIMIT 2`,
+          [line.itemName, ...subStockIds]
+        );
+      if (line.inventoryItemId || catalogRows.length === 1) catalog = catalogRows[0] || null;
+    }
     const received = Number(line.receivedQuantity) || 0;
     const damaged = Number(line.damagedQuantity) || 0;
     items.push({
       ...line,
       itemId: catalog?.id || null,
+      subStockId: catalog?.subStockId || null,
+      subStockName: catalog?.subStockName || null,
       itemCode: catalog?.sku || null,
       stockItemCategory: catalog?.category || line.itemCategory || null,
       stockBalance: Number(catalog?.quantity) || 0,
@@ -1294,6 +1523,382 @@ router.get('/expected-deliveries/:id', async (req, res, next) => {
     return res.json({ delivery });
   } catch (error) {
     return next(error);
+  }
+});
+
+router.get('/pending-grns', async (req, res, next) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT g.id, g.reference, g.grn_date AS grnDate, g.supplied_by AS suppliedBy,
+          g.receiving_department AS receivingDepartment, p.reference AS purchaseOrder,
+          submitted.name AS submittedBy, gi.id AS lineId,
+          i.id AS itemId, i.name AS itemName, i.sku AS itemCode, i.unit,
+          s.id AS subStockId, s.name AS subStockName, d.name AS subDepartmentName,
+          parent.name AS departmentName, gi.stockkeeper_status AS status,
+          COALESCE(gi.reported_quantity, gi.quantity) AS reportedQuantity,
+          COALESCE(gi.delivered_quantity, 0) AS deliveredQuantity,
+          COALESCE(gi.accepted_quantity, 0) AS acceptedQuantity,
+          COALESCE(gi.stockkeeper_rejected_quantity, 0) AS rejectedQuantity,
+          gi.stockkeeper_comments AS comments
+       FROM goods_receipts g
+       JOIN goods_receipt_items gi ON gi.goods_receipt_id = g.id
+       JOIN items i ON i.id = gi.item_id
+       JOIN sub_stocks s ON s.id = i.sub_stock_id AND s.status = 'Active'
+       JOIN sub_stock_assignments a
+         ON a.sub_stock_id = s.id AND a.user_id = ? AND a.assignment_role = 'storekeeper'
+       LEFT JOIN departments d ON d.id = s.department_id
+       LEFT JOIN departments parent ON parent.id = d.parent_id
+       LEFT JOIN purchase_orders p ON p.id = g.purchase_order_id
+       LEFT JOIN users submitted ON submitted.id = g.stockkeeper_submitted_by
+       LEFT JOIN purchase_order_delivery_items delivery
+         ON delivery.purchase_order_item_id = gi.purchase_order_item_id
+       WHERE g.stockkeeper_submitted_at IS NOT NULL
+         AND g.signature_workflow_status = 'Completed'
+         AND gi.stockkeeper_status IN ('Pending','Partially accepted','Clarification')
+         AND (delivery.assigned_user_id IS NULL OR delivery.assigned_user_id = ?)
+       ORDER BY g.stockkeeper_submitted_at, g.id, gi.id`,
+      [req.user.id, req.user.id]
+    );
+    const receipts = new Map();
+    for (const row of rows) {
+      let receipt = receipts.get(Number(row.id));
+      if (!receipt) {
+        receipt = {
+          id: Number(row.id),
+          reference: row.reference,
+          grnDate: row.grnDate,
+          suppliedBy: row.suppliedBy,
+          receivingDepartment: row.receivingDepartment,
+          purchaseOrder: row.purchaseOrder,
+          submittedBy: row.submittedBy,
+          lines: []
+        };
+        receipts.set(Number(row.id), receipt);
+      }
+      const reportedQuantity = Number(row.reportedQuantity) || 0;
+      const acceptedQuantity = Number(row.acceptedQuantity) || 0;
+      const rejectedQuantity = Number(row.rejectedQuantity) || 0;
+      receipt.lines.push({
+        lineId: Number(row.lineId),
+        itemId: Number(row.itemId),
+        itemName: row.itemName,
+        itemCode: row.itemCode || '',
+        unit: row.unit || 'unit',
+        subStockId: Number(row.subStockId),
+        subStockName: row.subStockName,
+        subDepartmentName: row.subDepartmentName || '',
+        departmentName: row.departmentName || '',
+        status: row.status,
+        reportedQuantity,
+        deliveredQuantity: Number(row.deliveredQuantity) || 0,
+        acceptedQuantity,
+        rejectedQuantity,
+        remainingQuantity: Math.max(0, reportedQuantity - acceptedQuantity - rejectedQuantity),
+        comments: row.comments || ''
+      });
+    }
+    return res.json({ receipts: [...receipts.values()] });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/pending-grns/:id/decision', async (req, res, next) => {
+  const receiptId = parseId(req.params.id);
+  if (!receiptId) return res.status(400).json({ message: 'Invalid Good Received Note identifier.' });
+  let decision;
+  let date;
+  try {
+    decision = parseGrnStockkeeperDecision(req.body);
+    date = businessDate(req.body.date || new Date().toISOString().slice(0, 10), 'Receiving date');
+  } catch (error) {
+    return res.status(error.status || 400).json({ message: error.message });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[receipt]] = await connection.execute(
+      `SELECT id, reference, purchase_order_id AS purchaseOrderId,
+          supervisor_id AS supervisorId, signature_workflow_status AS signatureWorkflowStatus,
+          stockkeeper_submitted_at AS stockkeeperSubmittedAt
+       FROM goods_receipts WHERE id = ? FOR UPDATE`,
+      [receiptId]
+    );
+    if (!receipt || !receipt.stockkeeperSubmittedAt ||
+        receipt.signatureWorkflowStatus !== 'Completed') {
+      await connection.rollback();
+      return res.status(404).json({ message: 'No sent, fully signed Good Received Note was found.' });
+    }
+    const lineIds = decision.lines.map((line) => line.lineId);
+    const [rows] = await connection.execute(
+      `SELECT gi.id, gi.item_id AS itemId, gi.purchase_order_item_id AS purchaseOrderItemId,
+          gi.stockkeeper_status AS status, gi.reported_quantity AS reportedQuantity,
+          gi.quantity AS quantity, gi.accepted_quantity AS acceptedQuantity,
+          gi.stockkeeper_rejected_quantity AS rejectedQuantity,
+          i.name AS itemName, i.quantity AS balance, i.reorder_level AS minimumStock,
+          i.sub_stock_id AS subStockId, s.department_id AS subDepartmentId,
+          s.name AS subStockName, s.status AS subStockStatus,
+          delivery.assigned_user_id AS assignedUserId
+       FROM goods_receipt_items gi
+       JOIN items i ON i.id = gi.item_id
+       JOIN sub_stocks s ON s.id = i.sub_stock_id
+       JOIN sub_stock_assignments a
+         ON a.sub_stock_id = s.id AND a.user_id = ? AND a.assignment_role = 'storekeeper'
+       LEFT JOIN purchase_order_delivery_items delivery
+         ON delivery.purchase_order_item_id = gi.purchase_order_item_id
+       WHERE gi.goods_receipt_id = ? AND gi.id IN (${lineIds.map(() => '?').join(',')})
+         AND s.status = 'Active'
+         AND (delivery.assigned_user_id IS NULL OR delivery.assigned_user_id = ?)
+       ORDER BY gi.id FOR UPDATE`,
+      [req.user.id, receiptId, ...lineIds, req.user.id]
+    );
+    if (rows.length !== lineIds.length) {
+      await connection.rollback();
+      return res.status(403).json({ message: 'One or more GRN lines are outside your assigned Sub-Stocks.' });
+    }
+    const rowsById = new Map(rows.map((row) => [Number(row.id), row]));
+    const movements = [];
+    let acceptedTotal = 0;
+    let rejectedTotal = 0;
+    let newDecisionCount = 0;
+    const responseLines = [];
+    for (const requestedLine of decision.lines) {
+      const line = rowsById.get(requestedLine.lineId);
+      const lineKey = `${decision.idempotencyKey}-${line.id}`;
+      const [previousDecisions] = await connection.execute(
+        `SELECT stockkeeper_user_id AS userId, decision, accepted_quantity AS acceptedQuantity,
+            rejected_quantity AS rejectedQuantity
+         FROM goods_receipt_item_decisions WHERE idempotency_key = ? LIMIT 1`,
+        [lineKey]
+      );
+      if (previousDecisions[0]) {
+        const previous = previousDecisions[0];
+        if (Number(previous.userId) !== Number(req.user.id) ||
+            previous.decision !== decision.action ||
+            Number(previous.acceptedQuantity) !== requestedLine.acceptedQuantity ||
+            Number(previous.rejectedQuantity) !== requestedLine.rejectedQuantity) {
+          throw httpError(409, 'This receiving request key was already used for a different GRN decision.');
+        }
+        responseLines.push({ lineId: line.id, duplicate: true });
+        continue;
+      }
+      if (line.status === 'Accepted' || line.status === 'Rejected') {
+        throw httpError(409, `${line.itemName} has already been resolved.`);
+      }
+      const comments = requestedLine.comments || decision.comments;
+      await connection.execute(
+        `INSERT INTO goods_receipt_item_decisions
+           (goods_receipt_item_id, stockkeeper_user_id, decision, accepted_quantity,
+            rejected_quantity, comments, idempotency_key, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+        [line.id, req.user.id, decision.action, requestedLine.acceptedQuantity,
+          requestedLine.rejectedQuantity, comments || null, lineKey]
+      );
+      newDecisionCount += 1;
+
+      if (decision.action === 'Reject') {
+        await connection.execute(
+          `UPDATE goods_receipt_items
+              SET stockkeeper_status = 'Rejected', stockkeeper_comments = ?,
+                  stockkeeper_user_id = ?, stockkeeper_reviewed_at = UTC_TIMESTAMP()
+            WHERE id = ?`,
+          [comments, req.user.id, line.id]
+        );
+        await writeAudit(connection, req.user.id, 'stockkeeper_rejected_grn_line', 'goods_receipt', receiptId, {
+          reference: receipt.reference, lineId: line.id, itemId: Number(line.itemId),
+          subStockId: Number(line.subStockId), comments
+        }, { previousStatus: line.status, newStatus: 'Rejected' });
+        responseLines.push({ lineId: line.id, status: 'Rejected' });
+        continue;
+      }
+      if (decision.action === 'Clarification') {
+        await connection.execute(
+          `UPDATE goods_receipt_items
+              SET stockkeeper_status = 'Clarification', stockkeeper_comments = ?,
+                  stockkeeper_user_id = ?, stockkeeper_reviewed_at = UTC_TIMESTAMP()
+            WHERE id = ?`,
+          [comments, req.user.id, line.id]
+        );
+        await writeAudit(connection, req.user.id, 'stockkeeper_requested_grn_clarification', 'goods_receipt', receiptId, {
+          reference: receipt.reference, lineId: line.id, itemId: Number(line.itemId),
+          subStockId: Number(line.subStockId), comments
+        }, { previousStatus: line.status, newStatus: 'Clarification' });
+        responseLines.push({ lineId: line.id, status: 'Clarification' });
+        continue;
+      }
+
+      const reportedQuantity = Number(line.reportedQuantity ?? line.quantity) || 0;
+      const previousAccepted = Number(line.acceptedQuantity) || 0;
+      const previousRejected = Number(line.rejectedQuantity) || 0;
+      const lineAccepted = previousAccepted + requestedLine.acceptedQuantity;
+      const lineRejected = previousRejected + requestedLine.rejectedQuantity;
+      if (requestedLine.acceptedQuantity + requestedLine.rejectedQuantity >
+          reportedQuantity - previousAccepted - previousRejected) {
+        throw httpError(409, `${line.itemName} exceeds the GRN quantity still awaiting physical receipt.`);
+      }
+
+      let delivery = null;
+      if (line.purchaseOrderItemId) {
+        const [deliveries] = await connection.execute(
+          `SELECT id, quantity, received_quantity AS receivedQuantity,
+              rejected_quantity AS rejectedQuantity, status
+           FROM purchase_order_delivery_items
+           WHERE purchase_order_item_id = ? FOR UPDATE`,
+          [line.purchaseOrderItemId]
+        );
+        delivery = deliveries[0] || null;
+      }
+      if (delivery) {
+        const outstanding = Math.max(0, Number(delivery.quantity) -
+          Number(delivery.receivedQuantity) - Number(delivery.rejectedQuantity));
+        if (requestedLine.acceptedQuantity + requestedLine.rejectedQuantity > outstanding ||
+            delivery.status === 'Rejected') {
+          throw httpError(409, `${line.itemName} exceeds the outstanding purchase-order quantity.`);
+        }
+      }
+
+      let balance = Number(line.balance) || 0;
+      if (requestedLine.acceptedQuantity > 0) {
+        await connection.execute(
+          'UPDATE items SET quantity = quantity + ? WHERE id = ? AND sub_stock_id = ?',
+          [requestedLine.acceptedQuantity, line.itemId, line.subStockId]
+        );
+        const [[updated]] = await connection.execute(
+          'SELECT quantity FROM items WHERE id = ? AND sub_stock_id = ? FOR UPDATE',
+          [line.itemId, line.subStockId]
+        );
+        balance = Number(updated.quantity) || 0;
+        const movementId = await recordMovement(connection, {
+          itemId: Number(line.itemId),
+          userId: req.user.id,
+          type: 'Receipt',
+          direction: 'In',
+          quantity: requestedLine.acceptedQuantity,
+          referenceNo: transactionReference('GRN'),
+          source: receipt.reference,
+          description: comments || `Physical receipt accepted for ${line.subStockName}.`,
+          departmentId: Number(line.subDepartmentId) || null,
+          idempotencyKey: lineKey,
+          balance,
+          movementAt: toUtcDateTime(date),
+          purchaseOrderId: Number(receipt.purchaseOrderId) || null,
+          goodsReceiptId: receiptId
+        });
+        movements.push({
+          id: movementId, itemId: Number(line.itemId), itemName: line.itemName,
+          subStockId: Number(line.subStockId), quantity: requestedLine.acceptedQuantity, balance
+        });
+        if (balance <= Number(line.minimumStock || 0)) {
+          await notifyStorekeepers(
+            connection,
+            balance <= 0 ? 'Item is out of stock' : 'Low stock alert',
+            balance <= 0
+              ? `${line.itemName} has reached zero balance.`
+              : `${line.itemName} has ${balance} remaining.`,
+            `#/stockkeeper/Bin%20Card?item=${line.itemId}`,
+            balance <= 0 ? 'zero_stock' : 'low_stock',
+            [line.itemId]
+          );
+        }
+      }
+      const lineStatus = grnStockkeeperLineStatus(reportedQuantity, lineAccepted, lineRejected);
+      await connection.execute(
+        `UPDATE goods_receipt_items
+            SET quantity = ?, delivered_quantity = ?, damaged_quantity = ?,
+                accepted_quantity = ?, stockkeeper_rejected_quantity = ?,
+                stockkeeper_status = ?, stockkeeper_comments = ?,
+                stockkeeper_user_id = ?, stockkeeper_reviewed_at = UTC_TIMESTAMP(),
+                \`condition\` = ?
+          WHERE id = ?`,
+        [lineAccepted, lineAccepted + lineRejected, lineRejected, lineAccepted,
+          lineRejected, lineStatus, comments || null, req.user.id,
+          lineRejected ? 'Partially rejected/damaged' : 'Good', line.id]
+      );
+      if (delivery) {
+        const receivedQuantity = Number(delivery.receivedQuantity) + requestedLine.acceptedQuantity;
+        const rejectedQuantity = Number(delivery.rejectedQuantity) + requestedLine.rejectedQuantity;
+        const deliveryStatus = receivedQuantity + rejectedQuantity >= Number(delivery.quantity)
+          ? 'Received' : 'Partially received';
+        await connection.execute(
+          `UPDATE purchase_order_delivery_items
+              SET inventory_item_id = ?, received_quantity = ?, rejected_quantity = ?,
+                  last_receipt_reference = ?, last_receipt_at = UTC_TIMESTAMP(), status = ?
+            WHERE id = ?`,
+          [line.itemId, receivedQuantity, rejectedQuantity, receipt.reference, deliveryStatus, delivery.id]
+        );
+      }
+      await writeAudit(connection, req.user.id, 'stockkeeper_accepted_grn_line', 'goods_receipt', receiptId, {
+        reference: receipt.reference, lineId: line.id, itemId: Number(line.itemId),
+        subStockId: Number(line.subStockId), accepted: requestedLine.acceptedQuantity,
+        rejected: requestedLine.rejectedQuantity, remaining: Math.max(0, reportedQuantity - lineAccepted - lineRejected)
+      }, { previousStatus: line.status, newStatus: lineStatus });
+      acceptedTotal += requestedLine.acceptedQuantity;
+      rejectedTotal += requestedLine.rejectedQuantity;
+      responseLines.push({
+        lineId: line.id,
+        status: lineStatus,
+        acceptedQuantity: lineAccepted,
+        rejectedQuantity: lineRejected,
+        remainingQuantity: Math.max(0, reportedQuantity - lineAccepted - lineRejected)
+      });
+    }
+
+    if (receipt.purchaseOrderId) {
+      const [[totals]] = await connection.execute(
+        `SELECT COALESCE(SUM(GREATEST(quantity - received_quantity - rejected_quantity, 0)), 0) AS outstanding
+           FROM purchase_order_delivery_items WHERE purchase_order_id = ?`,
+        [receipt.purchaseOrderId]
+      );
+      const outstanding = Number(totals.outstanding) || 0;
+      if (acceptedTotal + rejectedTotal > 0) {
+        await connection.execute(
+          `UPDATE purchase_orders SET status = ?
+            WHERE id = ? AND status IN ('Approved', 'Partially received', 'Received')`,
+          [outstanding === 0 ? 'Received' : 'Partially received', receipt.purchaseOrderId]
+        );
+      }
+    }
+
+    if (newDecisionCount > 0) {
+      const noticeText = decision.action === 'Accept'
+        ? `${receipt.reference}: ${acceptedTotal} unit(s) accepted into stock and ${rejectedTotal} unit(s) rejected or damaged.`
+        : `${receipt.reference}: the Stock Keeper recorded ${decision.action.toLowerCase()} for assigned GRN lines.`;
+      const [procurementUsers] = await connection.execute(
+        "SELECT id FROM users WHERE active = TRUE AND role IN ('admin','procurement')"
+      );
+      for (const user of procurementUsers) {
+        await createNotification(
+          connection, user.id, 'Stock Keeper updated a Good Received Note',
+          noticeText, '/goods-receipts', 'goods_receipt'
+        );
+      }
+      if (receipt.supervisorId) {
+        await createNotification(
+          connection, receipt.supervisorId, 'Stock Keeper updated a Good Received Note',
+          noticeText, '#/supervisor/Good%20Received%20Notes', 'goods_receipt'
+        );
+      }
+    }
+    await connection.commit();
+    return res.json({
+      id: receiptId,
+      reference: receipt.reference,
+      acceptedTotal,
+      rejectedTotal,
+      movements,
+      lines: responseLines,
+      message: 'GRN physical receipt decision recorded.'
+    });
+  } catch (error) {
+    await connection.rollback();
+    if (error?.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'This GRN decision was already recorded.' });
+    }
+    if (error?.status) return res.status(error.status).json({ message: error.message });
+    return next(error);
+  } finally {
+    connection.release();
   }
 });
 
@@ -1381,48 +1986,32 @@ async function saveGoodsReceipt(req, res, next, id, allItems) {
       }
     }
     const catalogItems = new Map();
+    const assignedSubStockIds = await loadStockkeeperSubStockIds(connection, req.user.id);
+    if (!assignedSubStockIds.length) {
+      await connection.rollback();
+      return res.status(403).json({ message: 'Assign an active Sub-Stock before receiving inventory.' });
+    }
     for (const record of records) {
-      let item = null;
-      if (record.itemId) {
-        const [items] = await connection.execute(
-          `SELECT id, name, unit, category, quantity, reorder_level AS minimumStock,
-              department_id AS departmentId, storage_location AS storageLocation
-           FROM items WHERE id = ? ORDER BY id FOR UPDATE`,
-          [record.itemId]
-        );
-        item = items[0] || null;
-      } else {
-        const [items] = await connection.execute(
-          `SELECT id, name, unit, category, quantity, reorder_level AS minimumStock,
-              department_id AS departmentId, storage_location AS storageLocation
-           FROM items WHERE LOWER(name) = LOWER(?) AND LOWER(unit) = LOWER(?)
-           ORDER BY id LIMIT 1 FOR UPDATE`,
-          [record.itemName, record.unit]
-        );
-        item = items[0] || null;
+      if (!record.itemId) {
+        await connection.rollback();
+        return res.status(400).json({
+          message: `Choose or create an inventory item in an assigned Sub-Stock for ${record.itemName} before recording the receipt.`
+        });
       }
+      const [items] = await connection.execute(
+        `SELECT i.id, i.name, i.unit, i.category, i.quantity, i.reorder_level AS minimumStock,
+            i.department_id AS departmentId, i.sub_stock_id AS subStockId,
+            i.storage_location AS storageLocation
+           FROM items i JOIN sub_stocks s ON s.id = i.sub_stock_id
+          WHERE i.id = ? AND i.sub_stock_id IN (${assignedSubStockIds.map(() => '?').join(',')})
+            AND s.status = 'Active'
+          ORDER BY i.id LIMIT 1 FOR UPDATE`,
+        [record.itemId, ...assignedSubStockIds]
+      );
+      const item = items[0] || null;
       if (!item) {
-        const sku = `PO-${record.purchaseOrderItemId}-${randomBytes(3).toString('hex').toUpperCase()}`;
-        const [created] = await connection.execute(
-          `INSERT INTO items
-             (department_id, sku, name, category, unit, quantity, reorder_level, unit_cost, storage_location)
-           VALUES (?, ?, ?, ?, ?, 0, 10, ?, ?)`,
-          [
-            record.departmentId || null, sku, record.itemName,
-            record.itemCategory || 'Uncategorized', record.unit || 'unit',
-            Number(record.unitPrice) || 0, record.storageLocation || record.deliveryLocation || 'General storage'
-          ]
-        );
-        item = {
-          id: Number(created.insertId),
-          name: record.itemName,
-          unit: record.unit || 'unit',
-          category: record.itemCategory || 'Uncategorized',
-          quantity: 0,
-          minimumStock: 10,
-          departmentId: record.departmentId || null,
-          storageLocation: record.storageLocation || record.deliveryLocation || 'General storage'
-        };
+        await connection.rollback();
+        return res.status(403).json({ message: `${record.itemName} is not in one of your assigned Sub-Stocks.` });
       }
       record.itemId = Number(item.id);
       catalogItems.set(Number(record.purchaseOrderItemId), item);
@@ -1443,11 +2032,11 @@ async function saveGoodsReceipt(req, res, next, id, allItems) {
     const movements = [];
     for (const [index, record] of records.entries()) {
       const item = catalogItems.get(Number(record.purchaseOrderItemId));
-      const departmentId = record.departmentId || item.departmentId || null;
+      const departmentId = item.departmentId;
       const storageLocation = record.storageLocation || item.storageLocation || 'General storage';
       await connection.execute(
-        `UPDATE items SET quantity = quantity + ?, department_id = ?, storage_location = ? WHERE id = ?`,
-        [record.accepted, departmentId, storageLocation, record.itemId]
+        `UPDATE items SET quantity = quantity + ?, storage_location = ? WHERE id = ?`,
+        [record.accepted, storageLocation, record.itemId]
       );
       await connection.execute(
         `INSERT INTO goods_receipt_items
@@ -1486,10 +2075,10 @@ async function saveGoodsReceipt(req, res, next, id, allItems) {
       if (balance <= Number(item.minimumStock || 0)) {
         if (balance <= 0) {
           await notifyStorekeepers(connection, 'Item is out of stock', `${item.name} has reached zero balance.`,
-            `#/stockkeeper/Bin%20Card?item=${item.id}`, 'zero_stock');
+            `#/stockkeeper/Bin%20Card?item=${item.id}`, 'zero_stock', [item.id]);
         } else {
           await notifyStorekeepers(connection, 'Low stock alert', `${item.name} has ${balance} remaining.`,
-            `#/stockkeeper/Bin%20Card?item=${item.id}`, 'low_stock');
+            `#/stockkeeper/Bin%20Card?item=${item.id}`, 'low_stock', [item.id]);
         }
       }
     }
@@ -1517,7 +2106,7 @@ async function saveGoodsReceipt(req, res, next, id, allItems) {
       `/purchase-orders/${id}`, 'goods_receipt');
     await notifyStorekeepers(connection, 'Stock received',
       `${acceptedTotal} unit(s) received against ${delivery.reference} · ${reference}.`,
-      `#/stockkeeper/Stock%20In?purchaseOrder=${id}`, 'stock_in');
+      `#/stockkeeper/Stock%20In?purchaseOrder=${id}`, 'stock_in', movements.map((movement) => movement.itemId));
     await connection.commit();
     return res.status(201).json({
       id: receiptId, reference, acceptedTotal, rejectedTotal, outstanding,
@@ -1583,22 +2172,34 @@ router.get('/issue-requests', async (req, res, next) => {
           COALESCE(sri.accepted_quantity, sri.quantity) AS authorizedQuantity,
           sri.quantity AS requestedQuantity, sri.issued_quantity AS issuedQuantity,
           (COALESCE(sri.accepted_quantity, sri.quantity) - sri.issued_quantity) AS remainingQuantity,
-          COALESCE(i.quantity, 0) AS availableBalance
+          COALESCE(i.quantity, 0) AS availableBalance,
+          GREATEST(COALESCE(i.quantity, 0) - COALESCE((
+            SELECT SUM(GREATEST(COALESCE(other_item.accepted_quantity, other_item.quantity)
+              - other_item.issued_quantity, 0))
+              FROM store_request_items other_item
+              JOIN store_requests other_request ON other_request.id = other_item.store_request_id
+             WHERE other_item.item_id = i.id AND other_request.id <> sr.id
+               AND other_request.status = 'Approved'
+               AND other_request.stockkeeper_decision = 'Accepted'
+          ), 0), 0) AS availableForAuthorization
        FROM store_requests sr
        JOIN users u ON u.id = sr.requester_id
        LEFT JOIN departments d ON d.id = sr.department_id
-       JOIN requisitions r ON r.id = sr.requisition_id
+       LEFT JOIN requisitions r ON r.id = sr.requisition_id
        LEFT JOIN users su ON su.id = sr.routed_by_supervisor
        LEFT JOIN users decider ON decider.id = sr.stockkeeper_decision_by
        JOIN store_request_items sri ON sri.store_request_id = sr.id
        LEFT JOIN items i ON i.id = sri.item_id
-       WHERE sr.requisition_id IS NOT NULL
-          AND r.routing_destination IN ('Stock Keeper','Split')
-          AND r.status <> 'Cancelled'
+       WHERE (
+          (sr.requisition_id IS NULL AND ${directRequestAssignmentSql()})
+          OR (sr.requisition_id IS NOT NULL
+            AND r.routing_destination IN ('Stock Keeper','Split')
+            AND r.status <> 'Cancelled')
+       )
           AND (COALESCE(sri.accepted_quantity, sri.quantity) - sri.issued_quantity) > 0
           AND ${scopeClause}
        ORDER BY COALESCE(sr.routed_at, sr.approved_at, sr.created_at), sr.id, sri.id`,
-      scopeParams
+      [req.user.id, req.user.id, ...scopeParams]
     );
     return res.json({ requests: withRoutedStatus(requests) });
   } catch (error) {
@@ -1638,6 +2239,15 @@ router.get('/routed-requests', async (req, res, next) => {
           COALESCE(i.name, sri.requested_item_name) AS itemName,
           COALESCE(i.sku, '') AS sku, COALESCE(i.unit, sri.requested_unit, 'unit') AS unit,
           COALESCE(i.quantity, 0) AS availableBalance,
+          GREATEST(COALESCE(i.quantity, 0) - COALESCE((
+            SELECT SUM(GREATEST(COALESCE(other_item.accepted_quantity, other_item.quantity)
+              - other_item.issued_quantity, 0))
+              FROM store_request_items other_item
+              JOIN store_requests other_request ON other_request.id = other_item.store_request_id
+             WHERE other_item.item_id = i.id AND other_request.id <> sr.id
+               AND other_request.status = 'Approved'
+               AND other_request.stockkeeper_decision = 'Accepted'
+          ), 0), 0) AS availableForAuthorization,
           sri.quantity AS requestedQuantity,
           COALESCE(sri.accepted_quantity, sri.quantity) AS authorizedQuantity,
           sri.issued_quantity AS issuedQuantity,
@@ -1645,17 +2255,20 @@ router.get('/routed-requests', async (req, res, next) => {
        FROM store_requests sr
        JOIN users u ON u.id = sr.requester_id
        LEFT JOIN departments d ON d.id = sr.department_id
-       JOIN requisitions r ON r.id = sr.requisition_id
+       LEFT JOIN requisitions r ON r.id = sr.requisition_id
        LEFT JOIN users su ON su.id = sr.routed_by_supervisor
        LEFT JOIN users decider ON decider.id = sr.stockkeeper_decision_by
        JOIN store_request_items sri ON sri.store_request_id = sr.id
        LEFT JOIN items i ON i.id = sri.item_id
-       WHERE sr.requisition_id IS NOT NULL
-          AND r.routing_destination IN ('Stock Keeper','Split')
-          AND r.status <> 'Cancelled'
+       WHERE (
+          (sr.requisition_id IS NULL AND ${directRequestAssignmentSql()})
+          OR (sr.requisition_id IS NOT NULL
+            AND r.routing_destination IN ('Stock Keeper','Split')
+            AND r.status <> 'Cancelled')
+       )
           AND ${scopeClause}
        ORDER BY COALESCE(sr.routed_at, sr.approved_at, sr.created_at) DESC, sr.id DESC, sri.id`,
-      scopeParams
+      [req.user.id, req.user.id, ...scopeParams]
     );
     return res.json({ requests: withRoutedStatus(requests) });
   } catch (error) {
@@ -1671,11 +2284,14 @@ router.post('/requests/:id/decision', async (req, res, next) => {
   const comments = text(req.body.comments, 2000);
   const reason = text(req.body.reason, 2000);
   if (!id) return res.status(400).json({ message: 'Invalid request identifier.' });
-  if (!['Accepted', 'Rejected'].includes(decision)) {
-    return res.status(400).json({ message: 'Choose Accept Request or Reject Request.' });
+  if (!['Accepted', 'Rejected', 'Clarification'].includes(decision)) {
+    return res.status(400).json({ message: 'Choose Accept Request, Reject Request, or Return for Clarification.' });
   }
   if (decision === 'Rejected' && !reason) {
     return res.status(400).json({ message: 'A rejection reason is required.' });
+  }
+  if (decision === 'Clarification' && !comments) {
+    return res.status(400).json({ message: 'A clarification comment is required.' });
   }
   const connection = await pool.getConnection();
   try {
@@ -1691,14 +2307,18 @@ router.post('/requests/:id/decision', async (req, res, next) => {
           sr.stockkeeper_decision AS previousDecision,
           r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
           r.status AS requisitionStatus,
-          r.supervisor_id AS supervisorId, u.id AS requesterId, u.name AS requesterName
+          COALESCE(r.supervisor_id, sr.routed_by_supervisor) AS supervisorId,
+          u.id AS requesterId, u.name AS requesterName, u.role AS requesterRole
        FROM store_requests sr
-       JOIN requisitions r ON r.id = sr.requisition_id
+       LEFT JOIN requisitions r ON r.id = sr.requisition_id
        JOIN users u ON u.id = sr.requester_id
        LEFT JOIN departments d ON d.id = sr.department_id
-       WHERE sr.id = ? AND r.routing_destination IN ('Stock Keeper','Split')
-         AND r.status <> 'Cancelled' AND ${scope.clause} FOR UPDATE`,
-      [id, ...scope.params]
+       WHERE sr.id = ? AND (
+         (sr.requisition_id IS NULL AND ${directRequestAssignmentSql()})
+         OR (sr.requisition_id IS NOT NULL AND r.routing_destination IN ('Stock Keeper','Split')
+           AND r.status <> 'Cancelled')
+       ) AND ${scope.clause} FOR UPDATE`,
+      [id, req.user.id, req.user.id, ...scope.params]
     );
     const request = rows[0];
     if (!request) {
@@ -1708,6 +2328,140 @@ router.post('/requests/:id/decision', async (req, res, next) => {
     if (request.previousDecision !== 'Pending') {
       await connection.rollback();
       return res.status(409).json({ message: 'This request already has a Stock Keeper decision.' });
+    }
+    if (request.requisitionId == null) {
+      let acceptedLines = [];
+      if (req.body.decision === 'Clarification' && !comments) {
+        await connection.rollback();
+        return res.status(400).json({ message: 'A clarification comment is required.' });
+      }
+      if (req.body.decision === 'Accepted') {
+        const [lines] = await connection.execute(
+          `SELECT sri.id AS storeRequestItemId, sri.item_id AS itemId,
+              sri.quantity AS requestedQuantity, i.name AS itemName, i.unit,
+              i.quantity AS availableBalance, i.sub_stock_id AS subStockId
+             FROM store_request_items sri
+             JOIN items i ON i.id = sri.item_id
+            WHERE sri.store_request_id = ? ORDER BY i.id FOR UPDATE`,
+          [id]
+        );
+        if (!lines.length) {
+          await connection.rollback();
+          return res.status(409).json({ message: 'This stock request has no catalog items to authorize.' });
+        }
+        const submitted = Array.isArray(req.body.lines) ? req.body.lines : [];
+        const decisions = new Map();
+        for (const raw of submitted) {
+          const lineId = parseId(raw.storeRequestItemId);
+          const quantity = Number(raw.acceptedQuantity);
+          if (!lineId || !Number.isSafeInteger(quantity) || quantity < 0 || decisions.has(lineId)) {
+            await connection.rollback();
+            return res.status(400).json({ message: 'Set one non-negative whole-number accepted quantity for each item.' });
+          }
+          decisions.set(lineId, quantity);
+        }
+        if (decisions.size !== lines.length || lines.some((line) => !decisions.has(Number(line.storeRequestItemId)))) {
+          await connection.rollback();
+          return res.status(400).json({ message: 'Review and set an accepted quantity for every requested item.' });
+        }
+        let acceptedTotal = 0;
+        acceptedLines = [];
+        for (const line of lines) {
+          const quantity = decisions.get(Number(line.storeRequestItemId));
+          if (quantity > Number(line.requestedQuantity)) {
+            await connection.rollback();
+            return res.status(400).json({ message: `${line.itemName} cannot be accepted above the requested quantity.` });
+          }
+          const [[reserved]] = await connection.execute(
+            `SELECT COALESCE(SUM(GREATEST(COALESCE(other_item.accepted_quantity, other_item.quantity)
+                - other_item.issued_quantity, 0)), 0) AS quantity
+               FROM store_request_items other_item
+               JOIN store_requests other_request ON other_request.id = other_item.store_request_id
+              WHERE other_item.item_id = ? AND other_request.id <> ?
+                AND other_request.status = 'Approved'
+                AND other_request.stockkeeper_decision = 'Accepted'`,
+            [line.itemId, id]
+          );
+          const availableForAuthorization = Math.max(0,
+            Number(line.availableBalance) - Number(reserved.quantity || 0));
+          if (quantity > availableForAuthorization) {
+            await connection.rollback();
+            return res.status(409).json({
+              message: `Accepted quantity for ${line.itemName} exceeds available stock after other accepted requests. Available: ${availableForAuthorization} ${line.unit || 'unit'}.`
+            });
+          }
+          acceptedTotal += quantity;
+          acceptedLines.push({
+            storeRequestItemId: Number(line.storeRequestItemId),
+            itemId: Number(line.itemId),
+            itemName: line.itemName,
+            requestedQuantity: Number(line.requestedQuantity),
+            acceptedQuantity: quantity,
+            unit: line.unit || 'unit',
+            subStockId: Number(line.subStockId)
+          });
+        }
+        if (acceptedTotal < 1) {
+          await connection.rollback();
+          return res.status(400).json({ message: 'Accept a positive quantity or return the request for clarification.' });
+        }
+        for (const line of acceptedLines) {
+          await connection.execute(
+            'UPDATE store_request_items SET accepted_quantity = ? WHERE id = ?',
+            [line.acceptedQuantity, line.storeRequestItemId]
+          );
+        }
+      }
+      const requestStatus = decision === 'Accepted' ? 'Approved'
+        : decision === 'Rejected' ? 'Rejected' : 'Pending';
+      await connection.execute(
+        `UPDATE store_requests
+            SET stockkeeper_decision = ?, stockkeeper_decision_by = ?,
+                stockkeeper_decision_at = UTC_TIMESTAMP(), stockkeeper_comments = ?,
+                rejection_reason = ?, status = ?
+          WHERE id = ?`,
+        [decision, req.user.id, comments || null,
+          decision === 'Rejected' ? reason : null, requestStatus, id]
+      );
+      await writeAudit(
+        connection, req.user.id, `stock_request_${decision.toLowerCase()}`, 'store_request', id,
+        {
+          decision, comments: comments || null, reason: decision === 'Rejected' ? reason : null,
+          acceptedLines: req.body.decision === 'Accepted' ? acceptedLines : []
+        },
+        { previousStatus: 'Pending Review', newStatus: decision === 'Clarification' ? 'Returned for Clarification' : requestStatus }
+      );
+      const title = decision === 'Accepted' ? 'Stock Keeper accepted stock request'
+        : decision === 'Rejected' ? 'Stock request rejected' : 'Stock Keeper requested clarification';
+      const body = decision === 'Accepted'
+        ? `${req.user.name} accepted quantities for ${request.reference}. Stock will change only after physical issue.`
+        : decision === 'Rejected'
+          ? `${request.reference} was rejected. Reason: ${reason}.`
+          : `${request.reference} needs clarification: ${comments}`;
+      const requesterPortal = request.requesterRole === 'approver' ? 'hod' : 'supervisor';
+      await createNotification(
+        connection, request.requesterId, title, body,
+        `#/${requesterPortal}/My%20Stock%20Requests?request=${id}`, 'stock_request',
+        { referenceType: 'store_request', referenceId: id, referenceLabel: request.reference }
+      );
+      await notifyStockManagers(connection, {
+        title: `Stock request ${decision.toLowerCase()}`,
+        body: `${request.reference}: ${decision === 'Clarification' ? 'clarification requested' : decision.toLowerCase()} by ${req.user.name}.`,
+        link: '#/supervisor/Stock%20Management',
+        metadata: { referenceType: 'store_request', referenceId: id, referenceLabel: request.reference }
+      });
+      await connection.commit();
+      return res.json({
+        id, decision, message: decision === 'Accepted'
+          ? 'Request accepted for the confirmed quantities. Stock will change only after physical issue.'
+          : decision === 'Rejected'
+            ? 'Stock request rejected and the Supervisor was notified.'
+            : 'Request returned to the Supervisor for clarification.'
+      });
+    }
+    if (decision === 'Clarification') {
+      await connection.rollback();
+      return res.status(400).json({ message: 'Clarification decisions are available for direct stock requests only.' });
     }
     const [lines] = await connection.execute(
       `SELECT sri.id, sri.item_id AS itemId, sri.quantity AS requestedQuantity,
@@ -1787,7 +2541,8 @@ router.get('/routed-requests/:id', async (req, res, next) => {
     const scope = await requireActionScope(pool, req.user.id);
     if (!scope) return res.status(403).json({ message: 'Your Stock Keeper assignment is no longer active.' });
     const [rows] = await pool.execute(
-      `SELECT sr.id, sr.reference AS storeReference, sr.purpose, sr.status,
+      `SELECT sr.id, sr.reference, sr.reference AS storeReference, sr.purpose, sr.destination,
+           sr.request_comments AS requestComments, sr.requester_response AS requesterResponse, sr.status,
            sr.status AS requestStatus, sr.issued_at AS issuedAt,
            sr.stockkeeper_viewed_at AS viewedAt,
            CASE WHEN sr.stockkeeper_decision = 'Pending' AND sr.stockkeeper_viewed_at IS NULL
@@ -1814,14 +2569,17 @@ router.get('/routed-requests/:id', async (req, res, next) => {
            u.id AS requesterId, u.name AS requester, d.name AS department,
            su.name AS supervisorName, decider.name AS stockkeeperName
         FROM store_requests sr
-        JOIN requisitions r ON r.id = sr.requisition_id
+        LEFT JOIN requisitions r ON r.id = sr.requisition_id
         JOIN users u ON u.id = sr.requester_id
         LEFT JOIN departments d ON d.id = sr.department_id
         LEFT JOIN users su ON su.id = sr.routed_by_supervisor
         LEFT JOIN users decider ON decider.id = sr.stockkeeper_decision_by
-        WHERE sr.id = ? AND r.routing_destination IN ('Stock Keeper','Split')
-          AND r.status <> 'Cancelled' AND ${scope.clause} LIMIT 1`,
-      [id, ...scope.params]
+        WHERE sr.id = ? AND (
+          (sr.requisition_id IS NULL AND ${directRequestAssignmentSql()})
+          OR (sr.requisition_id IS NOT NULL AND r.routing_destination IN ('Stock Keeper','Split')
+            AND r.status <> 'Cancelled')
+        ) AND ${scope.clause} LIMIT 1`,
+      [id, req.user.id, req.user.id, ...scope.params]
     );
     const request = rows[0];
     if (!request) return res.status(404).json({ message: 'Routed request not found in your inventory scope.' });
@@ -1898,11 +2656,26 @@ router.get('/routed-requests/:id', async (req, res, next) => {
       ...verification,
       items: verificationItems.filter((item) => Number(item.verificationId) === Number(verification.id))
     }));
-    const [attachments] = await pool.execute(
+    const [attachments] = request.requisitionId ? await pool.execute(
       `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, created_at AS createdAt
         FROM requisition_attachments WHERE requisition_id = ? ORDER BY id`,
       [request.requisitionId]
+    ) : [[]];
+    const [history] = await pool.execute(
+      `SELECT a.id, a.action, a.details, a.previous_status AS previousStatus,
+          a.new_status AS newStatus, a.created_at AS createdAt, u.name AS actor
+         FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+        WHERE a.entity_type = 'store_request' AND a.entity_id = ?
+        ORDER BY a.created_at, a.id`,
+      [String(id)]
     );
+    const parsedHistory = history.map((entry) => {
+      let details = entry.details;
+      if (typeof details === 'string') {
+        try { details = JSON.parse(details); } catch { details = {}; }
+      }
+      return { ...entry, details: details || {} };
+    });
     return res.json({
       request: {
         ...request,
@@ -1918,7 +2691,8 @@ router.get('/routed-requests/:id', async (req, res, next) => {
       routing,
       returns,
       verifications: verificationHistory,
-      attachments
+      attachments,
+      history: parsedHistory
     });
   } catch (error) {
     return next(error);
@@ -1985,7 +2759,7 @@ router.post('/routed-requests/:id/return-shortage', async (req, res, next) => {
       `SELECT sr.id, sr.reference, sr.requisition_id AS requisitionId,
            sr.department_id AS departmentId, sr.status,
            r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
-           r.supervisor_id AS supervisorId,
+           COALESCE(r.supervisor_id, sr.routed_by_supervisor) AS supervisorId,
            u.name AS requesterName
         FROM store_requests sr
         JOIN requisitions r ON r.id = sr.requisition_id
@@ -2142,12 +2916,15 @@ router.post('/routed-requests/:id/verification', async (req, res, next) => {
           r.status AS requisitionStatus,
           r.supervisor_id AS supervisorId, u.id AS requesterId, u.name AS requesterName
        FROM store_requests sr
-       JOIN requisitions r ON r.id = sr.requisition_id
+       LEFT JOIN requisitions r ON r.id = sr.requisition_id
        JOIN users u ON u.id = sr.requester_id
        LEFT JOIN departments d ON d.id = sr.department_id
-       WHERE sr.id = ? AND r.routing_destination IN ('Stock Keeper','Split')
-         AND r.status <> 'Cancelled' AND ${scope.clause} FOR UPDATE`,
-      [id, ...scope.params]
+       WHERE sr.id = ? AND (
+         (sr.requisition_id IS NULL AND ${directRequestAssignmentSql()})
+         OR (sr.requisition_id IS NOT NULL AND r.routing_destination IN ('Stock Keeper','Split')
+           AND r.status <> 'Cancelled')
+       ) AND ${scope.clause} FOR UPDATE`,
+      [id, req.user.id, req.user.id, ...scope.params]
     );
     const request = requests[0];
     if (!request) {
@@ -2411,9 +3188,16 @@ router.post('/transactions/stock-out', async (req, res, next) => {
        JOIN users u ON u.id = sr.requester_id
        WHERE sr.id = ? AND sr.status = 'Approved'
          AND sr.stockkeeper_decision = 'Accepted'
-         AND (sr.requisition_id IS NULL OR (r.routing_destination IN ('Stock Keeper','Split') AND r.status <> 'Cancelled'))
+         AND (
+           (sr.requisition_id IS NULL AND (
+             NOT EXISTS (SELECT 1 FROM store_request_assignments sra WHERE sra.store_request_id = sr.id)
+             OR ${directRequestAssignmentSql()}
+           ))
+           OR (sr.requisition_id IS NOT NULL AND r.routing_destination IN ('Stock Keeper','Split')
+             AND r.status <> 'Cancelled')
+         )
          AND ${scope.clause} FOR UPDATE`,
-      [storeRequestId, ...scope.params]
+      [storeRequestId, req.user.id, req.user.id, ...scope.params]
     );
     if (!request) {
       await connection.rollback();
@@ -2532,12 +3316,12 @@ router.post('/transactions/stock-out', async (req, res, next) => {
     await notifyStorekeepers(
       connection, balance === 0 ? 'Item is out of stock' : 'Stock issued',
       `${input.quantity} ${line.name} issued for ${request.reference}. Balance: ${balance}.`,
-      `#/stockkeeper/Bin%20Card?item=${line.id}`, balance === 0 ? 'zero_stock' : 'stock_out'
+      `#/stockkeeper/Bin%20Card?item=${line.id}`, balance === 0 ? 'zero_stock' : 'stock_out', [line.id]
     );
     if (balance > 0 && balance <= Number(line.minimumStock || 0)) {
       await notifyStorekeepers(
         connection, 'Low stock alert', `${line.name} has ${balance} remaining.`,
-        `#/stockkeeper/Bin%20Card?item=${line.id}`, 'low_stock'
+        `#/stockkeeper/Bin%20Card?item=${line.id}`, 'low_stock', [line.id]
       );
     }
     await connection.commit();
@@ -2603,14 +3387,18 @@ router.post('/requests/:id/issue', async (req, res, next) => {
           sr.stockkeeper_decision AS stockkeeperDecision, r.status AS requisitionStatus,
           r.reference AS requisitionReference, ${REQUISITION_DISPLAY_SQL},
           r.routing_destination AS routingDestination,
-          r.supervisor_id AS supervisorId, u.name AS requesterName, d.name AS departmentName
+          COALESCE(r.supervisor_id, sr.routed_by_supervisor) AS supervisorId,
+          u.name AS requesterName, u.role AS requesterRole, d.name AS departmentName
        FROM store_requests sr
-       JOIN requisitions r ON r.id = sr.requisition_id
+       LEFT JOIN requisitions r ON r.id = sr.requisition_id
        JOIN users u ON u.id = sr.requester_id
        LEFT JOIN departments d ON d.id = sr.department_id
-       WHERE sr.id = ? AND r.routing_destination IN ('Stock Keeper','Split')
-         AND r.status <> 'Cancelled' AND ${scope.clause} FOR UPDATE`,
-      [id, ...scope.params]
+       WHERE sr.id = ? AND (
+         (sr.requisition_id IS NULL AND ${directRequestAssignmentSql()})
+         OR (sr.requisition_id IS NOT NULL AND r.routing_destination IN ('Stock Keeper','Split')
+           AND r.status <> 'Cancelled')
+       ) AND ${scope.clause} FOR UPDATE`,
+      [id, req.user.id, req.user.id, ...scope.params]
     );
     const request = requests[0];
     if (!request || request.stockkeeperDecision !== 'Accepted' || request.requestStatus !== 'Approved') {
@@ -2700,7 +3488,7 @@ router.post('/requests/:id/issue', async (req, res, next) => {
         await notifyStorekeepers(connection,
           balance === 0 ? 'Item is out of stock' : 'Low stock alert',
           `${line.itemName} has ${balance} remaining after ${referenceNo}.`,
-          `#/stockkeeper/Bin%20Card?item=${line.itemId}`, balance === 0 ? 'zero_stock' : 'low_stock');
+          `#/stockkeeper/Bin%20Card?item=${line.itemId}`, balance === 0 ? 'zero_stock' : 'low_stock', [line.itemId]);
       }
     }
     const [remainingLines] = await connection.execute(
@@ -2740,7 +3528,20 @@ router.post('/requests/:id/issue', async (req, res, next) => {
       await notifyStockIssueCompletion(connection, request, records, {
         referenceNo, issuedBy: req.user.name, issuedAt, completed, comments, remainingLines
       });
+    } else {
+      await createNotification(
+        connection, request.requesterId, completed ? 'Stock request completed' : 'Stock request partially fulfilled',
+        `${total} ${total === 1 ? 'unit' : 'units'} were physically issued for ${request.reference} from ${referenceNo}.${comments ? ` ${comments}` : ''}`,
+        `#/${request.requesterRole === 'approver' ? 'hod' : 'supervisor'}/My%20Stock%20Requests?request=${id}`, 'stock_request',
+        { referenceType: 'store_request', referenceId: id, referenceLabel: request.reference }
+      );
     }
+    await notifyStockManagers(connection, {
+      title: 'Physical stock issue recorded',
+      body: `${referenceNo} issued ${total} unit(s) against ${request.reference}.`,
+      link: '#/supervisor/Stock%20Management',
+      metadata: { referenceType: 'store_request', referenceId: id, referenceLabel: request.reference }
+    });
     await writeAudit(connection, req.user.id, 'stock_out', 'store_request', id, {
       referenceNo, lines: records.map((record) => ({
         itemId: record.line.itemId, quantity: record.quantity, remarks: record.remarks || null,
@@ -2828,17 +3629,17 @@ router.post('/transactions/adjustment', async (req, res, next) => {
     await notifyStorekeepers(
       connection, 'Stock adjusted',
       `${item.name} was adjusted ${direction === 'In' ? 'up' : 'down'} by ${input.quantity}. Balance: ${balance}.`,
-      `#/stockkeeper/Bin%20Card?item=${item.id}`, 'adjustment'
+      `#/stockkeeper/Bin%20Card?item=${item.id}`, 'adjustment', [item.id]
     );
     if (balance === 0) {
       await notifyStorekeepers(
         connection, 'Item is out of stock', `${item.name} has reached zero balance.`,
-        `#/stockkeeper/Bin%20Card?item=${item.id}`, 'zero_stock'
+        `#/stockkeeper/Bin%20Card?item=${item.id}`, 'zero_stock', [item.id]
       );
     } else if (balance <= Number(item.minimumStock)) {
       await notifyStorekeepers(
         connection, 'Low stock alert', `${item.name} has ${balance} remaining.`,
-        `#/stockkeeper/Bin%20Card?item=${item.id}`, 'low_stock'
+        `#/stockkeeper/Bin%20Card?item=${item.id}`, 'low_stock', [item.id]
       );
     }
     await connection.commit();

@@ -1,23 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Boxes, PackageSearch, X } from 'lucide-react';
+import { Boxes, PackagePlus, PackageSearch, X } from 'lucide-react';
+import Modal from '../ui/Modal.jsx';
 import PageCard from '../ui/PageCard.jsx';
 import ReportToolbar from '../ui/ReportToolbar.jsx';
 import {
   EmptyState, ErrorState, FilterBar, FilterField, KeyValue, LoadingState,
-  PortalBadge, SearchField, TableScroll
+  PortalBadge, SearchField, TableScroll, primaryButtonClass, secondaryButtonClass
 } from './PortalUi.jsx';
 import { dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { roleLabel } from '../../utils/access.js';
 
 const REPORT = {
   exportKey: 'supervisorStock',
-  title: 'Department stock overview',
+  title: 'Available Department Stock',
   fields: [{ key: 'updated', label: 'Last updated' }],
   defaultField: 'updated'
 };
+const transactionKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const TABS = [
-  { label: 'Available Stock', value: 'Available', tone: 'emerald' },
+  { label: 'In Stock', value: 'Available', tone: 'emerald' },
   { label: 'Low Stock', value: 'Low Stock', tone: 'amber' },
   { label: 'Out of Stock', value: 'Out of Stock', tone: 'red' }
 ];
@@ -42,6 +44,9 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
   const [detailId, setDetailId] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+  const [request, setRequest] = useState(null);
+  const [requestBusy, setRequestBusy] = useState(false);
+  const [requestError, setRequestError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -79,6 +84,15 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
     : null;
 
   return <>
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-xl font-extrabold">Available Department Stock</h1>
+        <p className="mt-1 text-xs text-black">Inventory from Sub-Stocks authorized for your assigned Department.</p>
+      </div>
+      <button type="button" onClick={() => portalApi.navigate?.('My Stock Requests')} className={secondaryButtonClass()}>
+        My Stock Requests
+      </button>
+    </div>
     <ReportToolbar
       report={REPORT}
       dateFilter={dateFilter}
@@ -111,11 +125,14 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
       {result?.message && <p className="border-b border-subtle bg-white px-5 py-2 text-[11px] text-black">{result.message}</p>}
       <ErrorState message={error} onRetry={load} />
       {loading && !result ? <LoadingState label="Loading stock…" /> : !items.length ?
-        <EmptyState title="No items in this view" description="Try another tab or clear the filters." /> :
+        <EmptyState
+          title={result?.message?.includes('No Sub-Stock') ? 'No Sub-Stock configured' : 'No items in this view'}
+          description={result?.message || 'Try another tab or clear the filters.'}
+        /> :
         <TableScroll minWidth={900}>
           <table className="w-full text-left text-xs">
             <thead className="bg-white text-[10px] uppercase text-black">
-              <tr>{['SKU', 'Item', 'Category', 'Unit', 'On hand', 'Reserved', 'Issued', 'Reorder level', 'Status', ''].map((heading) =>
+              <tr>{['Item code', 'Item', 'Category', 'Description', 'Unit', 'Available', 'Minimum', 'Status', 'Sub-Stock', 'Updated', 'Actions'].map((heading) =>
                 <th key={heading} className="whitespace-nowrap px-4 py-3 font-bold">{heading}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-subtle">
@@ -123,14 +140,29 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
                 <td className="whitespace-nowrap px-4 py-3 font-bold">{item.sku}</td>
                 <td className="whitespace-nowrap px-4 py-3 font-semibold">{item.name}</td>
                 <td className="whitespace-nowrap px-4 py-3">{item.category || '—'}</td>
+                <td className="px-4 py-3">{item.description || '—'}</td>
                 <td className="whitespace-nowrap px-4 py-3">{item.unit || '—'}</td>
-                <td className="whitespace-nowrap px-4 py-3 font-bold">{item.quantity}</td>
-                <td className="whitespace-nowrap px-4 py-3">{item.reservedQuantity ?? 0}</td>
-                <td className="whitespace-nowrap px-4 py-3">{item.issuedQuantity ?? 0}</td>
+                <td className="whitespace-nowrap px-4 py-3 font-bold">{Math.max(0, Number(item.quantity || 0) - Number(item.reservedQuantity || 0))}</td>
                 <td className="whitespace-nowrap px-4 py-3">{item.reorderLevel}</td>
-                <td className="whitespace-nowrap px-4 py-3"><PortalBadge tone={stockTone(item.stockStatus)}>{item.stockStatus}</PortalBadge></td>
+                <td className="whitespace-nowrap px-4 py-3"><PortalBadge tone={stockTone(item.stockStatus)}>{item.stockStatus === 'Available' ? 'In Stock' : item.stockStatus}</PortalBadge></td>
+                <td className="whitespace-nowrap px-4 py-3">{item.subStockName || '—'}</td>
+                <td className="whitespace-nowrap px-4 py-3">{dateLabel(item.updatedAt) || '—'}</td>
                 <td className="whitespace-nowrap px-4 py-3">
-                  <button type="button" onClick={() => loadDetail(item.id)} className="text-xs font-bold text-black hover:underline">Details</button>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => loadDetail(item.id)} className="text-xs font-bold text-black hover:underline">Details</button>
+                    <button type="button" disabled={Number(item.quantity) <= Number(item.reservedQuantity || 0)}
+                      onClick={() => {
+                        setRequest({
+                          itemId: item.id, itemName: item.name, sku: item.sku, unit: item.unit || 'unit',
+                          availableQuantity: Math.max(0, Number(item.quantity || 0) - Number(item.reservedQuantity || 0)),
+                          quantity: '1', purpose: '', destination: user.department || '',
+                          comments: '', idempotencyKey: transactionKey()
+                        });
+                        setRequestError('');
+                      }} className={primaryButtonClass()}>
+                      <PackagePlus size={13} />Request from Stock
+                    </button>
+                  </div>
                 </td>
               </tr>)}
             </tbody>
@@ -159,10 +191,11 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
         <div className="space-y-5 p-5">
           <dl className="grid grid-cols-2 gap-4 rounded-xl border border-brand bg-white p-4">
             <KeyValue label="Status"><PortalBadge tone={stockTone(detail.item.stockStatus)}>{detail.item.stockStatus}</PortalBadge></KeyValue>
-            <KeyValue label="On hand">{detail.item.quantity} {detail.item.unit}</KeyValue>
+            <KeyValue label="Available quantity">{Math.max(0, Number(detail.item.quantity || 0) - Number(detail.item.reservedQuantity || 0))} {detail.item.unit}</KeyValue>
             <KeyValue label="Reorder level">{detail.item.reorderLevel}</KeyValue>
             <KeyValue label="Issued to date">{detail.item.issuedQuantity ?? 0}</KeyValue>
             <KeyValue label="Department">{detail.item.department || 'Shared / all departments'}</KeyValue>
+            <KeyValue label="Sub-Stock">{detail.item.subStockName || '—'}</KeyValue>
             <KeyValue label="Updated">{dateLabel(detail.item.updatedAt)}</KeyValue>
           </dl>
           <div>
@@ -188,5 +221,54 @@ export default function SupervisorStock({ portalApi, initial = null, user = {} }
         </div>
       </aside>
     </div>}
+
+    {request && <Modal title={`Request from Stock · ${request.itemName}`} size="md" onClose={() => setRequest(null)}>
+      <form className="space-y-3 text-xs text-black" onSubmit={async (event) => {
+        event.preventDefault();
+        setRequestBusy(true);
+        setRequestError('');
+        try {
+          const result = await portalApi.createStockRequest({
+            itemId: request.itemId,
+            quantity: Number(request.quantity),
+            purpose: request.purpose,
+            destination: request.destination,
+            comments: request.comments,
+            idempotencyKey: request.idempotencyKey
+          });
+          setRequest(null);
+          portalApi.navigate?.('My Stock Requests', { request: result.id });
+        } catch (exception) {
+          setRequestError(exception.message || 'The stock request could not be sent.');
+        } finally {
+          setRequestBusy(false);
+        }
+      }}>
+        <p><strong>{request.sku}</strong> · {request.itemName} · {request.unit}</p>
+        <p className="rounded-lg border border-brand bg-white p-3">Available quantity now: <strong>{request.availableQuantity} {request.unit}</strong></p>
+        <label className="block font-bold">Requested quantity
+          <input type="number" min="1" max={request.availableQuantity} required value={request.quantity}
+            onChange={(event) => setRequest({ ...request, quantity: event.target.value })} className="field mt-1" />
+        </label>
+        <label className="block font-bold">Purpose / reason
+          <textarea required rows="3" maxLength={2000} value={request.purpose}
+            onChange={(event) => setRequest({ ...request, purpose: event.target.value })} className="field mt-1 h-auto py-2" />
+        </label>
+        <label className="block font-bold">Intended destination / department location
+          <input required maxLength={255} value={request.destination}
+            onChange={(event) => setRequest({ ...request, destination: event.target.value })} className="field mt-1" />
+        </label>
+        <label className="block font-bold">Additional remarks
+          <textarea rows="2" maxLength={2000} value={request.comments}
+            onChange={(event) => setRequest({ ...request, comments: event.target.value })} className="field mt-1 h-auto py-2" />
+        </label>
+        <ErrorState message={requestError} />
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setRequest(null)} className={secondaryButtonClass()}>Cancel</button>
+          <button type="submit" disabled={requestBusy || !Number(request.availableQuantity)}
+            className={primaryButtonClass()}>{requestBusy ? 'Sending…' : 'Send to Stock Keeper'}</button>
+        </div>
+      </form>
+    </Modal>}
   </>;
 }

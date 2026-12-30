@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { abilityForPermissions, hasPermission, loadAuthorization } from '../src/lib/authorization.js';
-import { hasApiPermission, permissionsForApiRequest } from '../src/lib/route-permissions.js';
+import { enforceApiPermission, hasApiPermission, permissionsForApiRequest } from '../src/lib/route-permissions.js';
 import { rolePermissions } from '../src/seeds/role_permissions.js';
+import { permissions } from '../src/seeds/permissions.js';
+import { hasInternalConferencingPermission } from '../src/lib/conference-access.js';
 
 test('authorization unions permissions across all assigned roles', async () => {
   const roleRows = [
@@ -128,6 +130,178 @@ test('API permission checks enforce feature and data-scope boundaries', () => {
   assert.equal(hasApiPermission([
     { action: 'review', subject: 'Requisition', ownUserOnly: false }
   ], supervisorGrnSignRules), false);
+});
+
+test('central Stock Management requires an explicit grant without blocking scoped stock workflows', () => {
+  const stockManagementRules = permissionsForApiRequest('GET', '/stock-management/overview');
+  const stockTransactionRules = permissionsForApiRequest('POST', '/stock-management/sub-stocks/12/stock-out');
+  const supervisorStockRules = permissionsForApiRequest('GET', '/portal/supervisor/stock');
+  const stockKeeperReadRules = permissionsForApiRequest('GET', '/portal/stockkeeper/items');
+  const stockKeeperWriteRules = permissionsForApiRequest('POST', '/portal/stockkeeper/items');
+  const manager = [{ action: 'manage', subject: 'Stock Management', ownUserOnly: false }];
+  const inventoryReader = [{ action: 'read', subject: 'Inventory', ownUserOnly: false }];
+  const inventoryManager = [{ action: 'manage', subject: 'Inventory', ownUserOnly: false }];
+
+  assert.equal(hasApiPermission([], stockManagementRules), false);
+  assert.equal(hasApiPermission([], stockTransactionRules), false);
+  assert.equal(hasApiPermission(inventoryReader, stockManagementRules), true);
+  assert.equal(hasApiPermission(inventoryReader, stockTransactionRules), false);
+  assert.equal(hasApiPermission(manager, stockManagementRules), true);
+  assert.equal(hasApiPermission(manager, stockTransactionRules), true);
+  assert.equal(hasApiPermission(inventoryReader, supervisorStockRules), true);
+  assert.equal(hasApiPermission(inventoryReader, stockKeeperReadRules), true);
+  assert.equal(hasApiPermission(inventoryReader, stockKeeperWriteRules), false);
+  assert.equal(hasApiPermission(inventoryManager, stockKeeperWriteRules), true);
+  assert.equal(Object.values(rolePermissions).flat().includes('manage_stock_management'), false);
+
+  const request = (permissions) => ({
+    method: 'GET', path: '/stock-management/overview',
+    user: { permissions }
+  });
+  const errors = [];
+  enforceApiPermission(request([]), {}, (error) => errors.push(error));
+  assert.equal(errors.at(-1)?.status, 403);
+
+  const authorized = request(manager);
+  let continued = false;
+  enforceApiPermission(authorized, {}, (error) => {
+    assert.equal(error, undefined);
+    continued = true;
+  });
+  assert.equal(continued, true);
+  assert.equal(authorized.permissionAuthorized, true);
+
+  const scopedStockkeeper = {
+    method: 'GET', path: '/portal/stockkeeper/items',
+    user: { permissions: inventoryReader }
+  };
+  let stockkeeperContinued = false;
+  enforceApiPermission(scopedStockkeeper, {}, (error) => {
+    assert.equal(error, undefined);
+    stockkeeperContinued = true;
+  });
+  assert.equal(stockkeeperContinued, true);
+
+  const unrelated = { method: 'GET', path: '/dashboard', user: { permissions: [] } };
+  assert.doesNotThrow(() => enforceApiPermission(unrelated, {}, () => {}));
+});
+
+test('Procurement inventory reads are allowed while Stock Management mutations remain forbidden', () => {
+  const inventoryReader = [{ action: 'read', subject: 'Inventory', ownUserOnly: false }];
+  const manager = [{ action: 'manage', subject: 'Stock Management', ownUserOnly: false }];
+  const readRoutes = [
+    '/stock-management/overview',
+    '/stock-management/sub-stocks/12/items',
+    '/stock-management/sub-stocks/12/movements'
+  ];
+  for (const path of readRoutes) {
+    assert.equal(hasApiPermission(inventoryReader, permissionsForApiRequest('GET', path)), true, path);
+    assert.equal(hasApiPermission(inventoryReader, permissionsForApiRequest('POST', path)), false, path);
+  }
+  for (const path of [
+    '/stock-management/options',
+    '/stock-management/sub-stocks/12/issue-requests',
+    '/stock-management/sub-stocks',
+    '/stock-management/sub-stocks/12/stock-in',
+    '/stock-management/sub-stocks/12/stock-out',
+    '/stock-management/transfers'
+  ]) {
+    assert.equal(hasApiPermission(inventoryReader, permissionsForApiRequest('GET', path)), false, path);
+    assert.equal(hasApiPermission(inventoryReader, permissionsForApiRequest('POST', path)), false, path);
+    assert.equal(hasApiPermission(manager, permissionsForApiRequest('GET', path)), true, path);
+  }
+  assert.equal(hasApiPermission(manager, permissionsForApiRequest('POST', '/stock-management/sub-stocks/12/stock-in')), true);
+});
+
+test('Procurement-only accounts receive 403 for direct inventory mutation API requests', () => {
+  for (const [method, path] of [
+    ['POST', '/inventory/items'],
+    ['PATCH', '/inventory/items/12'],
+    ['POST', '/stock-management/sub-stocks/12/stock-in'],
+    ['POST', '/stock-management/sub-stocks/12/stock-out'],
+    ['POST', '/portal/stockkeeper/transactions/stock-in']
+  ]) {
+    let responseError;
+    enforceApiPermission({
+      method, path,
+      user: {
+        role: 'procurement', roles: ['procurement'],
+        permissions: [
+          { action: 'manage', subject: 'Inventory', ownUserOnly: false },
+          { action: 'manage', subject: 'Stock Management', ownUserOnly: false }
+        ]
+      }
+    }, {}, (error) => { responseError = error; });
+    assert.equal(responseError?.status, 403, `${method} ${path}`);
+  }
+});
+
+test('GRN submission and Stock Keeper receipt decisions require backend inventory permissions', () => {
+  const submitRules = permissionsForApiRequest('POST', '/goods-receipts/42/send-to-stockkeeper');
+  const pendingRules = permissionsForApiRequest('GET', '/portal/stockkeeper/pending-grns');
+  const decisionRules = permissionsForApiRequest('POST', '/portal/stockkeeper/pending-grns/42/decision');
+  const inventoryReader = [{ action: 'read', subject: 'Inventory', ownUserOnly: false }];
+  const inventoryManager = [{ action: 'manage', subject: 'Inventory', ownUserOnly: false }];
+  const receiptManager = [{ action: 'manage', subject: 'GoodsReceipt', ownUserOnly: false }];
+
+  assert.equal(hasApiPermission([], submitRules), false);
+  assert.equal(hasApiPermission(receiptManager, submitRules), true);
+  assert.equal(hasApiPermission(inventoryManager, submitRules), false);
+  assert.equal(hasApiPermission(inventoryReader, pendingRules), true);
+  assert.equal(hasApiPermission(inventoryReader, decisionRules), false);
+  assert.equal(hasApiPermission(inventoryManager, decisionRules), true);
+});
+
+test('conferencing permission is independently required and is not granted by default roles', () => {
+  const featurePermission = permissions.find(([slug]) => slug === 'access_internal_conferencing');
+  assert.deepEqual(featurePermission?.slice(1, 4), [
+    'read', 'Internal Video & Audio Conferencing', false
+  ]);
+  for (const rolePermissionSlugs of Object.values(rolePermissions)) {
+    assert.equal(rolePermissionSlugs.includes('access_internal_conferencing'), false);
+  }
+
+  const request = (grantedPermissions) => ({
+    method: 'GET',
+    path: '/meetings/42',
+    user: { permissions: grantedPermissions }
+  });
+  const meetingPermission = { action: 'read', subject: 'Meeting', ownUserOnly: false };
+  const conferencingPermission = {
+    action: 'read', subject: 'Internal Video & Audio Conferencing', ownUserOnly: false
+  };
+  const errors = [];
+  enforceApiPermission(request([meetingPermission]), {}, (error) => errors.push(error));
+  assert.equal(errors.at(-1)?.status, 403);
+
+  enforceApiPermission(request([conferencingPermission]), {}, (error) => errors.push(error));
+  assert.equal(errors.at(-1)?.status, 403, 'the existing Meeting permission remains required');
+
+  const authorized = request([meetingPermission, conferencingPermission]);
+  let continued = false;
+  enforceApiPermission(authorized, {}, (error) => {
+    assert.equal(error, undefined);
+    continued = true;
+  });
+  assert.equal(continued, true);
+  assert.equal(authorized.permissionAuthorized, true);
+});
+
+test('live conferencing permission resolves role and direct grants from the database', async () => {
+  for (const granted of [false, true]) {
+    const database = {
+      execute: async (query, parameters) => {
+        assert.match(query, /FROM user_permissions/);
+        assert.match(query, /FROM role_permissions/);
+        assert.deepEqual(parameters, [
+          'access_internal_conferencing', 'Internal Video & Audio Conferencing',
+          18, 18, 18, 18
+        ]);
+        return [granted ? [{ 1: 1 }] : []];
+      }
+    };
+    assert.equal(await hasInternalConferencingPermission(database, 18), granted);
+  }
 });
 
 test('user-management APIs require an all-scope Manage Users grant', () => {

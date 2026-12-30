@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import pool from '../config/db.js';
-import { allowRoles, apiError } from '../middleware/auth.js';
+import { apiError } from '../middleware/auth.js';
 import { writeAudit } from '../lib/events.js';
 import { canDeleteMeeting, isMeetingAdministrator } from '../lib/meeting-permissions.js';
 import { terminateMeetingRoom } from '../lib/meeting-signaling.js';
@@ -15,6 +15,17 @@ import {
 const router = Router();
 const MEETING_ROLES = ['admin', 'procurement', 'committee', 'approver', 'finance', 'supervisor', 'storekeeper', 'petty_cash'];
 const MEETING_ORGANIZER_ROLES = ['admin', 'procurement'];
+
+function allowMeetingRoles(...roles) {
+  return (req, res, next) => {
+    const assignedRoles = Array.isArray(req.user?.roles) && req.user.roles.length
+      ? req.user.roles : [req.user?.role];
+    if (!roles.some((role) => assignedRoles.includes(role))) {
+      return next(apiError(403, 'You do not have permission to perform this action.', 'FORBIDDEN'));
+    }
+    return next();
+  };
+}
 
 function normalizeDate(value) {
   const text = String(value || '').trim();
@@ -138,7 +149,7 @@ async function meetingDetail(id, user) {
   return { meeting, participants, chat };
 }
 
-router.get('/users', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.get('/users', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   try {
     const search = String(req.query.search || '').trim().slice(0, 120);
     const term = `%${search}%`;
@@ -167,7 +178,7 @@ router.get('/users', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, ne
   } catch (error) { return next(error); }
 });
 
-router.get('/config', allowRoles(...MEETING_ROLES), async (_req, res) => {
+router.get('/config', allowMeetingRoles(...MEETING_ROLES), async (_req, res) => {
   return res.json({
     stunUrls: String(process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map((value) => value.trim()).filter(Boolean),
     turnUrls: String(process.env.TURN_URLS || '').split(',').map((value) => value.trim()).filter(Boolean),
@@ -176,7 +187,7 @@ router.get('/config', allowRoles(...MEETING_ROLES), async (_req, res) => {
   });
 });
 
-router.get('/', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.get('/', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try {
     const adminAccess = isMeetingAdministrator(req.user);
     const [meetings] = await pool.execute(
@@ -206,7 +217,7 @@ router.get('/', allowRoles(...MEETING_ROLES), async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-router.delete('/:id', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.delete('/:id', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   const connection = await pool.getConnection();
   let released = false;
   const notificationUserIds = [];
@@ -281,7 +292,7 @@ router.delete('/:id', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, n
   }
 });
 
-router.post('/', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.post('/', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   const connection = await pool.getConnection();
   let released = false;
   const notificationEvents = [];
@@ -406,12 +417,12 @@ router.post('/', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) 
   } finally { if (!released) connection.release(); }
 });
 
-router.get('/:id', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.get('/:id', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try { return res.json(await meetingDetail(req.params.id, req.user)); }
   catch (error) { return next(error); }
 });
 
-router.put('/:id', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.put('/:id', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   const connection = await pool.getConnection();
   let released = false;
   const notificationEvents = [];
@@ -532,7 +543,7 @@ router.put('/:id', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next
   } finally { if (!released) connection.release(); }
 });
 
-router.get('/:id/invitation', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.get('/:id/invitation', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     const reference = String(req.query.invite || '');
@@ -559,7 +570,7 @@ router.get('/:id/invitation', allowRoles(...MEETING_ROLES), async (req, res, nex
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/respond', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.post('/:id/respond', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     if (!isMeetingJoinable(meeting)) throw apiError(409, 'This meeting is no longer available.');
@@ -576,7 +587,7 @@ router.post('/:id/respond', allowRoles(...MEETING_ROLES), async (req, res, next)
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/start', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.post('/:id/start', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     if (meeting.organizer_id !== req.user.id) throw apiError(403, 'Only the meeting organizer can start or end this meeting.');
@@ -587,7 +598,7 @@ router.post('/:id/start', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, re
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/end', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.post('/:id/end', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     if (meeting.organizer_id !== req.user.id) throw apiError(403, 'Only the meeting organizer can end this meeting.');
@@ -613,7 +624,7 @@ router.post('/:id/end', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res,
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/cancel', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.post('/:id/cancel', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   const connection = await pool.getConnection();
   let released = false;
   const notificationEvents = [];
@@ -692,7 +703,7 @@ router.post('/:id/cancel', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, r
   } finally { if (!released) connection.release(); }
 });
 
-router.post('/:id/join', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.post('/:id/join', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     if (!isMeetingJoinable(meeting)) throw apiError(409, 'This meeting is no longer available.');
@@ -707,7 +718,7 @@ router.post('/:id/join', allowRoles(...MEETING_ROLES), async (req, res, next) =>
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/leave', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.post('/:id/leave', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try {
     await meetingForUser(req.params.id, req.user);
     await pool.execute(
@@ -718,7 +729,7 @@ router.post('/:id/leave', allowRoles(...MEETING_ROLES), async (req, res, next) =
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/invitations/:participantId', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.post('/:id/invitations/:participantId', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     if (meeting.organizer_id !== req.user.id) throw apiError(403, 'Only the meeting organizer can update invitations.');
@@ -742,7 +753,7 @@ router.post('/:id/invitations/:participantId', allowRoles(...MEETING_ORGANIZER_R
   } catch (error) { return next(error); }
 });
 
-router.post('/:id/invitations/:participantId/resend', allowRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
+router.post('/:id/invitations/:participantId/resend', allowMeetingRoles(...MEETING_ORGANIZER_ROLES), async (req, res, next) => {
   const connection = await pool.getConnection();
   let released = false;
   try {
@@ -840,7 +851,7 @@ router.post('/:id/invitations/:participantId/resend', allowRoles(...MEETING_ORGA
   } finally { if (!released) connection.release(); }
 });
 
-router.post('/:id/chat', allowRoles(...MEETING_ROLES), async (req, res, next) => {
+router.post('/:id/chat', allowMeetingRoles(...MEETING_ROLES), async (req, res, next) => {
   try {
     const meeting = await meetingForUser(req.params.id, req.user);
     if (meeting.myInvitationStatus !== 'accepted') throw apiError(403, 'Accept the meeting invitation before using meeting chat.');
