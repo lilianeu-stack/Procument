@@ -46,6 +46,7 @@ export default function SendToFinancePage({
   const [preview, setPreview] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
+  const [previewHtml, setPreviewHtml] = useState('');
   const previewUrlRef = useRef(null);
 
   async function loadPackage() {
@@ -73,6 +74,7 @@ export default function SendToFinancePage({
     setPreview({ title, url, downloadName });
     setPreviewLoading(true);
     setPreviewError('');
+    setPreviewHtml('');
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -81,7 +83,19 @@ export default function SendToFinancePage({
       const blob = await apiBlob(url);
       const objectUrl = URL.createObjectURL(blob);
       previewUrlRef.current = objectUrl;
+      let html = '';
+      const mime = String(blob.type || '').toLowerCase();
+      const name = String(downloadName || title || '').toLowerCase();
+      if (mime.includes('word') || name.endsWith('.doc') || name.endsWith('.docx')) {
+        if (name.endsWith('.doc')) {
+          throw new Error('Legacy .doc files cannot be previewed here. Download the file to open it in Microsoft Word.');
+        }
+        const mammoth = await import('mammoth/mammoth.browser');
+        const result = await mammoth.convertToHtml({ arrayBuffer: await blob.arrayBuffer() });
+        html = result.value || '';
+      }
       setPreview({ title, url, downloadName, objectUrl, blob });
+      setPreviewHtml(html);
     } catch (exception) {
       setPreviewError(exception.message || 'Could not load this document.');
     } finally {
@@ -93,6 +107,7 @@ export default function SendToFinancePage({
     if (!file) return;
     setPreviewError('');
     setPreviewLoading(false);
+    setPreviewHtml('');
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     const objectUrl = URL.createObjectURL(file);
     previewUrlRef.current = objectUrl;
@@ -103,6 +118,16 @@ export default function SendToFinancePage({
       downloadName: file.name,
       blob: file
     });
+    if (String(file.name || '').toLowerCase().endsWith('.docx')) {
+      setPreviewLoading(true);
+      import('mammoth/mammoth.browser')
+        .then(async (mammoth) => {
+          const result = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
+          setPreviewHtml(result.value || '');
+        })
+        .catch((exception) => setPreviewError(exception.message || 'Could not preview this Word document.'))
+        .finally(() => setPreviewLoading(false));
+    }
   }
 
   function downloadPreview() {
@@ -417,7 +442,11 @@ export default function SendToFinancePage({
         <div className="flex-1 bg-slate-100">
           {previewLoading && <p className="p-6 text-xs font-semibold">Loading document...</p>}
           {previewError && <div className="p-6"><ErrorMessage>{previewError}</ErrorMessage></div>}
-          {preview.objectUrl && <iframe
+          {previewHtml && <article className="h-full overflow-auto bg-white p-6 sm:p-10">
+            <div className="mx-auto max-w-4xl break-words [&_table]:border-collapse [&_td]:border [&_td]:border-slate-300 [&_td]:p-2 [&_th]:border [&_th]:border-slate-300 [&_th]:p-2"
+              dangerouslySetInnerHTML={{ __html: previewHtml }} />
+          </article>}
+          {!previewHtml && preview.objectUrl && <iframe
             title={preview.title}
             src={preview.objectUrl}
             className="h-full w-full border-0"

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { CheckCircle2, FileText, RefreshCw, X, XCircle } from 'lucide-react';
 import StatusBadge from '../ui/StatusBadge.jsx';
 import SignatureUpload from '../ui/SignatureUpload.jsx';
 import Breadcrumbs from '../ui/Breadcrumbs.jsx';
 import PurchaseOrderDocument from '../documents/PurchaseOrderDocument.jsx';
 import ViewButton from '../ui/ViewButton.jsx';
-import { dateLabel, dateTimeLabel } from '../../utils/format.js';
+import { currency, dateLabel, dateTimeLabel } from '../../utils/format.js';
 import { useSavedSignature } from '../../utils/savedSignature.js';
 import { EmptyState, ErrorState, KeyValue, LoadingState, TableScroll, primaryButtonClass, secondaryButtonClass } from './PortalUi.jsx';
 
@@ -27,6 +27,7 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
   const [pending, setPending] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [documentsOpen, setDocumentsOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -46,7 +47,7 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
   }, [initial, load]);
 
   const openApproval = useCallback(async (id) => {
-    setDetailLoading(true); setError(''); setNotice(''); setReason(''); setPending('');
+    setDetailLoading(true); setError(''); setNotice(''); setReason(''); setPending(''); setDocumentsOpen(false);
     try {
       const response = await portalApi.getMyPoApproval(id);
       setDetail(response.approval);
@@ -111,7 +112,13 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
             </dl>
           </section>
           <section>
-            <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Official purchase order</h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wide">Official purchase order</h3>
+              {detail.sourceDocuments && <button type="button" onClick={() => setDocumentsOpen(true)}
+                className={secondaryButtonClass()}>
+                <FileText size={14} />View RFQ, supplier responses & request
+              </button>}
+            </div>
             <div className="overflow-x-auto rounded-lg border border-brand bg-white p-3 sm:p-5">
               <PurchaseOrderDocument order={order} />
             </div>
@@ -148,6 +155,91 @@ export default function PurchaseOrderApprovalsPage({ portalApi, initial, query =
           </section>}
         </div>
       </section>
+      {documentsOpen && detail.sourceDocuments && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-3 sm:p-6" role="dialog" aria-modal="true"
+        aria-label="RFQ and request documents">
+        <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-brand bg-white">
+          <div className="flex items-center justify-between border-b border-brand px-5 py-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-black">Supporting documents</p>
+              <h2 className="text-lg font-extrabold">RFQ, supplier responses & request form</h2>
+            </div>
+            <button type="button" onClick={() => setDocumentsOpen(false)} aria-label="Close documents"
+              className="rounded-lg p-2 hover:bg-brand/10"><X size={18} /></button>
+          </div>
+          <div className="overflow-y-auto p-4 sm:p-6">
+            <section className="rounded-xl border border-brand p-4">
+              <h3 className="text-sm font-extrabold">Request form · {detail.sourceDocuments.rfq.requisitionReference}</h3>
+              <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <KeyValue label="Request title">{detail.sourceDocuments.rfq.title}</KeyValue>
+                <KeyValue label="Requester">{detail.sourceDocuments.rfq.requester}</KeyValue>
+                <KeyValue label="Department">{detail.sourceDocuments.rfq.department}</KeyValue>
+                <KeyValue label="Location">{detail.sourceDocuments.rfq.location}</KeyValue>
+                <KeyValue label="Destination">{detail.sourceDocuments.rfq.requestedDestination}</KeyValue>
+                <KeyValue label="Request type">{detail.sourceDocuments.rfq.requestType}</KeyValue>
+                <KeyValue label="Priority">{detail.sourceDocuments.rfq.priority}</KeyValue>
+                <KeyValue label="Required by">{dateTimeLabel(detail.sourceDocuments.rfq.requiredBy)}</KeyValue>
+                <KeyValue label="Submitted">{dateTimeLabel(detail.sourceDocuments.rfq.requisitionSubmittedAt)}</KeyValue>
+              </dl>
+              {detail.sourceDocuments.rfq.justification && <p className="mt-3 whitespace-pre-wrap text-xs leading-5 text-black"><strong>Justification:</strong> {detail.sourceDocuments.rfq.justification}</p>}
+              <h4 className="mt-4 text-xs font-extrabold">Items</h4>
+              <TableScroll className="mt-2">
+                <table className="official-table">
+                  <thead><tr>{['Item', 'Description', 'Quantity'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+                  <tbody>{detail.sourceDocuments.requisitionItems.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+                    <td className="font-semibold">{item.itemName}</td><td>{item.description || '—'}</td><td>{item.quantity} {item.unit}</td>
+                  </tr>)}</tbody>
+                </table>
+              </TableScroll>
+            </section>
+            <section className="mt-4 rounded-xl border border-brand p-4">
+              <h3 className="text-sm font-extrabold">RFQ · {detail.sourceDocuments.rfq.reference}</h3>
+              <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <KeyValue label="Status">{detail.sourceDocuments.rfq.status}</KeyValue>
+                <KeyValue label="Issued">{dateTimeLabel(detail.sourceDocuments.rfq.issuedAt)}</KeyValue>
+                <KeyValue label="Response deadline">{dateTimeLabel(detail.sourceDocuments.rfq.dueDate)}</KeyValue>
+                <KeyValue label="Requisition">{detail.sourceDocuments.rfq.requisitionReference}</KeyValue>
+              </dl>
+              {detail.sourceDocuments.rfq.message && <p className="mt-3 whitespace-pre-wrap text-xs leading-5 text-black"><strong>Procurement message:</strong> {detail.sourceDocuments.rfq.message}</p>}
+              {detail.sourceDocuments.rfq.instructions && <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-black"><strong>Instructions:</strong> {detail.sourceDocuments.rfq.instructions}</p>}
+            </section>
+            <section className="mt-4 rounded-xl border border-brand p-4">
+              <h3 className="text-sm font-extrabold">Supplier responses ({detail.sourceDocuments.quotations.length})</h3>
+              <div className="mt-3 space-y-3">{detail.sourceDocuments.quotations.map((quote) => <div key={quote.id} className="rounded-lg border border-brand p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-xs font-extrabold">{quote.supplier}</h4>
+                  <span className="text-[10px] text-black">{quote.selected ? 'Selected supplier' : 'Submitted'} · {dateTimeLabel(quote.submittedAt)}</span></div>
+                <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <KeyValue label="Amount">{currency(quote.amount)}</KeyValue>
+                  <KeyValue label="Delivery days">{quote.deliveryDays}</KeyValue>
+                  <KeyValue label="Delivery date">{dateTimeLabel(quote.deliveryDate)}</KeyValue>
+                  <KeyValue label="Company">{quote.company}</KeyValue>
+                  <KeyValue label="Supplier contact">{quote.supplierContact}</KeyValue>
+                  <KeyValue label="Supplier email">{quote.supplierEmail}</KeyValue>
+                  <KeyValue label="Supplier phone">{quote.supplierPhone}</KeyValue>
+                  <KeyValue label="Notes">{quote.notes}</KeyValue>
+                </dl>
+                {quote.items.length > 0 && <TableScroll className="mt-3"><table className="official-table">
+                  <thead><tr>{['Item', 'Quantity', 'Unit price', 'Line total', 'Supplier comment'].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+                  <tbody>{quote.items.map((item, index) => <tr key={`${item.itemName}-${index}`}>
+                    <td>{item.itemName}</td><td>{item.quantity} {item.unit}</td><td>{currency(item.unitPrice)}</td>
+                    <td className="font-bold">{currency(item.lineTotal)}</td><td className="whitespace-pre-wrap">{item.comment || '—'}</td>
+                  </tr>)}</tbody>
+                </table></TableScroll>}
+              </div>)}</div>
+              {!detail.sourceDocuments.quotations.length && <p className="mt-2 text-xs text-black">No supplier responses were submitted.</p>}
+            </section>
+            <section className="mt-4 rounded-xl border border-brand p-4">
+              <h3 className="text-sm font-extrabold">Committee answers ({detail.sourceDocuments.committeeReviews.length})</h3>
+              {detail.sourceDocuments.committeeReviews.length ? <div className="mt-3 space-y-3">{detail.sourceDocuments.committeeReviews.map((review) => <div key={review.id} className="rounded-lg border border-brand p-3">
+                <h4 className="text-xs font-extrabold">{review.recipientName} · {review.recipientEmail}</h4>
+                <p className="mt-1 text-[10px] text-black">{review.status} · Submitted {dateTimeLabel(review.submittedAt)}</p>
+                {review.decisions.length ? <ul className="mt-2 space-y-2">{review.decisions.map((decision) => <li key={`${review.id}-${decision.supplierId}`} className="rounded-lg bg-brand/5 p-2 text-xs">
+                  <strong>{decision.supplier}: {decision.decision}</strong>{decision.reason ? ` — ${decision.reason}` : ''}
+                </li>)}</ul> : <p className="mt-2 text-xs text-black">No supplier decisions were submitted.</p>}
+              </div>)}</div> : <p className="mt-2 text-xs text-black">No committee answers were recorded.</p>}
+            </section>
+          </div>
+        </div>
+      </div>}
     </div>;
   }
 

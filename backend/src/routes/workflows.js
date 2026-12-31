@@ -400,6 +400,7 @@ export async function expireApprovalIfNeeded(executor, approval) {
 export async function approvalView(executor, approval) {
   const loadedOrder = await loadPurchaseOrder(executor, approval.purchaseOrderId);
   const purchaseOrder = { ...loadedOrder, items: loadedOrder.items.map((item) => ({ ...item })) };
+  const sourceDocuments = await loadPurchaseOrderSourceDocuments(executor, purchaseOrder.rfqId);
   const [users] = await executor.execute(
     'SELECT id, name, email, role, active FROM users WHERE id IN (?, ?)',
     [approval.senderUserId || 0, approval.recipientUserId || 0]
@@ -427,7 +428,103 @@ export async function approvalView(executor, approval) {
       email: approval.recipientEmail,
       role: recipientUser?.role || approval.recipientRole
     },
-    purchaseOrder: { ...purchaseOrder, decidedAt: approval.decidedAt || purchaseOrder.decidedAt || null }
+    purchaseOrder: { ...purchaseOrder, decidedAt: approval.decidedAt || purchaseOrder.decidedAt || null },
+    sourceDocuments
+  };
+}
+
+async function loadPurchaseOrderSourceDocuments(executor, rfqId) {
+  const [[rfq]] = await executor.execute(
+    `SELECT f.id, f.reference, f.status, f.message, f.instructions, f.terms,
+       f.issued_at AS issuedAt, f.due_date AS dueDate,
+       r.id AS requisitionId, r.reference AS requisitionReference,
+       r.title, r.justification, r.location, r.requested_destination AS requestedDestination,
+       r.request_type AS requestType, r.priority, r.required_by AS requiredBy,
+       r.status AS requisitionStatus, r.submitted_at AS requisitionSubmittedAt,
+       d.name AS department, requester.name AS requester
+     FROM rfqs f
+     JOIN requisitions r ON r.id = f.requisition_id
+     LEFT JOIN departments d ON d.id = r.department_id
+     LEFT JOIN users requester ON requester.id = r.requester_id
+     WHERE f.id = ? LIMIT 1`,
+    [rfqId]
+  );
+  if (!rfq) return null;
+  const [items] = await executor.execute(
+    `SELECT item_name AS itemName, description, quantity, unit
+       FROM requisition_items WHERE requisition_id = ? ORDER BY id`,
+    [rfq.requisitionId]
+  );
+  const [quotations] = await executor.execute(
+    `SELECT q.id, q.supplier_id AS supplierId, s.name AS supplier,
+       s.contact_name AS supplierContact, s.email AS supplierEmail, s.phone AS supplierPhone,
+       q.amount, q.delivery_days AS deliveryDays, q.delivery_date AS deliveryDate,
+       q.company, q.quality_score AS qualityScore, q.rating_score AS ratingScore,
+       q.notes, q.submitted_at AS submittedAt,
+       (f.selected_quotation_id = q.id) AS selected
+     FROM quotations q
+     JOIN suppliers s ON s.id = q.supplier_id
+     JOIN rfqs f ON f.id = q.rfq_id
+     WHERE q.rfq_id = ? ORDER BY q.amount, q.delivery_days, q.id`,
+    [rfqId]
+  );
+  const [quotationItems] = await executor.execute(
+    `SELECT qi.quotation_id AS quotationId, qi.item_name AS itemName,
+       qi.description, qi.quantity, qi.unit, qi.unit_price AS unitPrice,
+       qi.line_total AS lineTotal, qi.comment
+     FROM quotation_items qi
+     JOIN quotations q ON q.id = qi.quotation_id
+     WHERE q.rfq_id = ? ORDER BY qi.quotation_id, qi.id`,
+    [rfqId]
+  );
+  const itemsByQuotation = new Map();
+  for (const item of quotationItems) {
+    const key = Number(item.quotationId);
+    if (!itemsByQuotation.has(key)) itemsByQuotation.set(key, []);
+    itemsByQuotation.get(key).push({
+      ...item,
+      quantity: Number(item.quantity) || 0,
+      unitPrice: Number(item.unitPrice) || 0,
+      lineTotal: Number(item.lineTotal) || 0
+    });
+  }
+  const [committeeReviews] = await executor.execute(
+    `SELECT r.id, r.recipient_name AS recipientName, r.recipient_email AS recipientEmail,
+       r.status, r.sent_at AS sentAt, r.opened_at AS openedAt, r.submitted_at AS submittedAt,
+       r.recommended_supplier_id AS recommendedSupplierId, r.reason
+     FROM rfq_committee_reviews r
+     WHERE r.rfq_id = ? ORDER BY r.id`,
+    [rfqId]
+  );
+  const reviewIds = committeeReviews.map((review) => review.id);
+  const placeholders = reviewIds.map(() => '?').join(',');
+  const [committeeDecisions] = reviewIds.length ? await executor.execute(
+    `SELECT d.review_id AS reviewId, d.supplier_id AS supplierId, s.name AS supplier,
+       d.decision, d.reason, d.responder_name AS responderName, d.decided_at AS decidedAt
+     FROM rfq_committee_decisions d
+     JOIN suppliers s ON s.id = d.supplier_id
+     WHERE d.review_id IN (${placeholders}) ORDER BY d.review_id, d.id`,
+    reviewIds
+  ) : [[], []];
+  const decisionsByReview = new Map();
+  for (const decision of committeeDecisions) {
+    if (!decisionsByReview.has(decision.reviewId)) decisionsByReview.set(decision.reviewId, []);
+    decisionsByReview.get(decision.reviewId).push(decision);
+  }
+  return {
+    rfq,
+    requisitionItems: items,
+    quotations: quotations.map((quotation) => ({
+      ...quotation,
+      amount: Number(quotation.amount) || 0,
+      qualityScore: Number(quotation.qualityScore) || 0,
+      ratingScore: Number(quotation.ratingScore) || 0,
+      items: itemsByQuotation.get(Number(quotation.id)) || []
+    })),
+    committeeReviews: committeeReviews.map((review) => ({
+      ...review,
+      decisions: decisionsByReview.get(review.id) || []
+    }))
   };
 }
 

@@ -106,9 +106,8 @@ const ROLE_NAVIGATION = {
   petty_cash: [
     { section: 'PETTY CASH WORKSPACE', links: links(
       [PETTY_CASH_PAGES[0], LayoutDashboard],
-      [STOCK_MANAGEMENT_PAGE, Boxes],
-      [PETTY_CASH_PAGES[1], Wallet, 'Requests from Finance'],
-      [PETTY_CASH_PAGES[2], Siren],
+      [PETTY_CASH_PAGES[2], Wallet, 'Request form from Finance'],
+      [PETTY_CASH_PAGES[3], Siren, 'Emergency Requests'],
       [INTERNAL_MEETINGS_PAGE, Video],
       ['Notifications', Bell],
       [PROFILE_PAGE, UserRound]
@@ -227,6 +226,7 @@ export function roleNavigationGroupsForUser(user) {
 
   for (const role of ROLE_NAVIGATION_ORDER) {
     if (!assignedRoles.has(role)) continue;
+    if (role === 'supervisor') continue;
     const portal = portalForRole(role);
     const roleGroups = role === 'auditor' ? ROLE_NAVIGATION.admin : ROLE_NAVIGATION[role] || [];
     for (const group of roleGroups) {
@@ -271,6 +271,7 @@ export function roleNavigationGroupsForUser(user) {
   // anything already in the built-in role navigation.
   const shownPages = new Set(groups.flatMap((group) => group.links.map((link) => link.name)));
   for (const portal of permissionDerivedPortalsForUser(user)) {
+    if (assignedRoles.has('petty_cash') && portal === PORTALS.SUPERVISOR) continue;
     const section = PERMISSION_PORTAL_SECTIONS[portal] || 'WORKSPACE';
     const visibleLinks = (PORTAL_DISTINCTIVE_PAGES[portal] || [])
       .filter((name) => !NAVIGATION_HIDDEN_PAGES.has(name)

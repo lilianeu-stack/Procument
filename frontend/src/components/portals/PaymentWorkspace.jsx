@@ -196,10 +196,11 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
   const [momoIdentificationType, setMomoIdentificationType] = useState('');
   const [momoIdentificationValue, setMomoIdentificationValue] = useState('');
   const [handoverDetails, setHandoverDetails] = useState('');
-  const [recipientEmail, setRecipientEmail] = useState('');
-  const [confirmationMessage, setConfirmationMessage] = useState('');
+  const [tin, setTin] = useState('');
+  const [qbNames, setQbNames] = useState('');
+  const [vendorName, setVendorName] = useState('');
+  const [memoDescription, setMemoDescription] = useState('');
   const [confirmationLink, setConfirmationLink] = useState('');
-  const [remarks, setRemarks] = useState('');
   const [proof, setProof] = useState(null);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -413,8 +414,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       setMomoIdentificationType('');
       setMomoIdentificationValue('');
       setHandoverDetails('');
-      setRecipientEmail(response.instruction.requesterEmail || '');
-      setConfirmationMessage('');
       if (!options.preserveConfirmation) setConfirmationLink('');
     } catch (exception) { setError(exception.message || 'Payment instruction could not be opened.'); }
     finally { setLoadingDetail(false); }
@@ -1164,7 +1163,7 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
       ]} />
     </section>
     {['finance', 'hod-payment', 'petty'].includes(detailKind) && <section>
-      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Approval and routing details</h3>
+      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wide">Petty Cash details approval</h3>
       <FormGrid values={[
         { label: 'HOD decision', value: detail.hodDecision },
         { label: 'HOD decision date', value: dateLabel(detail.hodDecisionAt) },
@@ -1172,7 +1171,10 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         { label: 'HOD comments', value: detail.hodComments || detail.hodRejectionReason },
         { label: 'Finance decision', value: detail.financeDecision === 'Approved' ? 'Accepted' : detail.financeDecision },
         { label: 'Finance reviewer', value: detail.financeName },
-        { label: 'Finance comments', value: detail.financeReason || detail.financeNotes },
+        { label: 'Memo (Descriptions)', value: detail.memoDescription || detail.payments?.[0]?.memoDescription || detail.financeReason || detail.financeNotes },
+        { label: 'TIN', value: detail.tin || detail.payments?.[0]?.tin },
+        { label: 'Vendor Name', value: detail.vendorName || detail.payments?.[0]?.vendorName },
+        { label: 'QB Names', value: detail.qbNames || detail.payments?.[0]?.qbNames },
         { label: 'Forwarded to Petty Cash by', value: detail.forwardedByName },
         { label: 'Payment method', value: detail.paymentMethod },
         { label: 'Bank name', value: detail.bankName },
@@ -1337,7 +1339,6 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
     </section>}
 
     {detailKind === 'petty' && <section className="space-y-3 rounded-xl border border-brand bg-white p-4">
-      <h3 className="text-sm font-extrabold">Petty Cash action</h3>
       {detail.instructionStatus === 'Pending' && <label className="block text-xs font-bold">Comment to Finance (required for every action)
         <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} maxLength={3000} className="field mt-1 w-full bg-white" placeholder="Explain your decision. Finance receives this comment as a notification." />
       </label>}
@@ -1364,22 +1365,21 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
           const proofData = proof ? await filePayload(proof) : null;
           // The request is recorded as pending until the recipient confirms it.
           const result = await portalApi.recordPettyCashPayment(detail.id, {
-            amount: openAmount ? Number(amount).toFixed(2) : remaining.toFixed(2), paymentDate, paymentMethod: pettyMethod, paymentReference, recipientName: recipient, remarks,
+            amount: openAmount ? Number(amount).toFixed(2) : remaining.toFixed(2), paymentDate, paymentMethod: pettyMethod, paymentReference, recipientName: recipient,
             momoIdentificationType: pettyMethod === 'MoMo' ? momoIdentificationType : null,
             momoIdentificationValue: pettyMethod === 'MoMo' ? momoIdentificationValue : null,
             handoverDetails: pettyMethod === 'In hand' ? handoverDetails : null,
-            recipientEmail, confirmationMessage,
+            tin: tin.trim(), qbNames: qbNames.trim(), vendorName: vendorName.trim(),
+            memoDescription: memoDescription.trim(),
             proof: proofData, idempotencyKey: submissionKey.current
           });
-          const link = result?.confirmation?.link || '';
-          setConfirmationLink(link);
-          setNotice(link
-            ? 'Payment recorded as pending. The confirmation form was sent to the recipient.'
-            : result?.confirmation?.recipientEmail
-              ? 'Payment recorded as pending. The recipient will confirm it from the secure form.'
-              : 'Payment recorded as pending. Share the confirmation link with the recipient.');
+          setConfirmationLink('');
+          setNotice(result?.payment?.status === 'Payment Completed'
+            ? 'Payment completed and recorded.'
+            : 'Payment recorded.');
           submissionKey.current = idempotencyKey();
-          setProof(null); setPaymentReference(''); setRemarks('');
+          setProof(null); setPaymentReference('');
+          setTin(''); setQbNames(''); setVendorName(''); setMemoDescription('');
         });
       }}>
         <h4 className="text-xs font-extrabold uppercase tracking-wide">Record actual disbursement</h4>
@@ -1436,18 +1436,23 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
               : <input readOnly type="number" value={amountInput(remaining)} className="field mt-1 w-full bg-white" aria-label="Amount paid (full authorized amount)" />}
           </label>
         </div>
-        <label className="block text-xs font-bold">Remarks
-          <textarea value={remarks} onChange={(event) => setRemarks(event.target.value)} rows={2} className="field mt-1 w-full bg-white" maxLength={3000} />
-        </label>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-xs font-bold">Recipient email for confirmation (optional)
-            <input type="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)}
-              className="field mt-1 w-full bg-white" placeholder="Defaults to the requester's email" />
-          </label>
-          <label className="text-xs font-bold">Message included in the confirmation form (optional)
-            <input type="text" maxLength={1000} value={confirmationMessage}
-              onChange={(event) => setConfirmationMessage(event.target.value)}
+          <label className="text-xs font-bold">TIN
+            <input type="text" maxLength={80} value={tin} onChange={(event) => setTin(event.target.value)}
               className="field mt-1 w-full bg-white" />
+          </label>
+          <label className="text-xs font-bold">QB Names
+            <input type="text" maxLength={190} value={qbNames} onChange={(event) => setQbNames(event.target.value)}
+              className="field mt-1 w-full bg-white" />
+          </label>
+          <label className="text-xs font-bold">Vendor Name
+            <input type="text" maxLength={190} value={vendorName} onChange={(event) => setVendorName(event.target.value)}
+              className="field mt-1 w-full bg-white" />
+          </label>
+          <label className="text-xs font-bold">Memo (Description)
+            <textarea rows={2} maxLength={3000} value={memoDescription}
+              onChange={(event) => setMemoDescription(event.target.value)}
+              className="field mt-1 h-auto w-full bg-white py-2" />
           </label>
         </div>
         <label className="block text-xs font-bold">Proof of payment (optional, maximum 5 MB)
@@ -1455,8 +1460,8 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         </label>
         <button disabled={busy || (openAmount && !validAmount)} type="submit" className={primaryButtonClass()}>Confirm actual payment</button>
         <p className="text-[11px] text-black">{openAmount
-          ? 'Confirming records the amount you paid as pending, sends the recipient a confirmation form, and notifies Finance. Attach proof if you have it.'
-          : 'Confirming records the full authorized amount as pending, sends the recipient a confirmation form, and notifies Finance. Attach proof if you have it.'}</p>
+          ? 'Confirming records the amount you paid and marks the request completed. Attach proof if you have it.'
+          : 'Confirming records the full authorized amount and marks the request completed. Attach proof if you have it.'}</p>
       </form>}
       {confirmationLink && <div className="rounded-lg border border-brand bg-white p-3">
         <div className="text-xs font-bold">Recipient confirmation form link (copy and share if the email was not delivered)</div>
@@ -1470,47 +1475,39 @@ export default function PaymentWorkspace({ portal, page, summary, extras = {}, p
         </div>
       </div>}
       {detail.instructionStatus === 'Awaiting Payment Confirmation' && <p role="status" className="text-xs font-semibold text-black">
-        Payment recorded as pending. Waiting for the recipient to approve or dispute it from the secure form.
+        Payment recorded and completed.
       </p>}
       {detail.instructionStatus === 'Payment Disputed' && <p role="status" className="text-xs font-semibold text-black">
         The recipient disputed this payment. The decision and comment are recorded in the payment history.
       </p>}
       {detail.instructionStatus === 'Completed' && <p role="status" className="text-xs font-semibold text-black">
-        Payment confirmed by the recipient. This request is closed and Finance has been notified.
+        Payment completed. This request is closed and Finance has been notified.
       </p>}
       {detail.instructionStatus === 'Rejected' && <p role="status" className="text-xs font-semibold text-black">
         This request was rejected and returned to Finance.
       </p>}
     </section>}
 
-    {detailKind === 'petty' && (detail.confirmations || []).length > 0 && <section>
-      <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Recipient confirmations</h3>
-      <TableScroll minWidth={700}><table className="w-full text-left text-xs">
-        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Recipient', 'Status', 'Payment method details', 'Sent', 'Decision comment'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
-        <tbody className="divide-y divide-subtle">{detail.confirmations.map((item) => <tr key={item.id}>
-          <td className="px-3 py-2">{item.recipientName}<div className="text-[10px]">{item.recipientEmail}</div></td>
-          <td className="px-3 py-2"><StatusBadge value={item.status} /></td>
-          <td className="px-3 py-2 break-all">{item.paymentMethod === 'MoMo'
-            ? `${item.momoIdentificationType === 'PHONE_NUMBER' ? 'Phone number' : 'MoMo code'}: ${item.momoIdentificationValue}`
-            : item.paymentMethod === 'In hand' ? `In hand${item.handoverDetails ? ` — ${item.handoverDetails}` : ''}` : item.paymentMethod}</td>
-          <td className="px-3 py-2">{dateLabel(item.sentAt)}</td>
-          <td className="px-3 py-2">{item.decisionComment || '—'}</td>
-        </tr>)}</tbody>
-      </table></TableScroll>
-    </section>}
-    {(detail.payments || []).length > 0 && <section>
-      <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Payment history</h3>
-      <TableScroll minWidth={600}><table className="w-full text-left text-xs">
-        <thead className="border-b border-subtle text-[10px] uppercase"><tr>{['Date', 'Reference', 'Method', 'MoMo identification', 'Amount', 'Recipient', 'Recorded by'].map((head) => <th key={head} className="px-3 py-2">{head}</th>)}</tr></thead>
+    {detailKind === 'petty' && (detail.payments || []).length > 0 && <section>
+      <h3 className="mb-2 text-xs font-extrabold uppercase tracking-wide">Payment details</h3>
+      <TableScroll minWidth={1000}><table className="w-full text-left text-xs">
+        <thead className="border-b border-subtle text-[10px] uppercase"><tr>
+          {['Date', 'Amount', 'Payment method', 'TIN', 'Vendor Name', 'QB Names', 'Memo', 'MoMo / handover details'].map((head) =>
+            <th key={head} className="px-3 py-2">{head}</th>)}
+        </tr></thead>
         <tbody className="divide-y divide-subtle">{detail.payments.map((payment) => <tr key={payment.id}>
-          <td className="px-3 py-2">{dateLabel(payment.paymentDate || payment.createdAt)}</td><td className="px-3 py-2">{payment.paymentReference}</td>
-          <td className="px-3 py-2">{payment.paymentMethod || '—'}{payment.handoverDetails
-            && <div className="mt-1 break-all text-[10px]">{payment.handoverDetails}</div>}</td>
-          <td className="px-3 py-2 break-all">{payment.momoIdentificationType
-            ? `${payment.momoIdentificationType === 'PHONE_NUMBER' ? 'Phone number' : 'MoMo code'}: ${payment.momoIdentificationValue}`
-            : '—'}</td>
-          <td className="px-3 py-2">{currency(payment.amount, detail.currency)}</td>
-          <td className="px-3 py-2">{payment.recipientName}</td><td className="px-3 py-2">{payment.paidByName || payment.paidBy}</td>
+          <td className="px-3 py-2 whitespace-nowrap">{dateLabel(payment.paymentDate || payment.createdAt)}</td>
+          <td className="px-3 py-2 font-bold">{currency(payment.amount, detail.currency)}</td>
+          <td className="px-3 py-2">{payment.paymentMethod || '—'}</td>
+          <td className="px-3 py-2">{payment.tin || '—'}</td>
+          <td className="px-3 py-2">{payment.vendorName || '—'}</td>
+          <td className="px-3 py-2">{payment.qbNames || '—'}</td>
+          <td className="px-3 py-2 whitespace-pre-wrap">{payment.memoDescription || '—'}</td>
+          <td className="px-3 py-2 break-all">{payment.paymentMethod === 'MoMo'
+            ? `${payment.momoIdentificationType === 'PHONE_NUMBER' ? 'Phone number' : 'MoMo code'}: ${payment.momoIdentificationValue || '—'}`
+            : payment.paymentMethod === 'In hand'
+              ? payment.handoverDetails || 'In hand'
+              : '—'}</td>
         </tr>)}</tbody>
       </table></TableScroll>
     </section>}

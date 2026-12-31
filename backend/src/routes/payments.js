@@ -286,6 +286,8 @@ async function paymentDetail(connection, row, { includeMomoIdentification = fals
     : 'NULL AS momoIdentificationType, NULL AS momoIdentificationValue'},
           p.payment_date AS paymentDate, p.recipient_name AS recipientName,
           p.payment_reference AS paymentReference, p.remarks, p.paid_by AS paidBy, payer.name AS paidByName,
+          p.tin, p.qb_names AS qbNames, p.vendor_name AS vendorName,
+          p.memo_description AS memoDescription,
           p.created_at AS createdAt
          FROM petty_cash_payments p LEFT JOIN users payer ON payer.id = p.paid_by
         WHERE p.instruction_id = ? ORDER BY p.created_at, p.id`,
@@ -1071,6 +1073,7 @@ async function pettyInstruction(connection, instructionId, userId, lock = false)
         i.forwarded_at AS forwardedAt, i.accepted_by AS acceptedBy, i.accepted_at AS acceptedAt,
         i.rejection_reason AS rejectionReason, pr.reference AS paymentReference,
         pr.original_document_ref AS originalDocumentRef, pr.title, pr.status AS paymentStatus,
+        pr.purchase_order_id AS purchaseOrderId,
         pr.amount_paid AS amountPaid, pr.requester_id AS requesterId, pr.supervisor_id AS supervisorId,
         pr.hod_id AS hodId, pr.department_id AS paymentDepartmentId, pr.finance_decided_by AS financeId,
         pr.finance_decision AS financeDecision, pr.finance_decision_at AS financeDecisionAt,
@@ -1130,6 +1133,8 @@ async function pettyDetail(connection, row) {
         p.handover_details AS handoverDetails,
         p.payment_date AS paymentDate, p.recipient_name AS recipientName,
         p.payment_reference AS paymentReference, p.remarks, u.name AS paidByName,
+        p.tin, p.qb_names AS qbNames, p.vendor_name AS vendorName,
+        p.memo_description AS memoDescription,
         p.created_at AS createdAt
        FROM petty_cash_payments p JOIN users u ON u.id = p.paid_by
       WHERE p.instruction_id = ? ORDER BY p.created_at, p.id`,
@@ -1477,6 +1482,10 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
   }
   const recipientName = text(req.body.recipientName, 190);
   const remarks = text(req.body.remarks, 3000);
+  const tin = text(req.body.tin, 80);
+  const qbNames = text(req.body.qbNames, 190);
+  const vendorName = text(req.body.vendorName, 190);
+  const memoDescription = text(req.body.memoDescription, 3000);
   const confirmationEmail = text(req.body.recipientEmail, 190);
   if (confirmationEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(confirmationEmail)) {
     return res.status(400).json({ message: 'Enter a valid confirmation recipient email address.' });
@@ -1521,12 +1530,14 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
       `INSERT INTO petty_cash_payments
         (instruction_id, payment_request_id, idempotency_key, amount, payment_method,
          momo_identification_type, momo_identification_value, payment_date, recipient_name,
-         purpose, payment_reference, remarks, handover_details, paid_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         purpose, payment_reference, remarks, handover_details, tin, qb_names,
+         vendor_name, memo_description, paid_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [instructionId, row.paymentRequestId, key, amountFromCents(amountCents), paymentMethod,
         momoIdentificationType || null, momoIdentificationValue, paymentDate,
          recipientName || row.recipientName, row.purpose, paymentReference, remarks || null,
-        handoverDetails || null, req.user.id]
+        handoverDetails || null, tin || null, qbNames || null, vendorName || null,
+        memoDescription || null, req.user.id]
     );
     const paymentId = Number(result.insertId);
     // Proof of payment is optional; store it only when Petty Cash attached one.
@@ -1546,20 +1557,21 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
       await connection.execute('UPDATE petty_cash_instructions SET amount = ? WHERE id = ?', [amountFromCents(amountCents), instructionId]);
       await connection.execute('UPDATE payment_requests SET amount = ? WHERE id = ?', [amountFromCents(amountCents), row.paymentRequestId]);
     }
-    // The disbursement is recorded, but the request does not close until the
-    // recipient confirms it from the signed form. "Pending" is deliberate: the
-    // money has left Petty Cash, while the workflow awaits the recipient.
-    const status = 'Pending';
-    const instructionStatus = 'Awaiting Payment Confirmation';
+    const status = 'Payment Completed';
+    const instructionStatus = 'Completed';
     await connection.execute(
       `UPDATE petty_cash_instructions SET status = ?, notes = COALESCE(?, notes) WHERE id = ?`,
       [instructionStatus, remarks || null, instructionId]
     );
     await connection.execute(
-      `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = NULL WHERE id = ?`,
+      `UPDATE payment_requests SET amount_paid = ?, status = ?, completed_at = UTC_TIMESTAMP() WHERE id = ?`,
       [amountFromCents(newPaid), status, row.paymentRequestId]
     );
     if (row.requisitionId) await connection.execute('UPDATE requisitions SET status = ? WHERE id = ?', [status, row.requisitionId]);
+    await completeProcurementWorkflow(connection, {
+      requisitionId: row.requisitionId,
+      purchaseOrderId: row.purchaseOrderId
+    });
     const [[ledger]] = await connection.execute(
       `SELECT COALESCE(SUM(CASE WHEN direction = 'In' THEN amount ELSE -amount END), 0) AS balance
          FROM petty_cash_ledger`
@@ -1589,64 +1601,13 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         remaining: amountFromCents(totalCents - newPaid)
       }, { previousStatus: row.paymentStatus, newStatus: status });
 
-    const confirmationRecipientName = recipientName || row.requestRecipientName || row.requesterName || 'the recipient';
-    const confirmationRecipientEmail = confirmationEmail || row.requesterEmail || '';
-    const confirmationRecipientId = confirmationEmail ? null : row.requesterId;
-    const rawConfirmationToken = createPettyCashPaymentConfirmationToken();
-    await connection.execute(
-      `INSERT INTO petty_cash_payment_confirmations
-        (payment_id, instruction_id, payment_request_id, payment_reference, payment_request_reference,
-         sender_user_id, sender_name, sender_email, recipient_user_id, recipient_name, recipient_email,
-         token_hash, status, message, amount, currency, payment_method, momo_identification_type,
-         momo_identification_value, handover_details, sent_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?, ?, ?,
-               UTC_TIMESTAMP(), DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY))`,
-      [paymentId, instructionId, row.paymentRequestId, paymentReference, row.paymentReference,
-        req.user.id, req.user.name, req.user.email || '', confirmationRecipientId,
-        confirmationRecipientName, confirmationRecipientEmail,
-        hashPettyCashPaymentConfirmationToken(rawConfirmationToken), confirmationMessage || null,
-        amountFromCents(amountCents), row.currency, paymentMethod, momoIdentificationType || null,
-        momoIdentificationValue, handoverDetails || null]
-    );
-
-    let confirmationLink = '';
-    try {
-      confirmationLink = pettyCashPaymentConfirmationLink(rawConfirmationToken);
-    } catch (_) {
-      confirmationLink = `#/petty-cash-payment-confirmation?token=${encodeURIComponent(rawConfirmationToken)}`;
-    }
-    let emailDelivery = null;
-    if (confirmationRecipientEmail) {
-      try {
-        emailDelivery = await sendEmail(buildPettyCashPaymentConfirmationEmail({
-          recipientName: confirmationRecipientName,
-          recipientEmail: confirmationRecipientEmail,
-          reference: paymentReference,
-          paymentRequestReference: row.paymentReference,
-          instructionReference: row.instructionReference,
-          amount: amountFromCents(amountCents),
-          currency: row.currency,
-          paymentDate,
-          paymentMethod,
-          momoIdentificationType: momoIdentificationType || null,
-          momoIdentificationValue,
-          handoverDetails,
-          recipient: confirmationRecipientName,
-          senderName: req.user.name,
-          rawToken: rawConfirmationToken,
-          message: confirmationMessage
-        }));
-      } catch (error) {
-        emailDelivery = { ok: false, reason: 'PUBLIC_FRONTEND_UNAVAILABLE', error: { message: error.message } };
-      }
-    }
-
-    const title = isComplete ? 'Petty Cash payment awaiting your confirmation' : 'Partial Petty Cash payment awaiting your confirmation';
+    const title = isComplete ? 'Petty Cash payment completed' : 'Partial Petty Cash payment recorded';
     const paidText = `${amountFromCents(amountCents)} ${row.currency} via ${methodDetails}`;
     const body = isComplete
-      ? `${req.user.name} recorded payment of ${paidText} for ${row.paymentReference} (${row.requisitionDisplayReference || row.originalDocumentRef || row.paymentReference}) to ${confirmationRecipientName}. Confirm it from the secure form to close the request.`
-      : `${req.user.name} recorded a partial payment of ${paidText} for ${row.paymentReference}. ${amountFromCents(totalCents - newPaid)} ${row.currency} remains. Confirm this payment from the secure form.`;
-    await notifyUser(connection, row.requesterId, title, body, confirmationLink, paymentId);
+      ? `${req.user.name} completed payment of ${paidText} for ${row.paymentReference} (${row.requisitionDisplayReference || row.originalDocumentRef || row.paymentReference}).`
+      : `${req.user.name} recorded a partial payment of ${paidText} for ${row.paymentReference}. ${amountFromCents(totalCents - newPaid)} ${row.currency} remains.`;
+    const paymentLink = `#/petty-cash/Payment%20Records?payment=${paymentId}`;
+    await notifyUser(connection, row.requesterId, title, body, paymentLink, paymentId);
     await notifyUser(connection, row.financeId, title, body, `#/finance/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
     await notifyUser(connection, row.hodId, title, body, `#/hod/Payment%20Requests?request=${row.paymentRequestId}`, paymentId);
     await notifyUser(connection, row.supervisorId, title, body,
@@ -1660,13 +1621,7 @@ router.post('/petty-cash/instructions/:id/payments', allowRoles(...PETTY_CASH_RO
         momoIdentificationValue, handoverDetails, paymentReference, amountPaid: amountFromCents(newPaid),
         remaining: amountFromCents(totalCents - newPaid), status
       },
-      confirmation: {
-        status: 'Pending',
-        recipientName: confirmationRecipientName,
-        recipientEmail: confirmationRecipientEmail,
-        link: confirmationLink,
-        emailDelivery
-      },
+      confirmation: null,
       duplicate: false
     };
   });

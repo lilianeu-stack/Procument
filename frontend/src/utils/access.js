@@ -794,7 +794,7 @@ export function workspacePageGroupsForUser(user) {
 // The internal name stays unchanged so routes, permissions and counts keep working.
 const PAGE_DISPLAY_LABELS = {
   Overview: 'Dashboard',
-  Instructions: 'Requests from Finance'
+  Instructions: 'Request form from Finance'
 };
 
 export function pageDisplayLabel(page) {

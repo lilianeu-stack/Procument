@@ -102,7 +102,6 @@ export default function PurchaseOrderDocument({ order = {} }) {
     </table>
 
     {(hasValue(order.subtotal) || hasValue(order.total)) && <div className="official-po-totals">
-      {hasValue(order.subtotal) && <div><span>Subtotal</span><span className="official-value">{amount(order.subtotal)}</span></div>}
       {hasValue(order.tax) && <div><span>Tax</span><span className="official-value">{amount(order.tax)}</span></div>}
       <div><span className="official-strong">Total</span><span className="official-value">{amount(order.total)}</span></div>
     </div>}
